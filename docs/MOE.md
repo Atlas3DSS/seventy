@@ -1,7 +1,9 @@
-# Mixture-of-experts models (branch `moe`)
+# Mixture-of-experts models
 
-This branch adds Qwen mixture-of-experts models to seventy: Qwen3.5-MoE (for example Qwen3.6-35B-A3B) and
-Qwen4-Exp (Qwen3.8 Flash-Next). The work is not finished. This page gives the state of the branch.
+Since version 1.2.0, seventy serves Qwen mixture-of-experts models: Qwen3.5-MoE (for example Qwen3.6-35B-A3B) and
+Qwen4-Exp (Qwen3.8 Flash-Next). This page gives the checkpoints, what seventy does with them, the results, and what
+is not done yet. The control panel can start these models with their MTP layer as the drafter; for expert offload,
+expert profiles and YaRN, start the engine with `seventy engine` and the options below.
 
 ## The checkpoints
 
@@ -23,7 +25,7 @@ Other Flash-Next checkpoints that were compared:
   them (see "GGUF checkpoints of Flash-Next" below); the IQ3_XXS files fit on 3 GPUs without offload.
 - AWQ or AutoRound INT4 checkpoints: formats that seventy does not read.
 
-## What the branch has
+## What seventy has
 
 - The MoE MLP (`seventy/model/moe.py`): the router (softmax over all experts, top k, the k weights renormalized),
   the routed experts split over the GPUs (expert parallel: each GPU keeps a part of the experts) and the shared
@@ -243,7 +245,8 @@ graphs; with a smaller prefill budget, less is enough.
   kernels for the dense weights (dequantized to FP16 now). A GEMV on the GGUF blocks (FP32 sums, no tensor cores)
   was faster than the FP16 dense GEMM only up to 8 rows (16 against 28 us at 1 row, 94 against 35 us at 32 rows,
   for a Q6_K [2560, 2560] weight), so it is not used.
-- The panel's checks for MoE checkpoints (sizes of the expert weights per GPU).
+- The panel's checks for MoE checkpoints (sizes of the expert weights per GPU), and panel settings for
+  `--expert-offload`, `--expert-profile` and `--yarn-factor`.
 
 Tried or measured, and not kept:
 
