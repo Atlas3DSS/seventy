@@ -164,6 +164,7 @@ line. To see all options:
 | `--no-prefix-cache` | the prefix cache is on | Stops the reuse of earlier prompt text, for example a system prompt or the earlier turns of a chat. This releases the 3 extra states for each stream, but the engine must read repeated prompt text again. |
 | `--prefill-budget` | `8192` | The number of prompt tokens in one engine step. A smaller value needs less activation memory, but the engine reads long prompts more slowly. |
 | `--no-cuda-graphs` | CUDA graphs are on | Runs without CUDA graphs. Decoding is slower. Use it only to find a problem. |
+| `--no-vision` | the vision tower is on | Does not load the vision tower: the engine reads text only and refuses requests with images or videos. The memory of the vision weights goes to the KV cache (about 0.9 GiB for the 27B model, divided over the GPUs). This helps most on one GPU. In the panel: **Vision tower** in **Options**. |
 | `--default-chat-template-kwargs` | none | Chat template settings for all requests, for example `'{"enable_thinking": false}'`. The `chat_template_kwargs` of a request replace them. |
 | `--max-tokens-default` | the remaining context | The maximum number of output tokens for a request that does not set `max_tokens`. |
 | `--max-image-pixels` | the model's limit | The engine makes larger images smaller, to this number of pixels. |

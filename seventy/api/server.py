@@ -145,6 +145,8 @@ def create_app(config: ServerConfig) -> FastAPI:
         if not isinstance(messages, list) or not messages:
             raise ValueError("messages must be a non-empty list")
         urls = multimodal.media_urls(messages)
+        if urls and client.info.get("vision_off"):
+            raise ValueError("the vision tower is off (the engine runs with --no-vision): this server takes text only")
         if urls and (not client.info.get("vision") or media_tokens is None):
             raise ValueError("this model does not take images or videos")
         n_img = sum(kind == "image" for kind, _ in urls)

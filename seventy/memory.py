@@ -199,6 +199,12 @@ def _tensor_bytes(path: str | Path, keep) -> int:
     return total
 
 
+def vision_bytes(path: str | Path) -> int:
+    """Bytes of the vision tower's tensors (model.visual.*) in a checkpoint's files: the GPU memory that --no-vision
+    leaves for the KV cache (split over the GPUs like the tower)."""
+    return _tensor_bytes(path, lambda name: name.startswith("model.visual."))
+
+
 def host_table_bytes(path: str | Path) -> int:
     """Bytes of the tensors that stay in host memory: the n-gram embedding tables of Qwen4-Exp checkpoints
     (*.ngram_embedding.shard_*), from the headers of their files."""

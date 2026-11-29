@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ..config import UnsupportedModel, has_mtp, is_gguf_folder, kernel_problems, parse_config
-from ..memory import checkpoint_bytes, plan, prefix_entries, split_problems, tied_head_bytes
+from ..memory import checkpoint_bytes, plan, prefix_entries, split_problems, tied_head_bytes, vision_bytes
 
 
 def hub_cache() -> Path:
@@ -112,6 +112,8 @@ def check(path: str | Path) -> ModelInfo:
     info = classify(raw, str(p), name, checkpoint_bytes(p), (p / "tokenizer.json").is_file(), has_mtp(p), generation)
     if gguf and info.details:
         info.details.update(weights="gguf", vision=False)
+    if info.details and info.details.get("vision"):
+        info.details["vision_bytes"] = vision_bytes(p)
     return info
 
 

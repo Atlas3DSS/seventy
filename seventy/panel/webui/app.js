@@ -476,6 +476,7 @@ async function loadStart() {
   if ("thinking" in s) $("f-think").value = s.thinking ? "1" : "0";
   if ("cuda_graphs" in s) $("f-graphs").checked = s.cuda_graphs;
   if ("prefix_cache" in s) $("f-prefix").checked = s.prefix_cache;
+  if ("vision" in s) wantVision = s.vision !== false;
   modelNote();
   schedulePlan();
 }
@@ -503,7 +504,24 @@ function modelNote() {
   n.textContent = m.ok ? `${d.architecture || ""} · ${d.layers} layers · weights ${d.weights} · ${d.vision ? "images and video" : "text only"} · up to ${fmt.int(d.max_context)} tokens of context`
     : "Cannot serve: " + (m.reasons || []).join("; ");
   if (!$("f-maxlen").value && d.max_context) $("f-maxlen").value = d.max_context;
+  visionState();
 }
+
+let wantVision = true;
+function currentModel() { return modelList.find((x) => x.path === $("f-model").value); }
+function modelHasVision() { const m = currentModel(); return !!(m && m.details && m.details.vision); }
+
+function visionState() {
+  const has = modelHasVision(), box = $("f-vision");
+  box.disabled = !has;
+  box.checked = has && wantVision;
+  box.closest("label").classList.toggle("disabled", !has);
+  for (const id of ["f-images", "f-videos", "f-pixels"]) {
+    $(id).disabled = !box.checked;
+    $(id).closest("label").classList.toggle("disabled", !box.checked);
+  }
+}
+$("f-vision").addEventListener("change", () => { wantVision = $("f-vision").checked; visionState(); schedulePlan(); });
 
 function renderDrafters(want) {
   const m = modelList.find((x) => x.path === $("f-model").value);
@@ -536,10 +554,120 @@ function settingsFromForm() {
     max_images_per_request: num("f-images") ?? 20, max_videos_per_request: num("f-videos") ?? 1, max_image_pixels: num("f-pixels"),
     served_model_name: $("f-name").value || null, host: $("f-host").value, port: num("f-port") || 8000,
     api_key: $("f-key").value || null, cuda_graphs: $("f-graphs").checked, prefix_cache: $("f-prefix").checked,
+    vision: modelHasVision() ? $("f-vision").checked : true,
   };
 }
 
 function schedulePlan() { clearTimeout(planTimer); planTimer = setTimeout(runPlan, 250); }
+
+/* ---------- option help: one popout for the "?" buttons of the Start page ---------- */
+const TIPS = {
+  maxlen: ["Maximum context per request",
+    "The longest one conversation can get: the prompt and the reply together, in tokens (a token is about three quarters of a word). A longer prompt is refused, and a reply stops when it reaches this length.",
+    "It does not reserve memory: all requests share one KV cache. Keep the model's limit unless you want to stop very long requests."],
+  seqs: ["Concurrent streams",
+    "How many requests the engine works on at the same time. Other requests wait in a queue. More streams give more tokens per second in total, but each one gets a little slower.",
+    "Each stream keeps a state in GPU memory, so more streams leave a smaller KV cache. Use 1 or 2 for one person, 8 for several users or agents."],
+  util: ["GPU memory budget",
+    "The part of each GPU's memory that seventy may use: 0.90 is 90 %. The rest stays free for the driver and other programs.",
+    "A higher value gives a bigger KV cache. If another program uses the same GPU, lower it, or the engine can run out of memory."],
+  prefill: ["Prompt tokens per step",
+    "How much of a new prompt the engine reads in one step. Larger values read long prompts faster.",
+    "Smaller values need less memory, and the replies of the other streams keep flowing more smoothly while a long prompt loads. The default suits most uses."],
+  kv: ["KV cache format",
+    "The KV cache is the model's memory of each conversation. INT8 stores it in half the memory of FP16, so it holds about twice as many tokens (longer contexts or more streams), with a very small effect on the answers.",
+    "Choose FP16 only if you need the exact values and have memory to spare."],
+  think: ["Thinking by default",
+    "When it is on, the model writes out its reasoning before the answer. This gives better answers to hard questions, but uses more tokens and time.",
+    "Each request can still turn it on or off (chat_template_kwargs: enable_thinking)."],
+  vision: null,
+  images: ["Images per request",
+    "The most images that one request can contain. Each image adds hundreds to thousands of prompt tokens.",
+    "0 refuses requests with images."],
+  videos: ["Videos per request",
+    "The most videos that one request can contain. A video is many frames, so it uses many tokens.",
+    "0 refuses requests with videos."],
+  pixels: ["Largest image",
+    "Larger images are made smaller to this number of pixels before the model sees them (1,000,000 pixels is about 1000 × 1000). Fewer pixels give fewer tokens and faster answers, but less detail.",
+    "Empty uses the model's own limit."],
+  name: ["Served model name",
+    "The name that programs put in the \"model\" field of their API requests. Empty uses the name of the model.",
+    "Set a short name if your apps expect one, for example qwen3.8-27b."],
+  graphs: ["CUDA graphs",
+    "The engine records the GPU work of a decoding step once and then replays it, which removes most of the CPU work for each token. Decoding is much faster with it.",
+    "Turn it off only to look for a problem: the engine then starts a little sooner, but decodes much more slowly."],
+  prefix: ["Prefix cache",
+    "Keeps the start of recent prompts, for example a system prompt, the earlier turns of a chat or an agent's list of tools. The next request that starts the same way skips reading that part again, so its reply starts much sooner.",
+    "It keeps 3 more states for each stream in GPU memory. Turn it off for a bigger KV cache if every prompt is different."],
+};
+
+function visionTip() {
+  const m = currentModel(), d = (m && m.details) || {};
+  if (m && !d.vision) return ["Vision tower", "This model has no vision tower: it reads text only, so this option does nothing."];
+  const n = Math.max(1, $("f-gpus").querySelectorAll("input:checked").length);
+  const size = d.vision_bytes ? ` For this model it is about ${fmt.gib(d.vision_bytes)}${n > 1 ? `, ${fmt.gib(d.vision_bytes / n)} on each of the ${n} GPUs` : ""}.` : "";
+  return ["Vision tower",
+    "The part of the model that reads images and videos. Turn it off to run the model as text only: the memory of its weights goes to the KV cache instead." + size,
+    "This helps most on a single GPU, where every gigabyte counts. Requests with images or videos are then refused."];
+}
+
+const tipPop = el("div", { class: "tip-pop", id: "tip-pop", role: "tooltip", hidden: true });
+document.body.append(tipPop);
+let tipFor = null, tipPinned = false, tipTimer = null;
+
+function showTip(btn, pin) {
+  clearTimeout(tipTimer);
+  const t = btn.dataset.tip === "vision" ? visionTip() : TIPS[btn.dataset.tip];
+  if (!t) return;
+  if (tipFor && tipFor !== btn) tipFor.setAttribute("aria-expanded", "false");
+  tipPop.replaceChildren(el("b", {}, t[0]), ...t.slice(1).map((p, i) => el("p", { class: i === t.length - 2 && t.length > 2 ? "tip-when" : "" }, p)));
+  tipPop.hidden = false;
+  tipFor = btn;
+  tipPinned = !!pin;
+  btn.setAttribute("aria-expanded", "true");
+  btn.setAttribute("aria-describedby", "tip-pop");
+  placeTip();
+}
+
+function placeTip() {
+  if (!tipFor || tipPop.hidden) return;
+  const r = tipFor.getBoundingClientRect(), w = tipPop.offsetWidth, h = tipPop.offsetHeight;
+  let top = r.bottom + 8;
+  if (top + h > innerHeight - 8 && r.top - h - 8 > 8) top = r.top - h - 8;
+  tipPop.style.top = `${Math.max(8, top)}px`;
+  tipPop.style.left = `${Math.min(Math.max(8, r.left - 12), innerWidth - w - 8)}px`;
+}
+
+function hideTip(now) {
+  clearTimeout(tipTimer);
+  const go = () => {
+    if (tipFor) { tipFor.setAttribute("aria-expanded", "false"); tipFor.removeAttribute("aria-describedby"); }
+    tipPop.hidden = true;
+    tipFor = null;
+    tipPinned = false;
+  };
+  if (now) go(); else tipTimer = setTimeout(go, 150);
+}
+
+for (const btn of document.querySelectorAll("button.tip")) {
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (tipFor === btn && tipPinned) hideTip(true); else showTip(btn, true);
+  });
+  btn.addEventListener("mouseenter", () => { if (!tipPinned) { clearTimeout(tipTimer); tipTimer = setTimeout(() => showTip(btn, false), 120); } });
+  btn.addEventListener("mouseleave", () => { if (!tipPinned) hideTip(false); });
+  btn.addEventListener("focus", () => { if (!tipPinned) showTip(btn, false); });
+  btn.addEventListener("blur", () => { if (!tipPinned) hideTip(false); });
+}
+tipPop.addEventListener("mouseenter", () => clearTimeout(tipTimer));
+tipPop.addEventListener("mouseleave", () => { if (!tipPinned) hideTip(false); });
+document.addEventListener("click", (e) => { if (tipFor && !tipPop.contains(e.target)) hideTip(true); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && tipFor) { const b = tipFor; hideTip(true); b.focus(); }
+});
+addEventListener("scroll", placeTip, true);
+addEventListener("resize", placeTip);
 for (const id of Object.values(field).concat(["f-think", "f-graphs", "f-prefix"])) $(id).addEventListener("input", schedulePlan);
 $("f-model").addEventListener("change", () => { $("f-maxlen").value = ""; modelNote(); renderDrafters($("f-draft").value); schedulePlan(); });
 $("f-draft").addEventListener("change", draftNote);

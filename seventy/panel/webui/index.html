@@ -60,19 +60,21 @@
       <div class="card"><h2>3. GPUs</h2><div id="f-gpus" class="gpu-pick"></div></div>
       <div class="card">
         <h2>4. Options</h2>
+        <p class="note">Select <span class="tip-hint">?</span> next to an option to see what it changes. The defaults suit most uses.</p>
         <div class="form2">
-          <label>Maximum context per request <input id="f-maxlen" type="number" min="1024" step="1024"></label>
-          <label>Concurrent streams <input id="f-seqs" type="number" min="1" max="64" value="8"></label>
-          <label>GPU memory budget <input id="f-util" type="number" min="0.5" max="0.98" step="0.01" value="0.90"></label>
-          <label>Prompt tokens per step <input id="f-prefill" type="number" min="512" step="512" value="8192"></label>
-          <label>KV cache format <select id="f-kv"><option value="int8">INT8 (per token and head)</option><option value="fp16">FP16</option></select></label>
-          <label>Thinking by default <select id="f-think"><option value="1">On</option><option value="0">Off</option></select></label>
-          <label>Images per request <input id="f-images" type="number" min="0" max="256" value="20"></label>
-          <label>Videos per request <input id="f-videos" type="number" min="0" max="16" value="1"></label>
-          <label>Largest image (pixels, empty = model limit) <input id="f-pixels" type="number" min="65536" step="65536"></label>
-          <label>Served model name <input id="f-name" type="text" placeholder="the name of the model"></label>
-          <label class="check"><input id="f-graphs" type="checkbox" checked> CUDA graphs</label>
-          <label class="check"><input id="f-prefix" type="checkbox" checked> Prefix cache</label>
+          <label><span class="lab">Maximum context per request <button type="button" class="tip" data-tip="maxlen" aria-label="About the maximum context" aria-expanded="false">?</button></span><input id="f-maxlen" type="number" min="1024" step="1024"></label>
+          <label><span class="lab">Concurrent streams <button type="button" class="tip" data-tip="seqs" aria-label="About concurrent streams" aria-expanded="false">?</button></span><input id="f-seqs" type="number" min="1" max="64" value="8"></label>
+          <label><span class="lab">GPU memory budget <button type="button" class="tip" data-tip="util" aria-label="About the GPU memory budget" aria-expanded="false">?</button></span><input id="f-util" type="number" min="0.5" max="0.98" step="0.01" value="0.90"></label>
+          <label><span class="lab">Prompt tokens per step <button type="button" class="tip" data-tip="prefill" aria-label="About prompt tokens per step" aria-expanded="false">?</button></span><input id="f-prefill" type="number" min="512" step="512" value="8192"></label>
+          <label><span class="lab">KV cache format <button type="button" class="tip" data-tip="kv" aria-label="About the KV cache format" aria-expanded="false">?</button></span><select id="f-kv"><option value="int8">INT8 (per token and head)</option><option value="fp16">FP16</option></select></label>
+          <label><span class="lab">Thinking by default <button type="button" class="tip" data-tip="think" aria-label="About thinking by default" aria-expanded="false">?</button></span><select id="f-think"><option value="1">On</option><option value="0">Off</option></select></label>
+          <label class="check wide"><input id="f-vision" type="checkbox" checked> <span class="lab">Vision tower (images and video) <button type="button" class="tip" data-tip="vision" aria-label="About the vision tower" aria-expanded="false">?</button></span></label>
+          <label><span class="lab">Images per request <button type="button" class="tip" data-tip="images" aria-label="About images per request" aria-expanded="false">?</button></span><input id="f-images" type="number" min="0" max="256" value="20"></label>
+          <label><span class="lab">Videos per request <button type="button" class="tip" data-tip="videos" aria-label="About videos per request" aria-expanded="false">?</button></span><input id="f-videos" type="number" min="0" max="16" value="1"></label>
+          <label><span class="lab">Largest image (pixels, empty = model limit) <button type="button" class="tip" data-tip="pixels" aria-label="About the largest image" aria-expanded="false">?</button></span><input id="f-pixels" type="number" min="65536" step="65536"></label>
+          <label><span class="lab">Served model name <button type="button" class="tip" data-tip="name" aria-label="About the served model name" aria-expanded="false">?</button></span><input id="f-name" type="text" placeholder="the name of the model"></label>
+          <label class="check"><input id="f-graphs" type="checkbox" checked> <span class="lab">CUDA graphs <button type="button" class="tip" data-tip="graphs" aria-label="About CUDA graphs" aria-expanded="false">?</button></span></label>
+          <label class="check"><input id="f-prefix" type="checkbox" checked> <span class="lab">Prefix cache <button type="button" class="tip" data-tip="prefix" aria-label="About the prefix cache" aria-expanded="false">?</button></span></label>
         </div>
       </div>
       <div class="card">

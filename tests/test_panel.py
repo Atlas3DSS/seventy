@@ -428,3 +428,34 @@ def test_panel_shutdown_stops_the_engine_and_waits_for_its_processes(tmp_path, m
     log = (tmp_path / "home" / "runs" / run / "engine.log").read_text()
     assert "stub: stopped cleanly" in log
     assert sup.status.state == "cold" and sup.status.exit_code == 0
+
+
+def test_vision_off_in_the_command_the_profile_and_the_plan(model_path, tmp_path):
+    """The Vision tower option: off adds --no-vision to the engine command and gives a memory profile of its own
+    (on keeps the profile key of earlier versions); the plan's weights shrink by the vision tower's share of each
+    GPU, so the KV cache grows."""
+    assert "--no-vision" not in Settings(model="/m", gpus=[0]).command()
+    assert "--no-vision" in Settings(model="/m", gpus=[0], vision=False).command()
+    on = Settings(model=str(model_path), gpus=[0])
+    off = Settings(model=str(model_path), gpus=[0], vision=False)
+    key = [str(Path(model_path).resolve()), None, 1, "int8", 1]
+    assert planner.profile_key(on, 1) == json.dumps(key)
+    assert planner.profile_key(off, 1) != planner.profile_key(on, 1)
+    inv = fake_inventory()
+    for gpus in ([0], [0, 1, 2, 3]):
+        a = planner.plan(Settings(model=str(model_path), gpus=gpus), inv)
+        b = planner.plan(Settings(model=str(model_path), gpus=gpus, vision=False), inv)
+        assert a["ok"] and b["ok"]
+        assert a["weights"] - b["weights"] == memory.vision_bytes(model_path) // len(gpus) > 0
+        assert b["kv_tokens"] > a["kv_tokens"]
+
+
+def test_vision_bytes_counts_only_the_vision_tower(tmp_path):
+    """memory.vision_bytes: the model.visual.* tensors of the checkpoint files."""
+    import torch
+    from safetensors.torch import save_file
+
+    save_file({"model.visual.blocks.0.w": torch.zeros(10, 4, dtype=torch.float16),
+               "model.language_model.layers.0.w": torch.zeros(100, 4, dtype=torch.float16)},
+              str(tmp_path / "model.safetensors"))
+    assert memory.vision_bytes(tmp_path) == 10 * 4 * 2

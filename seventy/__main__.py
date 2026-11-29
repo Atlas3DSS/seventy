@@ -158,7 +158,7 @@ def cmd_engine(args: argparse.Namespace) -> int:
         kv_dtype=args.kv_cache_dtype, tensor_parallel=tp, cuda_graphs=not args.no_cuda_graphs,
         draft_model=draft_model, mtp_tokens=args.mtp_tokens, prefix_cache=not args.no_prefix_cache,
         cache_entries=args.cache_entries, yarn_factor=args.yarn_factor, expert_offload=args.expert_offload,
-        expert_profile=args.expert_profile,
+        expert_profile=args.expert_profile, vision=not args.no_vision,
     )
     server = ServerConfig(
         engine=engine, served_model_name=args.served_model_name or served_name(args.model, model),
@@ -223,6 +223,9 @@ def main(argv: list[str] | None = None) -> int:
     eng.add_argument("--kv-cache-dtype", choices=("int8", "fp16"), default="int8")
     eng.add_argument("--no-cuda-graphs", action="store_true")
     eng.add_argument("--no-prefix-cache", action="store_true")
+    eng.add_argument("--no-vision", action="store_true",
+                     help="do not load the vision tower: text only (requests with images or videos are refused), and "
+                          "its GPU memory goes to the KV cache")
     eng.add_argument("--cache-entries", type=int, default=0,
                      help="prefix-cache entries (state slots) besides the running streams (default: three per stream)")
     eng.add_argument("--default-chat-template-kwargs", help='JSON, for example {"enable_thinking": false}')

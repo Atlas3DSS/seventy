@@ -33,7 +33,8 @@ def gpu_memory(inv: Inventory, ids: list[int]) -> int:
 
 def profile_key(s: Settings, gpu_bytes: int) -> str:
     draft = s.draft_model if s.draft_model in (None, "", "mtp") else str(Path(s.draft_model).resolve())
-    return json.dumps([str(Path(s.model).resolve()), draft or None, len(s.gpus), s.kv_cache_dtype, gpu_bytes])
+    key = [str(Path(s.model).resolve()), draft or None, len(s.gpus), s.kv_cache_dtype, gpu_bytes]
+    return json.dumps(key if s.vision else key + ["no vision"])
 
 
 class Profiles:
@@ -99,6 +100,8 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None) -> dict:
         measured = None
         gpu_bytes = nvml_bytes - CUDA_HIDDEN
         weights = memory.checkpoint_bytes(s.model) // tp + memory.tied_head_bytes(cfg, tp)
+        if not s.vision:
+            weights -= memory.vision_bytes(s.model) // tp
         if s.draft_model and not mtp:
             weights += memory.checkpoint_bytes(s.draft_model) // tp
         overhead = OVERHEAD_GUESS.get(tp, OVERHEAD_GUESS_TP)

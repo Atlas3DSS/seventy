@@ -46,6 +46,7 @@ class EngineConfig:
     yarn_factor: float | None = None
     expert_offload: float = 0.0
     expert_profile: str | None = None
+    vision: bool = True
 
 
 @dataclass
@@ -123,6 +124,8 @@ def _check_weights_fit(config: EngineConfig, devices: list[int], cfg) -> None:
     if not 0.0 <= offload <= 1.0:
         raise RuntimeError(f"--expert-offload is a share of the experts from 0 to 1, not {offload}")
     need = memory.checkpoint_bytes(config.model)
+    if not getattr(config, "vision", True):
+        need -= memory.vision_bytes(config.model)
     if offload > 0:
         routed = memory.routed_expert_bytes(config.model)
         host = int(routed * memory.expert_host_share(cfg, len(devices), offload))
@@ -183,7 +186,8 @@ class Engine:
                 p = ctx.Process(target=_worker_entry, daemon=True,
                                 args=(rank, tp, port, "nccl", f"cuda:{rank}", str(path), "float16",
                                       config.gpu_memory_utilization, reserve, child, None, self._draft_spec(config),
-                                      config.yarn_factor, config.expert_offload, config.expert_profile))
+                                      config.yarn_factor, config.expert_offload, config.expert_profile,
+                                      config.vision))
                 p.start()
                 child.close()
                 self.workers.append(p)
@@ -195,7 +199,8 @@ class Engine:
 
         _stage("weights", f"loading {display_name(path)} on {tp} GPU(s)")
         _, self.model = load_shard(str(path), 0, tp, self.device, torch.float16, yarn_factor=config.yarn_factor,
-                                   expert_offload=config.expert_offload, expert_profile=config.expert_profile)
+                                   expert_offload=config.expert_offload, expert_profile=config.expert_profile,
+                                   vision=config.vision)
         torch.cuda.synchronize()
         weights = torch.cuda.memory_allocated(self.device)
         self.drafter = None

@@ -25,11 +25,12 @@ from .runner import ModelRunner, build_step
 
 
 def load_shard(model_path: str, rank: int, size: int, device, dtype, layers=None, yarn_factor: float | None = None,
-               expert_offload: float = 0.0, expert_profile: str | None = None):
+               expert_offload: float = 0.0, expert_profile: str | None = None, vision: bool = True):
     """This rank's shard of the model, with the peer-to-peer all-reduce when the start check passes on every rank.
     expert_offload: the share of each rank's routed NVFP4 experts kept in pinned host memory (moe.EXPERT_OFFLOAD),
     the most used first in GPU memory by expert_profile (a file of moe.save_profile; the ranks count the experts'
-    use for it) or by the built-in profile of the model, else by index.
+    use for it) or by the built-in profile of the model, else by index. vision=False: no vision tower (text only;
+    its memory goes to the KV cache).
     With tensor parallel, it ends with a first NCCL all-reduce: NCCL then makes its communicator (and its buffers
     in GPU memory) before the caller measures the memory that is left for the KV cache. Ranks that may split a KV
     head's tokens (memory.kv_split) without the peer-to-peer merge also get an NCCL group per KV head."""
@@ -50,7 +51,7 @@ def load_shard(model_path: str, rank: int, size: int, device, dtype, layers=None
             model = Qwen35TextModel(cfg, ckpt, device, dtype, par=Parallel(rank, size), layers=layers)
         model.vision = None
         prefix = "model.visual."
-        if cfg.vision is not None and torch.device(device).type == "cuda" and ckpt.names(prefix):
+        if vision and cfg.vision is not None and torch.device(device).type == "cuda" and ckpt.names(prefix):
             from ..model.vision import VisionTower
 
             model.vision = VisionTower(cfg.vision, ckpt, device, par=Parallel(rank, size), prefix=prefix)
@@ -102,7 +103,7 @@ def _watch_parent() -> None:
 def worker_main(rank: int, size: int, port: int, backend: str, device_name: str, model_path: str, dtype_name: str,
                 utilization: float, reserve_bytes: int, conn, layers=None, draft_path: str | None = None,
                 yarn_factor: float | None = None, expert_offload: float = 0.0,
-                expert_profile: str | None = None) -> None:
+                expert_profile: str | None = None, vision: bool = True) -> None:
     faulthandler.register(signal.SIGUSR1, all_threads=True)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     _watch_parent()
@@ -116,7 +117,7 @@ def worker_main(rank: int, size: int, port: int, backend: str, device_name: str,
         distributed.init(rank, size, port, backend)
         dtype = getattr(torch, dtype_name)
         cfg, model = load_shard(model_path, rank, size, device, dtype, layers, yarn_factor=yarn_factor,
-                                expert_offload=expert_offload, expert_profile=expert_profile)
+                                expert_offload=expert_offload, expert_profile=expert_profile, vision=vision)
         drafter = None
         if draft_path:
             from .engine import make_drafter

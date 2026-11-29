@@ -49,6 +49,7 @@ class Settings:
     max_videos_per_request: int = 1
     cuda_graphs: bool = True
     prefix_cache: bool = True
+    vision: bool = True
 
     @staticmethod
     def from_dict(raw: dict) -> "Settings":
@@ -85,6 +86,8 @@ class Settings:
             cmd.append("--no-cuda-graphs")
         if not self.prefix_cache:
             cmd.append("--no-prefix-cache")
+        if not self.vision:
+            cmd.append("--no-vision")
         return cmd
 
     def environment(self) -> dict[str, str]:

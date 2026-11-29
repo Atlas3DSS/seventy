@@ -212,3 +212,26 @@ table.list td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .meter { height: 8px; border-radius: 4px; background: var(--accent-track); overflow: hidden; margin-top: 4px; }
 .meter > div { height: 100%; border-radius: 4px; background: var(--accent); }
 a { color: var(--accent); }
+
+.lab { display: inline-flex; align-items: center; gap: 6px; }
+button.tip, .tip-hint {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 18px; height: 18px; padding: 0; border-radius: 50%;
+  font-size: 11px; font-weight: 600; line-height: 1;
+  color: var(--text-secondary); background: var(--wash); border: 1px solid var(--border);
+}
+button.tip { cursor: help; position: relative; }
+button.tip::after { content: ""; position: absolute; inset: -8px; }
+button.tip:hover, button.tip[aria-expanded="true"] { color: #fff; background: var(--accent); border-color: var(--accent); }
+.tip-pop {
+  position: fixed; z-index: 50; max-width: min(340px, calc(100vw - 24px));
+  padding: 10px 12px; border-radius: 8px;
+  background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22); font-size: 13px; line-height: 1.5;
+}
+.tip-pop[hidden] { display: none; }
+.tip-pop b { display: block; margin-bottom: 4px; font-size: 13px; }
+.tip-pop p { margin: 0 0 6px; color: var(--text-secondary); }
+.tip-pop p:last-child { margin-bottom: 0; }
+.tip-pop .tip-when { color: var(--text-primary); }
+label.disabled { opacity: 0.55; }
