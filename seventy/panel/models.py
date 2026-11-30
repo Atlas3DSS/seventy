@@ -197,9 +197,7 @@ def gguf_variants(files) -> dict[str, list[str]]:
 
 def _remote_header(fs, path: str) -> tuple[dict, list]:
     """The header of a GGUF file on the Hub, from its first bytes (16 MiB, more if the header is longer)."""
-    import struct
-
-    from ..gguf import read_header
+    from ..gguf import TruncatedHeader, read_header
 
     size = 16 << 20
     while True:
@@ -207,7 +205,7 @@ def _remote_header(fs, path: str) -> tuple[dict, list]:
             head = f.read(size)
         try:
             return read_header(head)
-        except struct.error:
+        except TruncatedHeader:
             if len(head) < size or size >= 256 << 20:
                 raise
             size *= 4

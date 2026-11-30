@@ -366,11 +366,9 @@ def test_gguf_folder_in_check_model_and_the_panel(tmp_path, capsys):
 
 
 def test_header_of_the_first_bytes_and_the_repository_accounting(tmp_path):
-    """gguf.read_header reads the metadata and the tensor list from the first bytes of a file (struct.error when
+    """gguf.read_header reads the metadata and the tensor list from the first bytes of a file (TruncatedHeader when
     they are cut off); the panel groups a repository's files by variant and counts a variant's bytes like
-    memory.checkpoint_bytes (experts as stored, the PLE table in host memory, the rest at FP16)."""
-    import struct
-
+    memory.gguf_gpu_bytes (experts as stored, the PLE table in host memory, F32 tensors at FP16)."""
     from seventy.panel import models
 
     q = random_blocks("Q8_0", 4 * 2, 1)
@@ -381,10 +379,10 @@ def test_header_of_the_first_bytes_and_the_repository_accounting(tmp_path):
     raw = (tmp_path / "m.gguf").read_bytes()
     meta, tensors = gguf.read_header(raw)
     assert meta["general.architecture"] == "qwen4exp" and [t[0] for t in tensors][0] == "blk.0.ffn_gate_exps.weight"
-    with pytest.raises(struct.error):
+    with pytest.raises(gguf.TruncatedHeader):
         gguf.read_header(raw[:40])
     gpu, host, unknown = models._gguf_gpu_bytes(tensors)
     assert gpu == 8 * 34 + 2 * 32 * 4 and host == 2 * 34 and unknown == []
     files = ["IQ3_XXS/M-IQ3_XXS-00001-of-00002.gguf", "IQ3_XXS/M-IQ3_XXS-00002-of-00002.gguf", "M-Q8_0.gguf",
-             "mtp-M-Q8_0.gguf", "mmproj-M-BF16.gguf", "dflash-M-Q4_0.gguf", "README.md"]
+             "mtp-M-Q8_0.gguf", "mmproj-M-BF16.gguf", "dflash-M-Q4_0.gguf", "imatrix_M.gguf", "README.md"]
     assert models.gguf_variants(files) == {"IQ3_XXS": files[:2], "Q8_0": ["M-Q8_0.gguf"]}

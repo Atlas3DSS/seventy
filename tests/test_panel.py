@@ -541,3 +541,79 @@ def test_probes_run_in_the_background_and_feed_the_plan(model_path, tmp_path, mo
     assert probes.status(s.model, 2) == "failed: CUDA out of memory"
     probes.run(s.model, 2, 0)
     assert not probes.running
+
+
+def test_settings_command_has_every_engine_option():
+    """The options of the Start page reach the engine command: YaRN, the activation reserve, the prefix cache
+    entries, the reply limit, the expert profile and the chat template options (with thinking off merged in)."""
+    s = Settings(model="/m", gpus=[0], yarn_factor=2.0, activation_reserve=1.5, cache_entries=12,
+                 max_tokens_default=4096, expert_offload=0.25, expert_profile="/p.json", thinking=False,
+                 chat_template_kwargs={"preserve_thinking": True})
+    cmd = s.command()
+    pairs = {cmd[i]: cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i].startswith("--")}
+    assert pairs["--yarn-factor"] == "2" and pairs["--activation-reserve"] == "1.5"
+    assert pairs["--cache-entries"] == "12" and pairs["--max-tokens-default"] == "4096"
+    assert pairs["--expert-profile"] == "/p.json"
+    assert json.loads(pairs["--default-chat-template-kwargs"]) == {"preserve_thinking": True, "enable_thinking": False}
+    plain = Settings(model="/m", gpus=[0], yarn_factor=1.0).command()
+    for option in ("--yarn-factor", "--activation-reserve", "--cache-entries", "--max-tokens-default",
+                   "--expert-profile", "--default-chat-template-kwargs"):
+        assert option not in plain
+
+
+@pytest.mark.model
+def test_plan_follows_yarn_the_reserve_and_the_cache_entries(model_path):
+    """YaRN raises the context limit, a reserve set by hand replaces the estimate (with a warning when it is below
+    it), and more prefix cache entries take KV cache memory."""
+    inv = fake_inventory()
+    base = planner.plan(Settings(model=str(model_path), gpus=[0, 1]), inv)
+    yarn = planner.plan(Settings(model=str(model_path), gpus=[0, 1], yarn_factor=2.0, max_model_len=524288), inv)
+    assert base["max_model_len"] == 262144 and yarn["errors"] == [] and yarn["max_model_len"] == 524288
+    assert planner.plan(Settings(model=str(model_path), gpus=[0, 1], max_model_len=524288), inv)["errors"]
+    assert planner.plan(Settings(model=str(model_path), gpus=[0, 1], yarn_factor=9.0), inv)["errors"]
+    low = planner.plan(Settings(model=str(model_path), gpus=[0, 1], activation_reserve=0.25), inv)
+    assert low["reserve"] == 1 << 28 and low["kv_tokens"] > base["kv_tokens"]
+    assert any("set by hand" in w for w in low["warnings"])
+    more = planner.plan(Settings(model=str(model_path), gpus=[0, 1], cache_entries=64), inv)
+    assert more["state"] > base["state"] and more["kv_tokens"] < base["kv_tokens"]
+
+
+def test_recommended_models_are_found_installed(tmp_path):
+    """The recommended list marks a model installed when the scan has its Hugging Face cache folder, and a GGUF
+    variant when the scan has the folder that the panel's download makes for it."""
+    from seventy.panel import models
+
+    org, name = models.RECOMMENDED[0]["repo"].split("/")
+    gguf = next(r for r in models.RECOMMENDED if r["variant"])
+    folder = tmp_path / f"{gguf['repo'].split('/')[-1]}-{gguf['variant']}"
+    folder.mkdir()
+    found = [models.ModelInfo(f"/cache/models--{org}--{name}/snapshots/abc", name, "target", True, 1),
+             models.ModelInfo(str(folder), folder.name, "target", False, 1, ["no"])]
+    rec = {r["key"]: r for r in models.recommended(found, tmp_path)}
+    assert rec[models.RECOMMENDED[0]["key"]]["installed"] and rec[models.RECOMMENDED[0]["key"]]["ok"]
+    assert rec[gguf["key"]]["installed"] and not rec[gguf["key"]]["ok"]
+    assert not any(r["installed"] for r in rec.values() if r["drafter"])
+    assert {r["key"] for r in models.RECOMMENDED} == {"27b", "35b-a3b", "flash-next"}
+
+
+def test_a_folder_with_missing_weight_files_is_not_ready(tmp_path):
+    from seventy.panel import models
+
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps(
+        {"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}}))
+    (tmp_path / "model-00001-of-00002.safetensors").write_bytes(b"")
+    assert models.missing_files(tmp_path) == ["model-00002-of-00002.safetensors"]
+
+
+def test_gguf_gpu_bytes_counts_the_blocks_that_stay_on_the_gpu():
+    """Experts, projections and the embedding table as stored; norms, the output head and the Gated DeltaNet output
+    projection at FP16; the PLE table in host memory; a tied head as an FP16 copy of the embedding table."""
+    q = memory.gguf_gpu_bytes
+    gpu, host = q([("blk.0.ffn_up_exps.weight", (256, 8, 4), "Q4_K"), ("blk.0.attn_qkv.weight", (256, 64), "Q8_0"),
+                   ("blk.0.ssm_out.weight", (256, 64), "Q8_0"), ("blk.0.attn_norm.weight", (256,), "F32"),
+                   ("token_embd.weight", (256, 100), "Q8_0"), ("output.weight", (256, 100), "Q6_K"),
+                   ("per_layer_token_embd.weight", (256, 10), "Q8_0")])
+    assert host == 10 * 8 * 34
+    assert gpu == 32 * 144 + 64 * 8 * 34 + 2 * 256 * 64 + 2 * 256 + 100 * 8 * 34 + 2 * 256 * 100
+    tied, _ = q([("token_embd.weight", (256, 100), "Q8_0")])
+    assert tied == 100 * 8 * 34 + 2 * 256 * 100

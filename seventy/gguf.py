@@ -59,11 +59,17 @@ class Tensor:
         return dequantize(self.data, self.type).reshape(self.shape)
 
 
+class TruncatedHeader(ValueError):
+    """The bytes end before the GGUF header does (a truncated file, or too few first bytes of a remote file)."""
+
+
 class _Header:
     def __init__(self, buf: memoryview):
         self.buf, self.pos = buf, 0
 
     def take(self, fmt: str):
+        if self.pos + struct.calcsize("<" + fmt) > len(self.buf):
+            raise TruncatedHeader("the GGUF header ends before its last field (a truncated or partial file)")
         v = struct.unpack_from("<" + fmt, self.buf, self.pos)
         self.pos += struct.calcsize("<" + fmt)
         return v[0] if len(v) == 1 else v
@@ -93,7 +99,7 @@ class _Header:
 
 def read_header(head: bytes) -> tuple[dict, list[tuple[str, tuple[int, ...], str | None]]]:
     """(metadata, [(tensor name, dims, type name or None)]) from the first bytes of a GGUF file (enough of it for
-    the header; struct.error when it is cut off): for files that are not on this machine, such as a repository's
+    the header; TruncatedHeader when it is cut off): for files that are not on this machine, such as a repository's
     files before a download."""
     h = _Header(memoryview(head))
     if h.take("4s") != b"GGUF":
@@ -174,10 +180,11 @@ def config_overrides(path: str | Path) -> dict:
     """The text config values that a GGUF model's metadata sets over the config.json of its Hugging Face model: the
     count of routed experts and of experts per token (an expert-pruned model, such as ISTA-DASLab's Coder release of
     Flash-Next with 256 of each layer's 512 experts, keeps the original model's config.json)."""
-    main, _ = model_files(path)
-    if not main:
+    try:
+        main, _ = model_files(path)
+        m = GGUFFile(main[0]).metadata if main else {}
+    except (OSError, ValueError):
         return {}
-    m = GGUFFile(main[0]).metadata
     arch = m.get("general.architecture", "")
     out = {}
     for key, name in (("expert_count", "num_experts"), ("expert_used_count", "num_experts_per_tok")):
