@@ -1,0 +1,51 @@
+{
+  "format": 1,
+  "method": 2,
+  "release": "2.0.0",
+  "key": "35b-a3b",
+  "name": "2.0.0",
+  "note": "Qwen3.8-35B-A3B GGUF Q4_K_M, MTP drafter",
+  "commit": "02ef86e",
+  "date": "2026-11-30T19:43Z",
+  "setup": {
+    "gpus": "4 x Tesla V100-SXM2-32GB, NVLink",
+    "power_limit": "300 W",
+    "tensor_parallel": 4,
+    "model": "Qwen3.8-35B-A3B-Distill-GGUF-Q4_K_M",
+    "drafter": "mtp",
+    "kv_cache": "int8",
+    "thinking": true,
+    "output_tokens": 512,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "prompt": "Python standard library source code"
+  },
+  "decode": [
+    {"context": 2000, "streams": 1, "per_stream": [248.8, 227.0], "total": [249.0, 227.1], "ttft_cached": [0.138, 0.161]},
+    {"context": 2000, "streams": 4, "per_stream": [133.3, 140.5], "total": [538.5, 548.0], "ttft_cached": [0.354, 0.305]},
+    {"context": 2000, "streams": 8, "per_stream": [109.4, 112.4], "total": [870.5, 896.9], "ttft_cached": [0.432, 0.415]},
+    {"context": 32000, "streams": 1, "per_stream": [311.4, 239.5], "total": [311.6, 239.7], "ttft_cached": [0.121, 0.166]},
+    {"context": 32000, "streams": 4, "per_stream": [122.9, 121.3], "total": [484.1, 486.7], "ttft_cached": [0.339, 0.35]},
+    {"context": 32000, "streams": 8, "per_stream": [99.3, 98.4], "total": [791.1, 790.9], "ttft_cached": [0.489, 0.504]},
+    {"context": 100000, "streams": 1, "per_stream": [231.1, 229.9], "total": [231.2, 230.0], "ttft_cached": [0.167, 0.219]},
+    {"context": 100000, "streams": 4, "per_stream": [113.0, 110.6], "total": [454.6, 444.4], "ttft_cached": [0.564, 0.584]},
+    {"context": 100000, "streams": 8, "per_stream": [76.1, 76.1], "total": [608.9, 618.4], "ttft_cached": [0.916, 0.834]},
+    {"context": 128000, "streams": 1, "per_stream": [213.7, 204.4], "total": [213.8, 204.4], "ttft_cached": [0.197, 0.234]},
+    {"context": 128000, "streams": 4, "per_stream": [103.1, 101.1], "total": [417.7, 411.2], "ttft_cached": [0.629, 0.705]},
+    {"context": 128000, "streams": 8, "per_stream": [73.5, 68.9], "total": [580.8, 550.9], "ttft_cached": [1.049, 1.005]},
+    {"context": 192000, "streams": 1, "per_stream": [224.1, 199.0], "total": [224.0, 199.1], "ttft_cached": [0.277, 0.283]},
+    {"context": 192000, "streams": 4, "per_stream": [96.9, 92.6], "total": [385.4, 370.3], "ttft_cached": [0.736, 0.628]},
+    {"context": 192000, "streams": 8, "per_stream": [62.6, 59.7], "total": [496.6, 479.0], "ttft_cached": [1.193, 1.195]},
+    {"context": 256000, "streams": 1, "per_stream": [167.3, 160.2], "total": [167.3, 160.3], "ttft_cached": [0.366, 0.36]},
+    {"context": 256000, "streams": 4, "per_stream": [78.2, 82.3], "total": [316.2, 330.7], "ttft_cached": [0.8, 0.826]},
+    {"context": 256000, "streams": 8, "per_stream": [52.0, 55.6], "total": [413.2, 426.8], "ttft_cached": [1.751, 1.798]}
+  ],
+  "prefill": [
+    {"context": 2000, "tokens_per_s": [1167, 1183, 1191, 1197, 1201, 1184, 1210, 1188]},
+    {"context": 32000, "tokens_per_s": [3961, 4039, 4074, 4082, 4081, 4100, 4094, 4110]},
+    {"context": 100000, "tokens_per_s": [3192, 3205, 3191, 3207, 3214, 3192, 3203, 3205]},
+    {"context": 128000, "tokens_per_s": [3010, 3015, 3011, 3018, 3016, 3016, 3011, 3011]},
+    {"context": 192000, "tokens_per_s": [2408, 2409, 2412, 2408, 2410, 2416, 2412, 2413]},
+    {"context": 256000, "tokens_per_s": [2223, 2220, 2224, 2224, 2224, 2225, 2218, 2222]}
+  ]
+}

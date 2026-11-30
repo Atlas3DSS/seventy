@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" font-family="Inter, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-label="Prefill speed">
+<rect x="0.5" y="0.5" width="879" height="339" rx="10" fill="#ffffff" stroke="#e1e0d9"/>
+<text x="24.0" y="34.0" font-size="19" font-weight="600" fill="#0b0b0b" text-anchor="start">Prefill speed</text>
+<text x="24.0" y="56.0" font-size="14" font-weight="400" fill="#52514e" text-anchor="start">Prompt tokens per second for one prompt that is not in the cache</text>
+<text x="860.0" y="34.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">seventy 2.0.0 (Qwen3.8 Flash-Next NVFP4, MTP drafter; 8 streams at 256,000 tokens of context need more KV cache than Flash-Next with MTP has on 4 GPUs (2.05M against 1.79M tokens), so that cell is not measured)</text>
+<line x1="58" x2="864" y1="292.0" y2="292.0" stroke="#c3c2b7" stroke-width="1"/>
+<text x="50.0" y="296.5" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">0</text>
+<line x1="58" x2="864" y1="245.0" y2="245.0" stroke="#e6e6e3" stroke-width="1"/>
+<text x="50.0" y="249.5" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">2,000</text>
+<line x1="58" x2="864" y1="198.0" y2="198.0" stroke="#e6e6e3" stroke-width="1"/>
+<text x="50.0" y="202.5" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">4,000</text>
+<line x1="58" x2="864" y1="151.0" y2="151.0" stroke="#e6e6e3" stroke-width="1"/>
+<text x="50.0" y="155.5" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">6,000</text>
+<line x1="58" x2="864" y1="104.0" y2="104.0" stroke="#e6e6e3" stroke-width="1"/>
+<text x="50.0" y="108.5" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">8,000</text>
+<text x="58.0" y="312.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="start">0</text>
+<text x="158.8" y="312.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">32K</text>
+<text x="259.5" y="312.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">64K</text>
+<text x="360.2" y="312.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">96K</text>
+<text x="461.0" y="312.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">128K</text>
+<text x="561.8" y="312.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">160K</text>
+<text x="662.5" y="312.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">192K</text>
+<text x="763.2" y="312.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">224K</text>
+<text x="864.0" y="312.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">256K</text>
+<text x="461.0" y="332.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">Context length (tokens)</text>
+<polyline points="64.1,199.3 156.4,133.1 365.5,140.0 451.6,145.8 648.3,159.7 845.1,170.8" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<line x1="64.1" x2="64.1" y1="209.5" y2="196.2" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="64.1" cy="199.3" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<line x1="156.4" x2="156.4" y1="136.6" y2="131.9" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="156.4" cy="133.1" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<circle cx="365.5" cy="140.0" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<circle cx="451.6" cy="145.8" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<circle cx="648.3" cy="159.7" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<circle cx="845.1" cy="170.8" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+</svg>
