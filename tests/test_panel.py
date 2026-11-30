@@ -272,8 +272,8 @@ def test_classify_targets_and_drafters():
     assert models.classify(hub_config(), "r", "r", 0, False).reasons == ["no safetensors files", "no tokenizer.json"]
     assert ok.details["fits"] is None
     small = models.classify(hub_config(), "r", "r", 10 << 30, True, gpu_bytes=32 << 30, gpu_count=4)
-    big = models.classify(hub_config(), "r", "r", 60 << 30, True, gpu_bytes=32 << 30, gpu_count=4)
-    two = models.classify(hub_config(), "r", "r", 60 << 30, True, gpu_bytes=32 << 30, gpu_count=2)
+    big = models.classify(hub_config(), "r", "r", 52 << 30, True, gpu_bytes=32 << 30, gpu_count=4)
+    two = models.classify(hub_config(), "r", "r", 52 << 30, True, gpu_bytes=32 << 30, gpu_count=2)
     assert (small.details["fits"], big.details["fits"], two.details["fits"]) == ([1, 2, 3, 4], [2, 3, 4], [2])
     huge = models.classify(hub_config(), "r", "r", 66 << 30, True, gpu_bytes=32 << 30, gpu_count=2)
     assert huge.details["fits"] == []
@@ -504,3 +504,40 @@ def test_a_drafter_for_another_model_is_refused(model_path, flash_next_path, dra
     p = planner.plan(Settings(model=str(flash_next_path), gpus=[0, 1, 2, 3], draft_model=str(drafter_path)),
                      fake_inventory())
     assert any("hidden size" in e for e in p["errors"])
+
+
+def test_probes_run_in_the_background_and_feed_the_plan(model_path, tmp_path, monkeypatch):
+    """Probes.run measures in a process of its own (here a fake that prints the JSON) and keeps the result per model
+    and GPU count; the plan then takes its weights from the probe; a failed probe is reported and not run again."""
+    import subprocess
+
+    calls = []
+    result = {"tp": 4, "vision": 0, "base": 1 << 30, "mtp": 0, "layer": {"x": 1 << 28}, "experts": {"x": 0},
+              "experts_per_rank": 0, "count": {"x": 64}}
+
+    def fake_run(cmd, env, **kw):
+        calls.append((cmd, env["CUDA_VISIBLE_DEVICES"]))
+        return subprocess.CompletedProcess(cmd, 0, "noise\n" + json.dumps(result) + "\n", "")
+
+    monkeypatch.setattr(planner.subprocess, "run", fake_run)
+    probes = planner.Probes(tmp_path)
+    s = Settings(model=str(model_path), gpus=[2, 3, 0, 1])
+    assert probes.status(s.model, 4) == "none"
+    probes.run(s.model, 4, 2)
+    for _ in range(100):
+        if not probes.running:
+            break
+        time.sleep(0.05)
+    assert probes.status(s.model, 4) == "measured" and calls[0][1] == "2" and "seventy.probe" in calls[0][0]
+    p = planner.plan(s, fake_inventory(), None, probes)
+    assert p["weights_source"] == "probe" and p["weights"] == (1 << 30) + 64 * (1 << 28)
+    monkeypatch.setattr(planner.subprocess, "run",
+                        lambda cmd, env, **kw: subprocess.CompletedProcess(cmd, 1, "", "CUDA out of memory\n"))
+    probes.run(s.model, 2, 0)
+    for _ in range(100):
+        if not probes.running:
+            break
+        time.sleep(0.05)
+    assert probes.status(s.model, 2) == "failed: CUDA out of memory"
+    probes.run(s.model, 2, 0)
+    assert not probes.running

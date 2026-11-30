@@ -695,7 +695,7 @@ $("f-draft").addEventListener("change", draftNote);
 $("btn-key").addEventListener("click", async () => { const r = await api("/api/api_key", { method: "POST" }); $("f-key").value = r.api_key; $("f-key").type = "text"; });
 $("btn-showkey").addEventListener("click", () => { $("f-key").type = $("f-key").type === "password" ? "text" : "password"; });
 
-let planSeq = 0;
+let planSeq = 0, planRetry = null;
 async function runPlan() {
   const s = settingsFromForm();
   const box = $("plan");
@@ -704,13 +704,15 @@ async function runPlan() {
   let p;
   try { p = await api("/api/plan", { body: s }); } catch (e) { if (seq === planSeq) box.replaceChildren(el("div", { class: "error" }, e.message)); return; }
   if (seq !== planSeq) return;
+  clearTimeout(planRetry);
+  if (p.probe === "running") planRetry = setTimeout(() => { if (seq === planSeq) runPlan(); }, 3000);
   const issues = el("ul", { class: "warn-list" },
     ...p.errors.map((t) => el("li", { class: "e" }, el("span", { class: "ico" }, "✕"), el("span", {}, t))),
     ...p.warnings.map((t) => el("li", { class: "w" }, el("span", { class: "ico" }, "▲"), el("span", {}, t))));
   $("btn-start").disabled = !!p.errors.length || !(state && ["cold", "crashed"].includes(state.status.state));
   if (p.errors.length || !p.gpu_bytes) { box.replaceChildren(issues); return; }
   const parts = [
-    ["Weights", p.weights, "--series-1", false], ["CUDA and buffers", p.overhead, "--series-2", false],
+    [p.weights_source === "estimate" ? "Weights (estimate)" : "Weights", p.weights, "--series-1", false], ["CUDA and buffers", p.overhead, "--series-2", false],
     [p.reserve_measured ? "Activation reserve (measured)" : "Activation reserve (estimate)", p.reserve, "--series-3", false], ["Request state", p.state, "--series-4", true],
     ["KV cache", p.kv, "--series-5", false], ["Outside the budget", p.gpu_bytes - p.budget, "--neutral", "neutral"],
   ].filter(([, v]) => v > 0);
@@ -733,7 +735,10 @@ async function runPlan() {
   const legend = el("div", { class: "legend" }, ...parts.map(([n, , c]) => el("span", {}, el("span", { class: "box", style: `background:var(${c})` }), n)));
   box.replaceChildren(
     el("div", { class: "plan-kv" }, fmt.int(p.kv_tokens), el("span", { class: "muted", style: "font-size:14px;font-weight:400" }, " KV cache tokens")),
-    el("div", { class: "note" }, `${p.tp} GPU(s) · up to ${fmt.int(p.max_model_len)} tokens per request · ${p.measured ? "measured on an earlier start" : "estimated from the checkpoint sizes"}` +
+    el("div", { class: "note" }, `${p.tp} GPU(s) · up to ${fmt.int(p.max_model_len)} tokens per request · ` +
+      (p.measured ? "measured on an earlier start" : p.weights_source === "probe" ? "weights measured by a probe of the model on one GPU"
+        : p.probe === "running" ? "measuring the weights on one GPU (a few seconds to a minute)…"
+        : p.probe && p.probe.startsWith("failed") ? `weights estimated from the checkpoint sizes (the probe ${p.probe})` : "weights estimated from the checkpoint sizes") +
       (p.graphs ? ` · CUDA graphs use ${fmt.gib(p.graphs)} of the activation reserve` : "") +
       (p.reserve_measured ? "" : " · the engine measures the activation reserve when it starts")),
     el("div", { class: "muted", style: "font-size:13px" }, `Memory of one GPU (${fmt.gib(total)})`), bar, legend,

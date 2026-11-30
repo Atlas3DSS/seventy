@@ -239,12 +239,15 @@ def activation_estimate(cfg: ModelConfig, tp: int, prefill_budget: int = 8192, m
     """An estimate, before a first start, of the memory the engine keeps free on each GPU (the engine measures it
     when it starts: Engine._measure_reserve). Fitted to measured starts with a margin: the prompt step holds the
     logits of PROMPT_LOGPROBS_CHUNK rows over the whole vocabulary (FP32, twice, on rank 0), the hidden states of the
-    step (12 bytes a value) and, with DFlash2, the captured features of 5 layers; the vision tower holds about 0.19
+    step (12 bytes a value; Qwen4-Exp models also their hc_count residual streams in FP32, 3 copies) and, with
+    DFlash2, the captured features of 5 layers; the vision tower holds about 0.19
     GiB per megapixel at a width of 1152 (16.8 MP: 3.1 GiB on one GPU), and its attention splits over the GPUs, its
     other parts do not; the CUDA graphs take up to a quarter GiB; and a tenth (at least 256 MiB) is kept for the
     allocator."""
     t = cfg.text
     prompt = 512 * t.vocab_size * 8 + prefill_budget * t.hidden_size * 12
+    if t.exp is not None:
+        prompt += prefill_budget * t.hidden_size * t.exp.hc_count * 12
     if dflash2:
         prompt += prefill_budget * t.hidden_size * 5 * 2
     image = 0
@@ -305,6 +308,26 @@ def offload_split(path: str | Path, cfg: ModelConfig, tp: int, offload: float) -
     routed = routed_expert_bytes(path)
     host = int(routed * expert_host_share(cfg, tp, offload))
     return total - int(routed * offload) + 2 * host // max(1, cfg.text.num_layers), host
+
+
+def probe_weights(probe: dict, offload: float = 0.0, vision: bool = True, mtp: bool = False) -> tuple[int, int]:
+    """(bytes of the weights on the GPU of rank 0, bytes of experts in host memory on all ranks) from a measurement
+    of seventy.probe, with --expert-offload offload: each MoE layer keeps on the GPU the experts that are not
+    offloaded (resident ones and expert_pool slots, moe.MoE), the FP32 row factors of all its experts (alpha), and
+    the two prefill banks of one layer's host experts (moe.PrefillStage); host memory keeps the offloaded experts
+    and the copies of those in the slots. vision and
+    mtp: count the vision tower and the MTP layer (the probe measures both when the model has them)."""
+    n = probe.get("experts_per_rank") or 0
+    hosted = round(n * offload) if n else 0
+    pool = max(0, min(expert_pool(), n - hosted - 1)) if hosted else 0
+    gpu = probe["base"] + (probe["vision"] if vision else 0) + (probe["mtp"] if mtp else 0)
+    bank = host = 0
+    for kind, count in probe["count"].items():
+        per = (probe["experts"][kind] - probe.get("alpha", {}).get(kind, 0)) / n if n else 0.0
+        gpu += count * int(probe["layer"][kind] - per * hosted)
+        host += count * int(per * (hosted + pool))
+        bank = max(bank, int(per * (hosted + pool)))
+    return gpu + 2 * bank, host * probe["tp"]
 
 
 def routed_expert_bytes(path: str | Path) -> int:

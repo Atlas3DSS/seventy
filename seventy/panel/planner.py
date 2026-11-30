@@ -2,8 +2,11 @@
 
 The memory CUDA reports per GPU, the weights, the drafter and the other memory in use after loading come from what
 an earlier start with the same model, drafter, GPU count, GPU memory size and KV format measured (profiles.json in
-the panel home, written when the engine is ready). Without one: the checkpoint sizes divided over the GPUs, and fixed
-guesses for the CUDA context and communication buffers. The rest is seventy.memory, the model the engine itself uses.
+the panel home, written when the engine is ready). Without one, the weights come from a probe (seventy.probe: the
+engine's loader builds one layer of each kind on one GPU, probes.json), scaled to the model and the share of experts
+in host memory by memory.probe_weights; until the probe has run, from the checkpoint sizes divided over the GPUs.
+The CUDA context and communication buffers are fixed guesses until a start measures them. The rest is
+seventy.memory, the model the engine itself uses.
 The MTP drafter (draft_model "mtp") is part of the model's checkpoint and adds one attention layer to the KV cache.
 GPUs with different memory sizes can run one engine: every GPU gets the KV cache of the smallest GPU, and the plan
 shows that GPU.
@@ -12,6 +15,10 @@ shows that GPU.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import threading
 from pathlib import Path
 
 from .. import memory
@@ -21,7 +28,10 @@ from .supervisor import Settings
 
 CUDA_HIDDEN = 288 << 20
 OVERHEAD_GUESS = {1: 640 << 20}
-OVERHEAD_GUESS_TP = 1 << 30
+OVERHEAD_GUESS_TP = 1280 << 20
+"""The memory outside the weights after loading (CUDA context, NCCL and peer-to-peer buffers, libraries) before a
+start measures it: the largest that starts on 4 V100s measured (0.82 to 1.25 GiB), so that a first plan does not
+promise memory the engine will not have."""
 
 
 def gpu_memory(inv: Inventory, ids: list[int]) -> int:
@@ -60,6 +70,71 @@ class Profiles:
         self.path.write_text(json.dumps(data, indent=1))
 
 
+class Probes:
+    """Measurements of seventy.probe, one per model folder and GPU count, in probes.json of the panel home. run()
+    measures in the background, in a process of its own on one GPU (it takes a few seconds to a minute and up to a few
+    GiB of that GPU's memory, which the process gives back when it ends)."""
+
+    def __init__(self, home: Path):
+        self.path = Path(home) / "probes.json"
+        self.running: set[str] = set()
+        self.failed: dict[str, str] = {}
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def key(model: str, tp: int) -> str:
+        return json.dumps([str(Path(model).resolve()), tp])
+
+    def load(self) -> dict:
+        try:
+            return json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def get(self, model: str, tp: int) -> dict | None:
+        return self.load().get(self.key(model, tp))
+
+    def status(self, model: str, tp: int) -> str:
+        """"measured", "running", "failed: why" or "none"."""
+        k = self.key(model, tp)
+        if k in self.running:
+            return "running"
+        if k in self.failed:
+            return "failed: " + self.failed[k]
+        return "measured" if self.get(model, tp) else "none"
+
+    def run(self, model: str, tp: int, gpu: int) -> None:
+        """Start a probe of model for tp GPUs on GPU gpu, unless one has run, runs or failed."""
+        k = self.key(model, tp)
+        with self.lock:
+            if k in self.running or k in self.failed or self.get(model, tp):
+                return
+            self.running.add(k)
+        threading.Thread(target=self._run, args=(model, tp, gpu, k), daemon=True, name="probe").start()
+
+    def _run(self, model: str, tp: int, gpu: int, k: str) -> None:
+        env = {n: v for n, v in os.environ.items()
+               if n not in ("LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONPATH", "PYTHONHOME", "CUDA_VISIBLE_DEVICES")}
+        env.update(CUDA_DEVICE_ORDER="PCI_BUS_ID", CUDA_VISIBLE_DEVICES=str(gpu),
+                   PYTHONPATH=str(Path(memory.__file__).resolve().parent.parent))
+        try:
+            r = subprocess.run([sys.executable, "-m", "seventy.probe", model, str(tp), "--mtp"], env=env,
+                               capture_output=True, text=True, timeout=900)
+            lines = [ln for ln in r.stdout.splitlines() if ln.startswith("{")]
+            if r.returncode or not lines:
+                tail = (r.stderr.strip().splitlines() or ["no output"])[-1]
+                raise RuntimeError(tail[:300])
+            result = json.loads(lines[-1])
+            with self.lock:
+                data = self.load()
+                data[k] = result
+                self.path.write_text(json.dumps(data, indent=1))
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as e:
+            self.failed[k] = str(e)
+        finally:
+            self.running.discard(k)
+
+
 def reserve_settings(s: Settings) -> list:
     """The settings that the activation reserve depends on (besides those of the profile key)."""
     return [s.prefill_budget, s.max_image_pixels, s.vision, s.cuda_graphs, s.max_num_seqs]
@@ -74,7 +149,7 @@ def reserve_for(s: Settings, cfg, tp: int, drafter, measured: dict | None) -> in
                                       dflash2=drafter is not None, graphs=s.cuda_graphs)
 
 
-def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None) -> dict:
+def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: Probes | None = None) -> dict:
     errors, warnings = list(gpu_set_problems(inv, s.gpus)), []
     tp = max(1, len(s.gpus))
     out: dict = {"ok": False, "errors": errors, "warnings": warnings, "tp": tp}
@@ -124,10 +199,14 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None) -> dict:
     else:
         measured = None
         gpu_bytes = nvml_bytes - CUDA_HIDDEN
-        gpu_total, _ = memory.offload_split(s.model, cfg, tp, offload)
-        weights = gpu_total // tp + memory.tied_head_bytes(cfg, tp)
-        if not s.vision:
-            weights -= memory.vision_bytes(s.model) // tp
+        probe = probes.get(s.model, tp) if probes else None
+        if probe:
+            weights, host_experts = memory.probe_weights(probe, offload, s.vision, mtp)
+        else:
+            gpu_total, host_experts = memory.offload_split(s.model, cfg, tp, offload)
+            weights = gpu_total // tp + memory.tied_head_bytes(cfg, tp)
+            if not s.vision:
+                weights -= memory.vision_bytes(s.model) // tp
         if s.draft_model and not mtp:
             weights += memory.checkpoint_bytes(s.draft_model) // tp
         overhead = OVERHEAD_GUESS.get(tp, OVERHEAD_GUESS_TP)
@@ -138,6 +217,8 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None) -> dict:
     out.update({
         "ok": p.blocks * 16 >= min(max_len, 1024),
         "measured": bool(measured),
+        "weights_source": "start" if measured else ("probe" if probes and probes.get(s.model, tp) else "estimate"),
+        "probe": probes.status(s.model, tp) if probes else "none",
         "gpu_bytes": gpu_bytes,
         "budget": int(gpu_bytes * s.gpu_memory_utilization),
         "weights": weights,
@@ -152,15 +233,17 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None) -> dict:
         "nvlink_full": nvlink_full(inv, s.gpus) if tp > 1 else None,
     })
     table = memory.host_table_bytes(s.model)
-    _, host_experts = memory.offload_split(s.model, cfg, tp, offload)
+    if measured or not (probes and probes.get(s.model, tp)):
+        _, host_experts = memory.offload_split(s.model, cfg, tp, offload)
     out.update({"host_table": table, "host_experts": host_experts, "ram_available": inv.ram_available})
     if inv.ram_available and table + host_experts > inv.ram_available - (4 << 30):
         errors.append(f"host memory: the n-gram tables and the experts in host memory need "
                       f"{(table + host_experts) / 2**30:.1f} GiB, but {inv.ram_available / 2**30:.1f} GiB is free; "
                       f"keep fewer experts in host memory")
     if not out["ok"]:
-        errors.append("the GPUs have no room left for a KV cache with these settings; use fewer streams, no "
-                      "prefix cache, or more GPUs")
+        more = ", more experts in host memory" if memory.can_offload(cfg, s.model) else ""
+        errors.append(f"the GPUs have no room left for a KV cache with these settings; use fewer streams, no "
+                      f"prefix cache{more}, or more GPUs")
     elif p.kv_tokens < max_len:
         warnings.append(f"the KV cache holds {p.kv_tokens:,} tokens, less than one request at the maximum context "
                         f"({max_len:,}); long requests will wait or be cut")

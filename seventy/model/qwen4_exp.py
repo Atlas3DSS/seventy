@@ -29,7 +29,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from .. import nvfp4, ops
+from .. import nvfp4, ops, pinned
 from ..checkpoint import Checkpoint
 from ..config import ModelConfig, TextConfig
 from ..engine.cache import ModelCache
@@ -238,7 +238,7 @@ class PLE:
                       sizes=self.vocab_sizes.to(device), offsets=self.offsets.to(device), head_dim=head_dim)
         if self.table.gguf is not None:
             src = self.table.gguf
-            rows = torch.empty(r1 - r0, src.data.shape[1], dtype=torch.uint8, pin_memory=True)
+            rows = pinned.empty((r1 - r0, src.data.shape[1]))
             for a in range(r0, r1, 1 << 22):
                 b = min(r1, a + (1 << 22))
                 rows[a - r0 : b - r0] = torch.from_numpy(np.ascontiguousarray(src.data[a:b]))
@@ -247,8 +247,8 @@ class PLE:
             self.table = None
             torch.cuda.empty_cache()
             return
-        packed = torch.empty(r1 - r0, dim // 2, dtype=torch.uint8, pin_memory=True)
-        scales = torch.empty(r1 - r0, dim // 16, dtype=torch.uint8, pin_memory=True)
+        packed = pinned.empty((r1 - r0, dim // 2))
+        scales = pinned.empty((r1 - r0, dim // 16))
         t = self.table
         for s, (values, sc) in enumerate(t.shards):
             a, b = max(r0, t.starts[s]), min(r1, t.starts[s + 1])

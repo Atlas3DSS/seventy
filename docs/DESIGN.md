@@ -86,6 +86,11 @@ API server process ──requests/tokens──────┘
   the measured memory profiles and the dashboard history (`history.sqlite`, 10-second averages, 30 days).
 - Start: the planner predicts the KV cache size with the engine's own memory model (`seventy/memory.py`); after
   a start it uses what the engine measured with the same model, drafter, GPU count, GPU memory size and KV format.
+  Before a first start, a probe (`seventy/probe.py`, about 15 to 60 seconds on one GPU, while no engine runs)
+  builds the first layers up to one of each kind, the embeddings, the output head, the vision tower and the MTP
+  layer with the engine's loader, as GPU 0 of the selected count, and measures them; the planner scales the result
+  to all layers and to the share of experts in host memory (`memory.probe_weights`). This is how llama.cpp sizes its
+  buffers too: a dry run of the real loader.
   On GPUs with different memory sizes, every GPU gets the KV cache of the smallest GPU (a warning, not an error).
   The engine prints `seventy-stage:` lines; the panel shows them.
 - Stop: SIGINT to the API process; the API process stops the engine process, which stops the tensor-parallel
@@ -133,8 +138,12 @@ The planner and the engine use one memory model. Per GPU:
 
 `weights (shard) + workspace + CUDA graph pools + per-request state x requests + KV bytes per token x tokens`
 
-- Weights: the checkpoint files divided over the GPUs. With tied embeddings (`tie_word_embeddings`), the engine
-  also keeps its own FP16 copy of the output head (the rank's vocab rows), which the files do not hold.
+- Weights: what the probe measures (above). Without a probe, the checkpoint files divided over the GPUs; with
+  tied embeddings (`tie_word_embeddings`), the engine also keeps its own FP16 copy of the output head (the rank's
+  vocab rows), which the files do not hold. The file sizes can be far from the GPU memory: Flash-Next on 4 GPUs
+  takes 19.2 GiB per GPU, not the 17.1 GiB of its files, because its hyper-connections, router, indexer and MTP
+  layer are on every GPU, its attention keeps the query weights in FP16, and the checkpoint compresses the
+  NVFP4 scales of its experts.
 - Per-request state: Gated DeltaNet state and convolution state for each linear-attention layer, plus the
   drafter state. This is independent of context length.
 - KV bytes per token: for each full-attention layer, K and V for the local KV heads, plus scales. When KV heads

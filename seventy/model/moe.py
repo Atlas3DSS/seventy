@@ -26,7 +26,7 @@ import math
 import torch
 import torch.nn.functional as F
 
-from .. import nvfp4, ops
+from .. import nvfp4, ops, pinned
 from ..checkpoint import Checkpoint
 from ..config import TextConfig
 from ..parallel import MLP_ALIGN, Parallel
@@ -144,8 +144,7 @@ class ExpertStack:
         self.bank_index = {e: i for i, e in enumerate(resident)}
         self.host_index = {e: i for i, e in enumerate(hosted)}
         if hosted:
-            self.host = (torch.empty((len(hosted), *first.wpk.shape), dtype=torch.uint8, pin_memory=True),
-                         torch.empty((len(hosted), *first.wsc.shape), dtype=torch.uint8, pin_memory=True))
+            self.host = (pinned.empty((len(hosted), *first.wpk.shape)), pinned.empty((len(hosted), *first.wsc.shape)))
         alpha = torch.zeros(experts, first.alpha.numel(), dtype=torch.float32, device=dev)
         for e in range(experts):
             g = first if e == 0 else nvfp4.pack_for_gemm([nvfp4.Nvfp4Weight(self.packed[e], self.scales[e], 1.0)])

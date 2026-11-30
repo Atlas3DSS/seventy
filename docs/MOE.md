@@ -226,6 +226,26 @@ The MXFP8 weights (attention, Gated DeltaNet and shared experts) are kept as FP8
 The engine measures, when it starts, the memory each GPU keeps for activations and CUDA graphs (Flash-Next on 4 GPUs
 with MTP: about 2.8 GiB); `--activation-reserve` (GiB) sets it instead.
 
+The experts in host memory are page-locked with `cudaHostRegister` on ordinary memory (`seventy/pinned.py`).
+PyTorch's pinned allocator rounds each allocation up to a power of two (9 GiB locks 16 GiB), which would lock up to
+twice the RAM that the experts take.
+
+### 16 GB GPUs
+
+Flash-Next (NVFP4) does not fit on 4 x 16 GB without offload: its weights take 19.2 GiB per GPU. With 60 % of the
+experts in host memory it runs (measured on 4 x V100-SXM2-32GB with another process holding all but 16 GB of each
+GPU; MTP, 8 streams, prefix cache, prefill budget 8192):
+
+| Experts in host memory | GPU weights per GPU | Host memory | KV cache | One stream |
+|---|---|---|---|---|
+| 50 % | 11.6 GiB | 62 GiB | does not fit (0.4 GiB short) | |
+| 60 % | 10.1 GiB | 69 GiB | 54,992 tokens | 44.5 tok/s |
+| 70 % | 8.5 GiB | 75 GiB | 441,744 tokens | 33.8 tok/s (8 streams: 132 tok/s) |
+
+The host memory column counts the n-gram tables (26.8 GiB) and the experts. With 2 x 32 GB + 2 x 16 GB the
+16 GB GPUs set the KV cache, so the same settings apply. Fewer streams, no prefix cache or a smaller prefill
+budget leave more memory for the KV cache.
+
 ## Tests
 
 - `tests/test_moe_reference.py` and `tests/test_flash_next_reference.py`: the first layers of the real checkpoints

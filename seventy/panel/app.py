@@ -32,6 +32,7 @@ from .supervisor import Settings, Supervisor
 from .telemetry import Telemetry
 
 WEBUI = Path(__file__).parent / "webui"
+BUSY = ("starting", "ready", "stopping")
 
 
 def default_home() -> Path:
@@ -87,6 +88,7 @@ def create_app(host: str = "127.0.0.1", home: Path | None = None) -> FastAPI:
     sup = Supervisor(home, gpu_snapshot=lambda: [vars(g) for g in hardware.sample()])
     sup.auto_restart = bool(prefs.load()["auto_restart"])
     profiles = planner.Profiles(home)
+    probes = planner.Probes(home)
     downloads = models.Downloads(home / "models")
     engine_info: dict = {}
 
@@ -219,13 +221,21 @@ def create_app(host: str = "127.0.0.1", home: Path | None = None) -> FastAPI:
     async def make_plan(body: dict):
         s = settings_from(body)
         inv = await asyncio.to_thread(hardware.inventory)
-        return await asyncio.to_thread(planner.plan, s, inv, profiles)
+        p = await asyncio.to_thread(planner.plan, s, inv, profiles, probes)
+        if p.get("probe") == "none" and s.gpus and not p.get("measured") and sup.status.state not in BUSY:
+            probes.run(s.model, len(s.gpus), s.gpus[0])
+            p["probe"] = "running"
+        return p
 
     @app.post("/api/start")
     async def start(body: dict):
         s = settings_from(body)
         inv = await asyncio.to_thread(hardware.inventory)
-        p = await asyncio.to_thread(planner.plan, s, inv, profiles)
+        for _ in range(1200):
+            if not probes.running:
+                break
+            await asyncio.sleep(0.5)
+        p = await asyncio.to_thread(planner.plan, s, inv, profiles, probes)
         if p["errors"]:
             raise HTTPException(400, " ".join(p["errors"]))
         try:
