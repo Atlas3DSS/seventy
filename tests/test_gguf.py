@@ -12,8 +12,8 @@ from seventy import gguf
 from seventy.ops import kernels_available
 
 GPU = torch.cuda.is_available() and kernels_available()
-KINDS = ["Q4_0", "Q8_0", "Q2_0", "Q4_K", "Q5_K", "Q6_K", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL",
-         "IQ4_XS"]
+KINDS = ["Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0", "Q2_0", "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ1_S", "IQ1_M",
+         "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS"]
 IDS = {v: k for k, v in gguf.TYPE_NAMES.items()}
 
 
@@ -42,9 +42,17 @@ def random_blocks(kind: str, count: int, seed: int) -> np.ndarray:
     rng = np.random.default_rng(seed)
     values, size = gguf.BLOCKS[kind]
     b = rng.integers(0, 256, (count, size), dtype=np.uint8)
-    halves = [(208, 210)] if kind == "Q6_K" else [(0, 2), (2, 4)] if kind in ("Q4_K", "Q5_K") else [(0, 2)]
+    two = [(0, 2), (2, 4)]
+    halves = {"Q6_K": [(208, 210)], "Q4_K": two, "Q5_K": two, "Q4_1": two, "Q5_1": two, "Q2_K": [(80, 82), (82, 84)],
+              "Q3_K": [(108, 110)], "IQ1_M": []}.get(kind, [(0, 2)])
     for a, z in halves:
         b[:, a:z] = (rng.standard_normal(count).astype(np.float16) * 0.01).view(np.uint8).reshape(count, 2)
+    if kind == "IQ1_M":
+        h = (rng.standard_normal(count).astype(np.float16) * 0.01).view(np.uint16)
+        sc = b[:, 48:56].copy().view("<u2")
+        for k in range(4):
+            sc[:, k] = (sc[:, k] & 0x0FFF) | (((h >> (4 * k)) & 15) << 12)
+        b[:, 48:56] = sc.view(np.uint8)
     return b
 
 

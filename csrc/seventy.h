@@ -416,8 +416,9 @@ SEVENTY_API int seventy_silu_mul_scale(void *out, float *scale, const float *gat
 SEVENTY_API int seventy_silu_mul(void *out, const void *gate_up, int64_t rows, int inter, cudaStream_t stream);
 
 /*
- * Routed experts in GGUF block formats (csrc/gguf.cu; type: the GGML type id: Q4_0 2, Q8_0 8, Q4_K 12, Q5_K 13,
- * Q6_K 14, IQ2_XXS 16, IQ2_XS 17, IQ3_XXS 18, IQ4_NL 20, IQ3_S 21, IQ2_S 22, IQ4_XS 23, Q2_0 42).
+ * Routed experts in GGUF block formats (csrc/gguf.cu; type: the GGML type id: Q4_0 2, Q4_1 3, Q5_0 6, Q5_1 7,
+ * Q8_0 8, Q2_K 10, Q3_K 11, Q4_K 12, Q5_K 13, Q6_K 14, IQ2_XXS 16, IQ2_XS 17, IQ3_XXS 18, IQ1_S 19, IQ4_NL 20,
+ * IQ3_S 21, IQ2_S 22, IQ4_XS 23, IQ1_M 29, Q2_0 42).
  * seventy_gguf_row_bytes: bytes of a row of k values (-1: not whole blocks or an unknown type).
  * seventy_gguf_moe: for every pair of the plan (seventy_moe_plan, slots of up to 8 pairs): x[pair / row_div] (FP16
  * [*, k]) times its expert's weight rows (n rows of k values; expert e at wptrs[e], else wbase + e * w_stride):
@@ -435,8 +436,7 @@ SEVENTY_API int seventy_gguf_dequant(void *out, const void *rows, int64_t nrows,
                                      cudaStream_t stream);
 
 /*
- * GGUF weights on the 4-way int8 dot product (csrc/gguf_mmvq.cu, llama.cpp's method; type: also Q4_1 3, Q5_0 6,
- * Q5_1 7, Q2_K 10, Q3_K 11, IQ1_S 19, IQ1_M 29).
+ * GGUF weights on the 4-way int8 dot product (csrc/gguf_mmvq.cu, llama.cpp's method; the types above).
  * seventy_gguf_q8_1: FP16 x [rows, k] (row stride x_ld) to Q8_1 blocks out [rows, k / 32] (36 bytes each).
  * seventy_gguf_mmvq: without a plan (order NULL): out FP16 [cols, n] (row stride out_ld) = the Q8_1 rows xq[0 ..
  * cols - 1] (cols 1 to 8) times the n weight rows at wbase; with a plan (seventy_moe_plan, slots of up to 8 pairs):

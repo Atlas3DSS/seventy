@@ -1031,8 +1031,9 @@ def moe_mma(x: torch.Tensor, row_div: int, stack, plan: tuple, out: torch.Tensor
     return out
 
 
-GGUF_TYPE_IDS = {"Q4_0": 2, "Q8_0": 8, "Q4_K": 12, "Q5_K": 13, "Q6_K": 14, "IQ2_XXS": 16, "IQ2_XS": 17,
-                 "IQ3_XXS": 18, "IQ4_NL": 20, "IQ3_S": 21, "IQ2_S": 22, "IQ4_XS": 23, "Q2_0": 42}
+GGUF_TYPE_IDS = {"Q4_0": 2, "Q4_1": 3, "Q5_0": 6, "Q5_1": 7, "Q8_0": 8, "Q2_K": 10, "Q3_K": 11, "Q4_K": 12,
+                 "Q5_K": 13, "Q6_K": 14, "IQ2_XXS": 16, "IQ2_XS": 17, "IQ3_XXS": 18, "IQ1_S": 19, "IQ4_NL": 20,
+                 "IQ3_S": 21, "IQ2_S": 22, "IQ4_XS": 23, "IQ1_M": 29, "Q2_0": 42}
 
 
 def gguf_dequant(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
@@ -1043,8 +1044,7 @@ def gguf_dequant(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
     return out
 
 
-GGUF_MMVQ_TYPE_IDS = {**GGUF_TYPE_IDS, "Q4_1": 3, "Q5_0": 6, "Q5_1": 7, "Q2_K": 10, "Q3_K": 11, "IQ1_S": 19,
-                      "IQ1_M": 29}
+GGUF_MMVQ_TYPE_IDS = GGUF_TYPE_IDS
 
 
 def gguf_q8_1(x: torch.Tensor) -> torch.Tensor:

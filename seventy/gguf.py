@@ -7,7 +7,8 @@ is a sequence of T's blocks along its first dimension (ne0), row after row.
 
 The block formats and their dequantization follow ggml (ggml/src/ggml-quants.c and ggml-common.h of llama.cpp, MIT
 License, Copyright (c) 2023-2026 The ggml authors), vectorized over the blocks with NumPy: F32, F16, BF16, Q4_0,
-Q8_0, Q2_0, Q4_K, Q5_K, Q6_K, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL and IQ4_XS. The lookup tables of the
+Q4_1, Q5_0, Q5_1, Q8_0, Q2_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
+IQ4_NL and IQ4_XS. The lookup tables of the
 i-quants are in seventy/gguf_tables.py.
 """
 
@@ -22,12 +23,15 @@ import numpy as np
 
 from . import gguf_tables as tables
 
-TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 8: "Q8_0", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 16: "IQ2_XXS",
+TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 10: "Q2_K", 11: "Q3_K",
+              12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 16: "IQ2_XXS", 19: "IQ1_S", 29: "IQ1_M",
               17: "IQ2_XS", 18: "IQ3_XXS", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 30: "BF16",
               42: "Q2_0"}
 """The GGML types this module reads, by type id."""
 
 BLOCKS = {"F32": (1, 4), "F16": (1, 2), "BF16": (1, 2), "Q4_0": (32, 18), "Q8_0": (32, 34), "Q2_0": (64, 18),
+          "Q4_1": (32, 20), "Q5_0": (32, 22), "Q5_1": (32, 24), "Q2_K": (256, 84), "Q3_K": (256, 110),
+          "IQ1_S": (256, 50), "IQ1_M": (256, 56),
           "Q4_K": (256, 144), "Q5_K": (256, 176), "Q6_K": (256, 210), "IQ2_XXS": (256, 66), "IQ2_XS": (256, 74),
           "IQ2_S": (256, 82), "IQ3_XXS": (256, 98), "IQ3_S": (256, 110), "IQ4_NL": (32, 18), "IQ4_XS": (256, 136)}
 """(values, bytes) of one block of each type."""
@@ -217,6 +221,7 @@ _IQ2XS = _grid_bytes(tables.IQ2XS_GRID, 8).astype(np.float32)
 _IQ2S = _grid_bytes(tables.IQ2S_GRID, 8).astype(np.float32)
 _IQ3XXS = _grid_bytes(tables.IQ3XXS_GRID, 4).astype(np.float32)
 _IQ3S = _grid_bytes(tables.IQ3S_GRID, 4).astype(np.float32)
+_IQ1S = np.array(tables.IQ1S_GRID, dtype="<u8").view(np.int8).reshape(-1, 8).astype(np.float32)
 _KSIGNS = np.array(tables.KSIGNS_IQ2XS, dtype=np.uint8)
 _KVALUES = np.array(tables.KVALUES_IQ4NL, dtype=np.float32)
 _BITS8 = np.array(tables.KMASK_IQ2XS, dtype=np.uint8)
@@ -247,6 +252,62 @@ def _blocks(kind: str, b: np.ndarray) -> np.ndarray:
         q = b[:, 2:]
         v = np.concatenate((q & 0xF, q >> 4), axis=1).astype(np.float32) - 8
         return _f16(b[:, 0:2])[:, None] * v
+    if kind in ("Q4_1", "Q5_0", "Q5_1"):
+        d = _f16(b[:, 0:2])
+        m = _f16(b[:, 2:4]) if kind != "Q5_0" else np.zeros_like(d)
+        q = b[:, -16:]
+        v = np.concatenate((q & 0xF, q >> 4), axis=1).astype(np.int32)
+        if kind != "Q4_1":
+            qh = _u32(b[:, (2 if kind == "Q5_0" else 4) : (6 if kind == "Q5_0" else 8)])
+            v |= (((qh >> np.arange(32, dtype=np.uint32)) & 1) << 4).astype(np.int32)
+        if kind == "Q5_0":
+            v -= 16
+        return d[:, None] * v.astype(np.float32) + m[:, None]
+    if kind == "Q2_K":
+        sc = b[:, 0:16].astype(np.int32)
+        q = b[:, 16:80].reshape(len(b), 2, 2, 16)
+        d, dmin = _f16(b[:, 80:82]), _f16(b[:, 82:84])
+        codes = (q[:, :, None, :, :] >> (2 * np.arange(4, dtype=np.uint8))[None, None, :, None, None]) & 3
+        s = sc.reshape(len(b), 2, 4, 2)
+        dd, mm = d[:, None, None, None, None], dmin[:, None, None, None, None]
+        return (dd * (s & 0xF)[..., None] * codes - mm * (s >> 4)[..., None]).reshape(len(b), 256)
+    if kind == "Q3_K":
+        hm = b[:, 0:32].reshape(len(b), 2, 16)
+        q = b[:, 32:96].reshape(len(b), 2, 2, 16)
+        s = b[:, 96:108].astype(np.int32)
+        d = _f16(b[:, 108:110])
+        k = np.arange(16)
+        lo = np.where(k < 8, s[:, k % 8] & 0xF, s[:, k % 8] >> 4)
+        sc = (lo | (((s[:, 8 + k % 4] >> (2 * (k // 4))) & 3) << 4)) - 32
+        j = np.arange(4, dtype=np.uint8)[None, None, :, None, None]
+        h = np.arange(2, dtype=np.uint8)[None, :, None, None, None]
+        codes = ((q[:, :, None, :, :] >> (2 * j)) & 3).astype(np.int32)
+        high = (hm[:, None, None, :, :] >> (4 * h + j)) & 1
+        v = codes - np.where(high != 0, 0, 4)
+        return (d[:, None, None, None, None] * sc.reshape(len(b), 2, 4, 2)[..., None] * v).reshape(len(b), 256)
+    if kind == "IQ1_S":
+        d = _f16(b[:, 0:2])
+        qs = b[:, 2:34].reshape(len(b), 8, 4).astype(np.int32)
+        qh = b[:, 34:50].copy().view("<u2").astype(np.int32)
+        dl = d[:, None] * (2 * ((qh >> 12) & 7) + 1)
+        delta = np.where(qh & 0x8000, -tables.IQ1S_DELTA, tables.IQ1S_DELTA)
+        idx = qs | (((qh[:, :, None] >> (3 * np.arange(4))) & 7) << 8)
+        return (dl[:, :, None, None] * (_IQ1S[idx] + delta[:, :, None, None])).reshape(len(b), 256)
+    if kind == "IQ1_M":
+        qs = b[:, 0:32].reshape(len(b), 8, 4).astype(np.int32)
+        qh = b[:, 32:48].reshape(len(b), 8, 2).astype(np.int32)
+        sc = b[:, 48:56].copy().view("<u2").astype(np.int32)
+        packed = ((sc[:, 0] >> 12) | ((sc[:, 1] >> 8) & 0xF0) | ((sc[:, 2] >> 4) & 0xF00) | (sc[:, 3] & 0xF000))
+        d = packed.astype(np.uint16).view(np.float16).astype(np.float32)
+        ib = np.arange(8)
+        s = sc[:, ib // 2] >> (6 * (ib % 2))
+        dl = np.stack((2 * (s & 7) + 1, 2 * ((s >> 3) & 7) + 1), axis=2) * d[:, None, None]
+        idx = np.stack((qs[:, :, 0] | ((qh[:, :, 0] << 8) & 0x700), qs[:, :, 1] | ((qh[:, :, 0] << 4) & 0x700),
+                        qs[:, :, 2] | ((qh[:, :, 1] << 8) & 0x700), qs[:, :, 3] | ((qh[:, :, 1] << 4) & 0x700)), axis=2)
+        bits = np.stack((qh[:, :, 0] & 0x08, qh[:, :, 0] & 0x80, qh[:, :, 1] & 0x08, qh[:, :, 1] & 0x80), axis=2)
+        delta = np.where(bits != 0, -tables.IQ1S_DELTA, tables.IQ1S_DELTA)
+        scale = np.repeat(dl, 2, axis=2)
+        return (scale[..., None] * (_IQ1S[idx] + delta[..., None])).reshape(len(b), 256)
     if kind == "Q2_0":
         q = b[:, 2:]
         codes = (q[:, :, None] >> np.array([0, 2, 4, 6], np.uint8)) & 3

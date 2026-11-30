@@ -1,14 +1,16 @@
 #include "common.cuh"
 #include "gguf_tables.cuh"
+#include "ggml/shim.cuh"
 
 /*
  * Routed experts in GGUF formats (llama.cpp): the grouped expert product of a decode step (the plan of
  * csrc/moe.cu, slots of up to 8 pairs of one expert) and the dequantization of whole experts to FP16 for prefill.
  *
- * Block formats as in ggml (ggml/src/ggml-common.h and ggml-quants.c of llama.cpp, MIT License, Copyright (c)
- * 2023-2026 The ggml authors; tables in csrc/gguf_tables.cuh). Each format's Block::group decodes 8 consecutive
- * values (group g of a block) to FP32; seventy/gguf.py has the same decoding on the CPU. A weight row of k values is
- * k / Block::kValues blocks of Block::kBytes bytes; an expert is n such rows.
+ * Block formats as in ggml (ggml/src/ggml-common.h and ggml-quants.c of llama.cpp, MIT License, Copyright (c) 2023-2026
+ * The ggml authors; tables in csrc/gguf_tables.cuh, and the IQ1_S / IQ1_M grid of csrc/ggml/ggml-common.h,
+ * iq1s_grid_gpu: each byte holds two values plus 1, the first four in the low halves). Each format's Block::group
+ * decodes 8 consecutive values (group g of a block) to FP32; seventy/gguf.py has the same decoding on the CPU. A weight
+ * row of k values is k / Block::kValues blocks of Block::kBytes bytes; an expert is n such rows.
  *
  * gguf_moe_kernel: one block of 4 warps per (tile of 4 x kRowsPerWarp output rows, slot). The slot's activation rows (up to
  * 8, gathered through the plan) are read through the read-only cache (staging them in shared memory limited the
@@ -65,6 +67,97 @@ struct Q4_0 {
     const int shift = (g >> 1) * 4;
 #pragma unroll
     for (int t = 0; t < 8; ++t) v[t] = d * static_cast<float>(((q[t] >> shift) & 15) - 8);
+  }
+};
+
+struct Q4_1 {
+  static constexpr int kValues = 32, kBytes = 20;
+  static __device__ __forceinline__ void group(const uint8_t *b, int g, float (&v)[8]) {
+    const float d = half_at(b), m = half_at(b + 2);
+    const uint8_t *q = b + 4 + 8 * (g & 1);
+    const int shift = (g >> 1) * 4;
+#pragma unroll
+    for (int t = 0; t < 8; ++t) v[t] = d * static_cast<float>((q[t] >> shift) & 15) + m;
+  }
+};
+
+template <bool kMin>
+struct Q5 {
+  static constexpr int kValues = 32, kBytes = kMin ? 24 : 22;
+  static __device__ __forceinline__ void group(const uint8_t *b, int g, float (&v)[8]) {
+    const float d = half_at(b), m = kMin ? half_at(b + 2) : 0.0f;
+    const uint32_t qh = u32_at(b + (kMin ? 4 : 2));
+    const uint8_t *q = b + (kMin ? 8 : 6) + 8 * (g & 1);
+    const int shift = (g >> 1) * 4;
+#pragma unroll
+    for (int t = 0; t < 8; ++t) {
+      const int value = ((q[t] >> shift) & 15) | (((qh >> (8 * g + t)) & 1) << 4);
+      v[t] = kMin ? d * static_cast<float>(value) + m : d * static_cast<float>(value - 16);
+    }
+  }
+};
+using Q5_0 = Q5<false>;
+using Q5_1 = Q5<true>;
+
+struct Q2_K {
+  static constexpr int kValues = 256, kBytes = 84;
+  static __device__ __forceinline__ void group(const uint8_t *b, int g, float (&v)[8]) {
+    const int h = g >> 4, j = (g & 15) >> 2, s = (g >> 1) & 1, l0 = (g & 1) * 8;
+    const int sc = b[8 * h + 2 * j + s];
+    const float d = half_at(b + 80) * static_cast<float>(sc & 15), m = half_at(b + 82) * static_cast<float>(sc >> 4);
+    const uint8_t *q = b + 16 + 32 * h + 16 * s + l0;
+#pragma unroll
+    for (int t = 0; t < 8; ++t) v[t] = d * static_cast<float>((q[t] >> (2 * j)) & 3) - m;
+  }
+};
+
+struct Q3_K {
+  static constexpr int kValues = 256, kBytes = 110;
+  static __device__ __forceinline__ void group(const uint8_t *b, int g, float (&v)[8]) {
+    const int h = g >> 4, j = (g & 15) >> 2, s = (g >> 1) & 1, l0 = (g & 1) * 8, k = 8 * h + 2 * j + s;
+    const uint8_t *sb = b + 96;
+    const int lo = k < 8 ? sb[k] & 15 : sb[k - 8] >> 4;
+    const int sc = (lo | (((sb[8 + (k & 3)] >> (2 * (k >> 2))) & 3) << 4)) - 32;
+    const float d = half_at(b + 108) * static_cast<float>(sc);
+    const uint8_t *hm = b + 16 * s + l0;
+    const uint8_t *q = b + 32 + 32 * h + 16 * s + l0;
+#pragma unroll
+    for (int t = 0; t < 8; ++t) {
+      const int value = ((q[t] >> (2 * j)) & 3) - (((hm[t] >> (4 * h + j)) & 1) ? 0 : 4);
+      v[t] = d * static_cast<float>(value);
+    }
+  }
+};
+
+__device__ __forceinline__ void grid1(float (&v)[8], float scale, uint32_t grid, float delta) {
+#pragma unroll
+  for (int t = 0; t < 8; ++t)
+    v[t] = scale * (static_cast<float>(static_cast<int>((grid >> (8 * (t & 3) + 4 * (t >> 2))) & 15) - 1) + delta);
+}
+
+struct IQ1_S {
+  static constexpr int kValues = 256, kBytes = 50;
+  static __device__ __forceinline__ void group(const uint8_t *b, int g, float (&v)[8]) {
+    const int ib = g >> 2, l = g & 3;
+    const uint32_t qh = u16_at(b + 34 + 2 * ib);
+    const float dl = half_at(b) * static_cast<float>(2 * ((qh >> 12) & 7) + 1);
+    const int idx = b[2 + 4 * ib + l] | (((qh >> (3 * l)) & 7) << 8);
+    grid1(v, dl, __ldg(iq1s_grid_gpu + idx), (qh & 0x8000) ? -IQ1S_DELTA : IQ1S_DELTA);
+  }
+};
+
+struct IQ1_M {
+  static constexpr int kValues = 256, kBytes = 56;
+  static __device__ __forceinline__ void group(const uint8_t *b, int g, float (&v)[8]) {
+    const int ib = g >> 2, l = g & 3;
+    const uint32_t s0 = u16_at(b + 48), s1 = u16_at(b + 50), s2 = u16_at(b + 52), s3 = u16_at(b + 54);
+    const uint32_t packed = (s0 >> 12) | ((s1 >> 8) & 0xf0) | ((s2 >> 4) & 0xf00) | (s3 & 0xf000);
+    const float d = __half2float(__ushort_as_half(static_cast<unsigned short>(packed)));
+    const uint32_t sc = u16_at(b + 48 + 2 * (ib >> 1)) >> (6 * (ib & 1));
+    const float dl = d * static_cast<float>(2 * ((l < 2 ? sc : sc >> 3) & 7) + 1);
+    const int qh = b[32 + 2 * ib + (l >> 1)];
+    const int idx = b[4 * ib + l] | (((l & 1) ? qh << 4 : qh << 8) & 0x700);
+    grid1(v, dl, __ldg(iq1s_grid_gpu + idx), (qh & ((l & 1) ? 0x80 : 0x08)) ? -IQ1S_DELTA : IQ1S_DELTA);
   }
 };
 
@@ -335,7 +428,14 @@ template <class F>
 int dispatch(int type, F &&f) {
   switch (type) {
     case 2: f(Q4_0{}); return SEVENTY_OK;
+    case 3: f(Q4_1{}); return SEVENTY_OK;
+    case 6: f(Q5_0{}); return SEVENTY_OK;
+    case 7: f(Q5_1{}); return SEVENTY_OK;
     case 8: f(Q8_0{}); return SEVENTY_OK;
+    case 10: f(Q2_K{}); return SEVENTY_OK;
+    case 11: f(Q3_K{}); return SEVENTY_OK;
+    case 19: f(IQ1_S{}); return SEVENTY_OK;
+    case 29: f(IQ1_M{}); return SEVENTY_OK;
     case 12: f(Q4_K{}); return SEVENTY_OK;
     case 13: f(Q5_K{}); return SEVENTY_OK;
     case 14: f(Q6_K{}); return SEVENTY_OK;
