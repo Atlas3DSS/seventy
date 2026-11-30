@@ -156,9 +156,9 @@ def check_remote(repo: str, revision: str | None = None, endpoint: str | None = 
                                                                              files_metadata=True)
     files = {s.rfilename: s.size or 0 for s in info.siblings or []}
     size = sum(v for k, v in files.items() if k.endswith(".safetensors"))
+    if any(k.endswith(".gguf") for k in files) and not any(k.endswith(".safetensors") for k in files):
+        return check_gguf_remote(repo, info, files, revision, endpoint, token, gpu_bytes, gpu_count)
     if "config.json" not in files:
-        if any(k.endswith(".gguf") for k in files):
-            return check_gguf_remote(repo, info, files, revision, endpoint, token, gpu_bytes, gpu_count)
         return ModelInfo(repo, repo, "unknown", False, size, ["the repository has no config.json"])
     fs = HfFileSystem(endpoint=endpoint or None, token=token or None)
     base = f"{repo}@{revision}" if revision else repo
@@ -181,13 +181,13 @@ GGUF_BASE_FILES = ("config.json", "generation_config.json", "tokenizer.json", "t
 
 def gguf_variants(files) -> dict[str, list[str]]:
     """The model files of a GGUF repository by variant (the quantization: a folder of the repository, or the file
-    name without its shard suffix), without the MTP, DFlash and vision projector files."""
+    name without its shard suffix), without the MTP, DFlash, vision projector and importance matrix files."""
     import re
 
     out: dict[str, list[str]] = {}
     for name in sorted(files):
         p = Path(name)
-        if p.suffix != ".gguf" or p.name.startswith(("mtp-", "dflash-", "mmproj")):
+        if p.suffix != ".gguf" or p.name.startswith(("mtp-", "dflash-", "mmproj", "imatrix")):
             continue
         stem = re.sub(r"-\d{5}-of-\d{5}$", "", p.stem)
         key = p.parent.name if str(p.parent) != "." else stem.rsplit("-", 1)[-1]
@@ -215,28 +215,12 @@ def _remote_header(fs, path: str) -> tuple[dict, list]:
 
 def _gguf_gpu_bytes(tensors: list) -> tuple[int, int, list[str]]:
     """(bytes on the GPUs, bytes in host memory, block formats seventy does not read) of GGUF tensors, as
-    memory.checkpoint_bytes counts a GGUF folder: routed experts as stored, the PLE table in host memory, every other
-    tensor at FP16."""
-    from ..gguf import BLOCKS
+    memory.gguf_gpu_bytes counts them."""
+    from ..memory import gguf_gpu_bytes
 
-    gpu = host = 0
-    unknown = set()
-    for name, dims, kind in tensors:
-        values = 1
-        for d in dims:
-            values *= d
-        if kind is None:
-            unknown.add(name)
-            continue
-        per, size = BLOCKS[kind]
-        stored = values // per * size
-        if name.startswith("per_layer_token_embd"):
-            host += stored
-        elif "_exps" in name:
-            gpu += stored
-        else:
-            gpu += 2 * values
-    return gpu, host, sorted(unknown)
+    unknown = sorted(name for name, _, kind in tensors if kind is None)
+    gpu, host = gguf_gpu_bytes([t for t in tensors if t[2] is not None])
+    return gpu, host, unknown
 
 
 def check_gguf_remote(repo: str, info, files: dict, revision, endpoint, token, gpu_bytes: int = 0,
@@ -254,6 +238,8 @@ def check_gguf_remote(repo: str, info, files: dict, revision, endpoint, token, g
     card = getattr(info, "card_data", None)
     bases = getattr(card, "base_model", None) if card is not None else None
     bases = [bases] if isinstance(bases, str) else list(bases or [])
+    if "config.json" in files:
+        bases.append(repo)
     base, raw = None, None
     for b in bases:
         try:

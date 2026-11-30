@@ -40,7 +40,7 @@ from ..upload import to_device
 from .layers import Linear, Source, _to_dtype
 from ..split import balanced, head_split, kv_groups
 from .moe import MoE, link_prefill_stage
-from .qwen3_5 import FINAL, GDN_COMMIT_LAYERS, AttentionLayer, GatedDeltaNetLayer, Qwen35TextModel
+from .qwen3_5 import FINAL, GDN_COMMIT_LAYERS, AttentionLayer, GatedDeltaNetLayer, Qwen35TextModel, load_embedding
 
 
 def _grouped_norm_weight(ckpt: Checkpoint, name: str, device) -> torch.Tensor:
@@ -662,7 +662,7 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         v0, v1 = par.span(t.vocab_size, VOCAB_ALIGN)
         self.vocab_span = (v0, v1)
         self.vocab_parts = [Parallel(r, par.size).span(t.vocab_size, VOCAB_ALIGN) for r in range(par.size)]
-        self.embed = to_device(_to_dtype(ckpt.rows(f"{p}embed_tokens.weight", v0, v1), dtype), device)
+        self.embed, self.embed_gguf = load_embedding(ckpt, f"{p}embed_tokens", v0, v1, dtype, device)
         eos = t.eos_token_ids[0] if t.eos_token_ids else 0
         count = t.num_layers if layers is None else layers
         self.layers = [ExpLayer(t, ckpt, i, par, dtype, device, keep_dense, eos) for i in range(count)]

@@ -228,6 +228,19 @@ class Layer:
         self.post_norm = _norm_weight(ckpt, f"{p}.post_attention_layernorm.weight", device, 1.0)
 
 
+def load_embedding(ckpt, module: str, v0: int, v1: int, dtype: torch.dtype, device) -> tuple:
+    """(embed, embed_gguf): this rank's rows v0 .. v1 - 1 of the embedding table in dtype, or, for a GGUF checkpoint
+    whose table is block-quantized and a GPU in FP16, (None, (its rows in GGUF blocks on the GPU, type, hidden size))
+    for kernels.gguf_gather, which dequantizes the rows of the tokens of each step."""
+    part = None
+    if hasattr(ckpt, "gguf_part") and torch.device(device).type == "cuda" and dtype == torch.float16:
+        part = ckpt.gguf_part(module, rows=(v0, v1))
+    if part is not None and part[2] % 8 == 0 and part[2] // 8 <= 1024:
+        data, kind, dim = part
+        return None, (to_device(torch.from_numpy(data), device), kind, dim)
+    return to_device(_to_dtype(ckpt.rows(f"{module}.weight", v0, v1), dtype), device), None
+
+
 class Qwen35TextModel:
     def __init__(
         self,
@@ -245,7 +258,7 @@ class Qwen35TextModel:
         v0, v1 = par.span(t.vocab_size, VOCAB_ALIGN)
         self.vocab_span = (v0, v1)
         self.vocab_parts = [Parallel(r, par.size).span(t.vocab_size, VOCAB_ALIGN) for r in range(par.size)]
-        self.embed = to_device(_to_dtype(ckpt.rows(f"{p}embed_tokens.weight", v0, v1), dtype), device)
+        self.embed, self.embed_gguf = load_embedding(ckpt, f"{p}embed_tokens", v0, v1, dtype, device)
         count = t.num_layers if layers is None else layers
         self.layers = [Layer(t, ckpt, i, par, dtype, device, keep_dense) for i in range(count)]
         from .moe import link_prefill_stage
@@ -287,6 +300,15 @@ class Qwen35TextModel:
 
     def embed_tokens(self, ids: torch.Tensor) -> torch.Tensor:
         v0, v1 = self.vocab_span
+        if self.embed_gguf is not None:
+            from ..ops import kernels
+
+            rows, kind, dim = self.embed_gguf
+            local = (ids - v0).clamp(0, v1 - v0 - 1).long().reshape(-1, 1)
+            out = kernels.gguf_gather(local, 0, 1, rows, 0, dim, kind)
+            if self.par.size == 1:
+                return out
+            return self.par.all_reduce(out * ((ids >= v0) & (ids < v1))[:, None].to(self.dtype))
         if self.par.size == 1:
             return self.embed[ids]
         inside = (ids >= v0) & (ids < v1)
