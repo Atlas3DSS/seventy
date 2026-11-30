@@ -141,7 +141,7 @@ Run as your normal user:
 ```bash
 uv venv --python 3.12 ~/seventy-env &&
 uv pip install --python ~/seventy-env --torch-backend=cu129 \
-  "seventy @ https://github.com/Ruleryak/seventy/releases/download/v1.2.0/seventy-1.2.0-py3-none-manylinux_2_28_x86_64.whl" &&
+  "seventy @ https://github.com/Ruleryak/seventy/releases/download/v2.0.0/seventy-2.0.0-py3-none-manylinux_2_28_x86_64.whl" &&
 ~/seventy-env/bin/seventy info
 ```
 
