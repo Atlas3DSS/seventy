@@ -1,18 +1,19 @@
 # Mixture-of-experts models
 
-Since version 1.2.0, seventy serves Qwen mixture-of-experts models: Qwen3.5-MoE (for example Qwen3.6-35B-A3B) and
-Qwen4-Exp (Qwen3.8 Flash-Next). This page gives the checkpoints, what seventy does with them, the results, and what
-is not done yet. The control panel starts these models with their MTP layer as the drafter and keeps a share of the
-experts in host memory (**Experts in host memory** in **Options**); its **Models** page checks and downloads GGUF
-files. For expert profiles and YaRN, start the engine with `seventy engine` and the options below.
+seventy serves two Qwen3.8 mixture-of-experts models: Qwen3.8-35B-A3B (the architecture
+`Qwen3_5MoeForConditionalGeneration`: 256 experts, 8 per token, 3B active parameters) and Qwen3.8 Flash-Next
+(`Qwen4ExpForConditionalGeneration`: 512 experts, 10 per token). This page gives the checkpoints, what seventy does with them, the results, and what is
+not done yet. The control panel has a recommended checkpoint of each on its **Models** page, starts them with their
+MTP layer as the drafter, and has every option of this page in **Options** on its **Start** page (experts in host
+memory, the expert profile, YaRN).
 
 ## The checkpoints
 
 | Model | Checkpoint | Format | Why this one |
 |---|---|---|---|
 | Qwen3.8 Flash-Next | `nvidia/Qwen3.8-Flash-Next-FP4-Local` | ModelOpt mixed: routed experts NVFP4 trained with quantization-aware distillation (QAD), attention, Gated DeltaNet and shared experts MXFP8, n-gram table NVFP4 (also QAD), block scales CSF-coded | QAD: GPQA Diamond 91.5 against 92.2 for BF16 and ToolEvalBench 88.7 against 89.4 (nvidia's model card). The smallest checkpoint with all 512 experts (95 GiB). |
-| Qwen3.6-35B-A3B | `nvidia/Qwen3.6-35B-A3B-NVFP4` | ModelOpt mixed: experts, shared experts and LM head NVFP4 (weights only), attention and Gated DeltaNet FP8 with one scale per tensor | No NVFP4 checkpoint of this model with quantization-aware training or distillation exists. This post-training quantization scores like BF16 in unsloth's comparison (MMLU-Pro 85.60 against 85.75, GPQA 87.12 against 86.36, AIME 2025 91.88 against 92.50). |
-| Qwen3.6-35B-A3B | `Qwen/Qwen3.6-35B-A3B` | BF16 (full weights) | The full-weight model, on 2 or more 32 GB GPUs. |
+| Qwen3.8-35B-A3B | `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M) | GGUF: experts and most projections Q4_K, the rest Q6_K, with the MTP layer in the file | The most downloaded Qwen3.8-35B-A3B checkpoint (Qwen publishes no 35B-A3B of Qwen3.8; this one is Qwen3.8 distilled into a 35B-A3B mixture of experts). 21.7 GB: it fits on one 32 GB GPU or two 16 GB GPUs. |
+| Qwen3.8-35B-A3B | `empero-ai/Qwen3.8-35B-A3B-Distill` | BF16 (full weights) | The full-weight model, on 3 or more 32 GB GPUs. |
 
 Other Flash-Next checkpoints that were compared:
 
@@ -75,27 +76,18 @@ Other Flash-Next checkpoints that were compared:
 
   YaRN applies to every request, short ones too.
 
-- GGUF checkpoints of Flash-Next (llama.cpp's `qwen4exp`, for example `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`):
-  a folder with the GGUF files (all shards), and `config.json` and the tokenizer files of the Hugging Face model,
-  opens as a checkpoint (`seventy/gguf.py`, `GGUFCheckpoint`). The routed experts stay in their GGUF blocks on the
-  GPU (Q4_0, Q8_0, Q2_0, Q4_K, Q5_K, Q6_K, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS: `csrc/gguf.cu`;
-  decode steps decode 8 weights per lane in the grouped expert product, prefill dequantizes one expert at a time
-  to FP16 for cuBLAS), the PLE n-gram table stays in its blocks in pinned host memory (`seventy_gguf_gather`), and
-  the other tensors are dequantized to FP16 at load. The loader undoes llama.cpp's converter: norm weights stored as
-  1 + w, A_log as -exp(A_log), the Gated DeltaNet value heads in tile-major order, the indexer projection in two
-  parts. The `quantization_config` in `config.json` (of the Hugging Face model's files) does not apply to a GGUF
-  folder.
+- GGUF checkpoints of Flash-Next (llama.cpp's `qwen4exp`, for example `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`
+  and its expert-pruned Coder release with 256 of the 512 experts of each layer): see
+  [GGUF checkpoints](ADVANCED.md#gguf-checkpoints) for the formats, what stays in GGUF blocks and the folder. The
+  PLE n-gram table stays in its blocks in pinned host memory (`seventy_gguf_gather`). The loader undoes llama.cpp's
+  converter: norm weights stored as 1 + w, A_log as -exp(A_log), the Gated DeltaNet value heads in tile-major order,
+  the indexer projection in two parts. The expert count comes from the GGUF file (the Coder keeps the
+  `config.json` of the full model).
 
   The ISTA files have no MTP layer. llama.cpp keeps the MTP layer of Flash-Next in a separate file (its `nextn`
   layer), for example `mtp-Qwen3.8-Flash-Next-Q8_0.gguf` from `ggml-org/Qwen3.8-Flash-Next-GGUF` (4.1 GB). With
   that file in the same folder, `--draft-model mtp` works. The loader uses the MTP file's layer only (the drafter
-  uses the main file's embedding and output head).
-
-  In the control panel: on **Models**, enter `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`, select **Check**, choose
-  a variant (the list gives the variants that seventy reads, their size on the GPUs and in host memory, and on how
-  many GPUs they fit), keep **Also download the MTP layer**, and select **Download**. The panel downloads the
-  variant, the configuration and tokenizer files of the base model (`Qwen/Qwen3.8-Flash-Next`) and the MTP file, and
-  makes the model folder.
+  uses the main file's embedding and output head). The panel's **Check** of an ISTA repository offers this file.
 
   Without the panel, make the folder (`./flash-next-gguf/IQ3_XXS`, about 80 GB):
 
@@ -115,7 +107,8 @@ Other Flash-Next checkpoints that were compared:
   3. For MTP, download the MTP file into the same folder (4.1 GB):
 
      ```bash
-     hf download ggml-org/Qwen3.8-Flash-Next-GGUF mtp-Qwen3.8-Flash-Next-Q8_0.gguf --local-dir ./flash-next-gguf/IQ3_XXS
+     hf download ggml-org/Qwen3.8-Flash-Next-GGUF mtp-Qwen3.8-Flash-Next-Q8_0.gguf \
+       --local-dir ./flash-next-gguf/IQ3_XXS
      ```
 
   4. Start the engine on 4 GPUs, with MTP:
@@ -144,14 +137,6 @@ FP32.
 
 | Model | GPUs | Settings | KV tokens | One stream | 8 identical requests |
 |---|---:|---|---:|---:|---:|
-| `nvidia/Qwen3.6-35B-A3B-NVFP4` | 1 | defaults | 282,592 | 128 tok/s | 642 tok/s |
-| `nvidia/Qwen3.6-35B-A3B-NVFP4` | 1 | `--draft-model mtp` | 113,184 | 177 tok/s | 639 tok/s |
-| `nvidia/Qwen3.6-35B-A3B-NVFP4` | 2 | defaults | 2,837,216 | 127 tok/s | 665 tok/s |
-| `nvidia/Qwen3.6-35B-A3B-NVFP4` | 3 | defaults | 3,542,448 | 135 tok/s | 731 tok/s |
-| `nvidia/Qwen3.6-35B-A3B-NVFP4` | 4 | defaults | 3,940,368 | 148 tok/s | 800 tok/s |
-| `nvidia/Qwen3.6-35B-A3B-NVFP4` | 4 | `--draft-model mtp` | 3,508,096 | 261 tok/s | 1,002 tok/s |
-| `Qwen/Qwen3.6-35B-A3B` (BF16) | 3 | defaults | 405,600 | 120 tok/s | 477 tok/s |
-| `Qwen/Qwen3.6-35B-A3B` (BF16) | 4 | defaults | 1,607,696 | 132 tok/s | 578 tok/s |
 | `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 4 | defaults | 1,267,488 | 68 tok/s | 378 tok/s |
 | `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 4 | `--draft-model mtp` | 1,014,304 | 131 tok/s | 441 tok/s |
 | `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 4 | `--draft-model mtp --expert-offload 0.1` | 1,405,536 | 120 tok/s | 391 tok/s |

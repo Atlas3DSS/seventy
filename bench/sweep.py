@@ -165,6 +165,8 @@ def main() -> None:
     ap.add_argument("--think", choices=["on", "off"], default="on")
     ap.add_argument("--seed", type=int, default=0, help="change it for prompts that are not in the cache yet")
     ap.add_argument("--release", required=True)
+    ap.add_argument("--key", default="27b", help="the model's short name in the chart files, for example 27b, "
+                    "35b-a3b or flash-next")
     ap.add_argument("--name", help="name in the charts (default: the release)")
     ap.add_argument("--note", default="")
     ap.add_argument("--commit", default=None, help="default: the git commit of this folder")
@@ -220,6 +222,7 @@ def main() -> None:
         "format": 1,
         "method": 2,
         "release": args.release,
+        "key": args.key,
         "name": args.name or args.release,
         "note": args.note,
         "commit": commit() if args.commit is None else args.commit,

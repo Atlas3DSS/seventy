@@ -6,7 +6,7 @@
 
 Each file in bench/results/ (or the folder that --results gives) holds the speed of one release:
 
-    {"format": 1, "method": 2, "release": "1.0.0", "name": "1.0.0", "note": "...", "commit": "079485e",
+    {"format": 1, "method": 2, "release": "1.0.0", "key": "27b", "name": "1.0.0", "note": "...", "commit": "079485e",
      "date": "2026-11-19T09:15Z", "setup": {...},
      "decode": [{"context": 2000, "streams": 4, "per_stream": [224.2, 154.8], "total": [896.6, 619.3],
                  "ttft_cached": [0.141, 0.134]}, ...],
@@ -20,9 +20,10 @@ total is the sum of the per-stream rates). setup.power_limit is the power limit 
 from nvidia-smi). A release is compared only with earlier releases of the same method on the same GPUs (setup.gpus)
 at the same power limit: the change, the lighter lines and the best value so far of each figure.
 
---markdown prints the tables of the newest release for the README. --images writes the README charts of the newest
-release (sorted by date), light and dark, with the release before it (same method) as lighter lines. --html writes
-one self-contained page with every release; each release is drawn over the one before it.
+key names the model of a run (27b when it is missing). --markdown prints the tables of the newest release of each
+model for the README. --images writes the README charts of the newest release of each model (sorted by date), light
+and dark, with no lines of earlier releases. --html writes one self-contained page with every release; each release
+is drawn over the one before it of the same model.
 """
 
 from __future__ import annotations
@@ -70,10 +71,16 @@ def machine(run: dict) -> tuple:
     return s.get("gpus", ""), s.get("power_limit", "")
 
 
+def key(run: dict) -> str:
+    """The model's short name of a run (results files before 2.0.0 have none: the 27B model)."""
+    return run.get("key", "27b")
+
+
 def earlier(runs: list[dict], i: int) -> list[dict]:
     """The releases before runs[i] that were measured with the same method on the same GPUs at the same power
-    limit, oldest first."""
-    return [r for r in runs[:i] if method(r) == method(runs[i]) and machine(r) == machine(runs[i])]
+    limit, for the same model, oldest first."""
+    return [r for r in runs[:i] if method(r) == method(runs[i]) and machine(r) == machine(runs[i])
+            and key(r) == key(runs[i])]
 
 
 def best_points(runs: list[dict], kind: str) -> dict:
@@ -252,17 +259,25 @@ def chart(kind: str, run: dict, prev: dict | None, theme: str, width: int, heigh
     return "\n".join(out)
 
 
+def newest(runs: list[dict]) -> dict[str, dict]:
+    """The newest run of each model (key), in the order of the models' first runs."""
+    out: dict[str, dict] = {}
+    for r in runs:
+        out[key(r)] = r
+    return out
+
+
 def write_images(runs: list[dict], folder: Path) -> list[Path]:
-    """README charts of the newest release, light and dark: speed-<chart>-<theme>.svg."""
+    """README charts of the newest release of each model, light and dark, without earlier releases:
+    speed-<model>-<chart>-<theme>.svg."""
     folder.mkdir(parents=True, exist_ok=True)
-    same = earlier(runs, len(runs) - 1)
-    run, prev = runs[-1], (same[-1] if same else None)
     paths = []
-    for kind in CHARTS:
-        for theme in ("light", "dark"):
-            p = folder / f"speed-{kind}-{theme}.svg"
-            p.write_text(chart(kind, run, prev, theme, 880, 380 if kind != "prefill" else 340, True) + "\n")
-            paths.append(p)
+    for k, run in newest(runs).items():
+        for kind in CHARTS:
+            for theme in ("light", "dark"):
+                p = folder / f"speed-{k}-{kind}-{theme}.svg"
+                p.write_text(chart(kind, run, None, theme, 880, 380 if kind != "prefill" else 340, True) + "\n")
+                paths.append(p)
     return paths
 
 
@@ -551,7 +566,8 @@ def main() -> None:
         for p in write_images(runs, args.images):
             print(p)
     if args.markdown:
-        print(markdown(runs[-1]))
+        for k, run in newest(runs).items():
+            print(f"### {k}\n\n{markdown(run)}")
     if args.html:
         write_html(runs, args.html)
         print(args.html)

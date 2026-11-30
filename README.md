@@ -1,32 +1,47 @@
 # seventy
 
-seventy is an inference engine for Qwen3.5-family models (Qwen3.5, Qwen3.6, Qwen3.8) on NVIDIA V100 (sm70) GPUs.
-It serves an OpenAI-compatible API and has a control panel in the browser.
+seventy is an inference engine for Qwen3.8 models on NVIDIA V100 (sm70) GPUs: the dense Qwen3.8-27B, the
+Qwen3.8-35B-A3B mixture of experts and Qwen3.8 Flash-Next. It serves an OpenAI-compatible API and has a control panel
+in the browser.
 
-**Status:** version 1.2.0. The tests ran on 4 Tesla V100-SXM2-32GB GPUs with NVLink. The release notes give the other systems that the release was tested on.
+**Status:** version 2.0.0. The tests ran on 4 Tesla V100-SXM2-32GB GPUs with NVLink. The release notes give the other
+systems that the release was tested on.
 
-- The design and the plan for version 1 are in [docs/DESIGN.md](docs/DESIGN.md).
+- The design is in [docs/DESIGN.md](docs/DESIGN.md).
 - To build and test the code, see [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
 ## Models
 
-seventy serves checkpoints with the `Qwen3_5ForConditionalGeneration` architecture, with NVFP4 weights
-(compressed-tensors) or BF16 or FP16 weights. A DFlash2 drafter, or the MTP layer of the model, makes decoding faster
-(speculative decoding). It also serves the mixture-of-experts architectures `Qwen3_5MoeForConditionalGeneration`
-(Qwen3.6-35B-A3B) and `Qwen4ExpForConditionalGeneration` (Qwen3.8 Flash-Next), with NVFP4 and FP8 weights (ModelOpt)
-or BF16 weights, and the GGUF files of Qwen3.8 Flash-Next. [docs/MOE.md](docs/MOE.md) describes them, with expert
-offload to host memory and the GGUF folder.
+seventy serves the three architectures of the Qwen3.8 models:
 
-Tested models:
+- `Qwen3_5ForConditionalGeneration`: Qwen3.8-27B and the smaller dense distills (text, images and videos).
+- `Qwen3_5MoeForConditionalGeneration`: Qwen3.8-35B-A3B, a mixture of experts with 3B active parameters.
+- `Qwen4ExpForConditionalGeneration`: Qwen3.8 Flash-Next, a mixture of experts of 125B parameters (text and images).
+
+It reads NVFP4 weights (compressed-tensors and ModelOpt), FP8 weights (ModelOpt), BF16 and FP16 weights, and the GGUF
+files of llama.cpp in 20 block formats ([GGUF checkpoints](docs/ADVANCED.md#gguf-checkpoints)). A DFlash2 drafter, or
+the MTP layer of the model, makes decoding faster (speculative decoding). [docs/MOE.md](docs/MOE.md) describes the
+mixture-of-experts models, with expert offload to host memory.
+
+The **Models** page of the control panel has a recommended model of each kind with a one-click download, and checks
+any Hugging Face repository before you download it.
+
+<details>
+<summary>Tested models</summary>
 
 | Model | Use |
 |---|---|
-| `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4` | target model (text, images, videos) |
+| `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4` | dense target model (text, images, videos), 1 to 4 GPUs |
 | `incoai/Qwen3.8-27B-DFlash2` | drafter for the model above |
-| `Qwen/Qwen3.5-9B`, `Qwen/Qwen3.5-4B`, `Qwen/Qwen3.5-2B`, `Qwen/Qwen3.5-0.8B` | official BF16 checkpoints, tested on 16 GB GPUs (the 9B also with its MTP layer as the drafter) |
-| `nvidia/Qwen3.6-35B-A3B-NVFP4` | mixture of experts, 1 to 4 GPUs, with its MTP layer as the drafter |
+| `unsloth/Qwen3.8-27B-GGUF` (UD-Q4_K_M) | GGUF files of the 27B model, with their MTP layer as the drafter |
+| `empero-ai/Qwen3.8-4B-Distill`, `empero-ai/Qwen3.8-9B-Distill`, `empero-ai/Qwen3.8-2B-Distill` | smaller dense models (BF16), tested on 16 GB GPUs (the 9B also with its MTP layer as the drafter) |
+| `empero-ai/Qwen3.8-2B-Distill-GGUF` (Q8_0) | GGUF files of a dense model, with their MTP layer as the drafter |
+| `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M) | mixture of experts, 1 to 4 GPUs, with its MTP layer as the drafter |
 | `nvidia/Qwen3.8-Flash-Next-FP4-Local` | mixture of experts (text, images), 4 GPUs, or 3 GPUs with `--expert-offload 0.25`, with its MTP layer as the drafter |
 | `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` (IQ3_XXS) | GGUF files of Flash-Next (text), 3 or 4 GPUs, with the MTP layer of `ggml-org/Qwen3.8-Flash-Next-GGUF` as the drafter |
+| `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF` (IQ1_M) | GGUF files of Flash-Next with 256 of the 512 experts of each layer (text), 2 to 4 GPUs |
+
+</details>
 
 To check a checkpoint folder before you start it:
 
@@ -152,12 +167,25 @@ Open the URL printed in the terminal, including its access token.
 
 In the panel:
 
-1. Use **Models** to download `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4`. Before a download, the panel reads the configuration and the file list of the repository. It tells you if the checkpoint is compatible with seventy and on how many of your GPUs its weights fit. **Check** shows this without a download.
-2. Select the model and the GPUs you want to use, review the memory plan, and start the engine.
+1. Open **Models**. Under **Recommended models**, select **Download** next to a model. The list gives what each one
+   needs: Qwen3.8-27B and Qwen3.8-35B-A3B run on one 32 GB GPU (or two 16 GB GPUs), Qwen3.8 Flash-Next on four 32 GB
+   GPUs. The download gets every file that the model needs, and the list shows **installed, ready to use** when it is
+   done. To use the DFlash2 drafter with the 27B model, also select **Download** next to it.
+2. Open **Start**, select the model and the GPUs, review the memory plan, and select **Start engine**.
 
-The drafter is optional. To use it, also download `incoai/Qwen3.8-27B-DFlash2` and select it before starting the engine. It requires additional GPU memory.
+The drafter is optional. With the 27B model, the Start page selects the DFlash2 drafter when it is on the machine.
+Or select **MTP layer of the model** as the drafter: it uses the MTP layer of the model, so you do not download a
+drafter. With many short requests at the same time, MTP is faster than DFlash2. For agent work, DFlash2 is faster.
+Refer to [Draft with the MTP layer of the model](docs/ADVANCED.md#draft-with-the-mtp-layer-of-the-model). The
+mixture-of-experts models start with their MTP layer as the drafter.
 
-Or, select **MTP layer of the model** as the drafter. This drafter uses the MTP layer of the model, so you do not download a drafter. With many short requests at the same time, it is faster than DFlash2. For agent work, DFlash2 is faster. Refer to [Draft with the MTP layer of the model](docs/ADVANCED.md#draft-with-the-mtp-layer-of-the-model).
+To download another model, enter its Hugging Face repository under **Download from Hugging Face** and select
+**Check**. Before a download, the panel reads the configuration and the file list of the repository. It tells you if
+seventy can serve the model and on how many of your GPUs its weights fit; for a GGUF repository, it lists the
+variants.
+
+**Options** on the Start page has every option of the engine, with a **?** next to each one that tells what it
+changes.
 
 The **Start** page shows the GPUs and their NVLink links, the model and the drafter, and the memory plan of one GPU before the engine starts:
 
@@ -225,7 +253,7 @@ seventy uses methods from these projects. Each source file that holds such a met
 |---|---|---|
 | [1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM), a fork of [vLLM](https://github.com/vllm-project/vllm) | The push protocol of its tensor-parallel all-reduce for sm70: the data in a slot is also its ready flag (`csrc/allreduce.cu`); the split-D structure of its sm70 D256 prefill attention (`flash_attention_splitd` in `csrc/flash_attention.cu`) | Apache-2.0 |
 | [flash-linear-attention](https://github.com/fla-org/flash-linear-attention) | The split of the chunked gated delta rule into a sequential state recurrence and parallel chunk outputs (`csrc/gdn_chunk.cu`) | MIT |
-| [ggml](https://github.com/ggml-org/llama.cpp) (llama.cpp) | The GGUF file format, its block formats, their dequantization and the i-quant lookup tables (`seventy/gguf.py`, `seventy/gguf_tables.py`, `csrc/gguf.cu`, `csrc/gguf_tables.cuh`) | MIT |
+| [ggml](https://github.com/ggml-org/llama.cpp) (llama.cpp) | The GGUF file format, its block formats, their dequantization and the i-quant lookup tables (`seventy/gguf.py`, `seventy/gguf_tables.py`, `csrc/gguf.cu`, `csrc/gguf_tables.cuh`); the block definitions and the int8 dot products of its CUDA backend, copied with their license (`csrc/ggml/`), and the method of its `mul_mat_vec_q` kernel and its Q8_1 activations (`csrc/gguf_mmvq.cu`) | MIT |
 
 ## License
 

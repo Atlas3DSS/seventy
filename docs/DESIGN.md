@@ -1,6 +1,6 @@
 # seventy design
 
-seventy is an inference engine for one model family on one GPU generation: Qwen3.5-family models on NVIDIA
+seventy is an inference engine for one model family on one GPU generation: the Qwen3.8 models on NVIDIA
 V100 (sm70) GPUs. Every part is chosen for that pair. This document is the reference for the code layout, the
 numerics, the memory model, and the milestones.
 
@@ -8,7 +8,7 @@ numerics, the memory model, and the milestones.
 
 | Area | Version 1 |
 |---|---|
-| Architecture | `Qwen3_5ForConditionalGeneration` (`model_type: qwen3_5`): Qwen3.5, Qwen3.6, Qwen3.8. Gated DeltaNet layers plus gated full-attention layers, and the vision tower. |
+| Architecture | `Qwen3_5ForConditionalGeneration` (`model_type: qwen3_5`): Qwen3.8-27B and the dense Qwen3.8 distills. Gated DeltaNet layers plus gated full-attention layers, and the vision tower. Since version 1.2.0 also the mixture-of-experts architectures of Qwen3.8 (see [MOE.md](MOE.md)). |
 | Weights | NVFP4 (`compressed-tensors`, format `nvfp4-pack-quantized`, used weight-only) and BF16 (computed in FP16). |
 | Speculative decoding | DFlash2 drafters (`DFlash2DraftModel`), or the MTP layer of the model (`--draft-model mtp`). |
 | GPUs | V100 16 GB and 32 GB; 1, 2, 3 or 4 GPUs in tensor parallel; any set of GPU ids; NVLink or PCIe. Without peer-to-peer access between all GPUs, every all-reduce uses NCCL (identical requests in one batch can then differ at a near-tie). The engine also checks at start that peer writes arrive: if they do not on a host that reports peer access, every all-reduce uses NCCL without peer-to-peer transfers. The waits of the peer-to-peer all-reduce end after 30 s: the engine then stops with an error instead of a hang. |
@@ -49,7 +49,7 @@ added as new model modules. The engine core does not assume one architecture.
 | `seventy/split.py` | How tensor parallel divides heads, the MLP and the vocabulary over the GPUs, also when they do not divide evenly. |
 | `seventy/nvfp4.py` | The NVFP4 format: unpack, dequantize, and the layout our GEMM kernels read. |
 | `seventy/ops/` | One Python function per operation. Each has a PyTorch reference implementation (`reference.py`) and a kernel path. CPU tensors always use the reference. |
-| `seventy/model/` | Model definitions: the Qwen3.5 text model, the vision tower, the DFlash2 drafter, the MTP drafter. |
+| `seventy/model/` | Model definitions: the text models (`qwen3_5.py`, `qwen4_exp.py`), the mixture-of-experts MLP, the vision tower, the DFlash2 drafter, the MTP drafters. |
 | `seventy/engine/` | Scheduler, KV and state cache, model runner, sampler, speculative decoding, workers. |
 | `seventy/api/` | HTTP server, chat template, tool-call and reasoning parsers. |
 | `seventy/panel/` | Control panel server and web UI. |

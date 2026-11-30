@@ -93,30 +93,47 @@ Start on one 32 GB GPU without a drafter. For a larger KV cache on one GPU, see 
   --gpus 0
 ```
 
-The 27B model does not fit on one 16 GB GPU. With 16 GB GPUs, use four GPUs. Two 16 GB GPUs can run the model only with one stream, no prefix cache and no drafter:
+### 16 GB GPUs
+
+The 27B model does not fit on one 16 GB GPU. Two 16 GB GPUs run it with the default options (about 56,000 tokens of
+KV cache, 8 streams):
 
 ```bash
 ~/seventy-env/bin/seventy engine \
   --model QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4 \
-  --gpus 0,1 \
-  --max-num-seqs 1 --no-prefix-cache \
-  --gpu-memory-utilization 0.97 --prefill-budget 2048
+  --gpus 0,1
 ```
 
-One 16 GB GPU can run a smaller model, for example `Qwen/Qwen3.5-4B` (BF16), with 2 streams. The KV cache then holds
-about 41,000 tokens:
+With the DFlash2 drafter on two 16 GB GPUs, use 2 streams (about 33,000 tokens of KV cache). With the default of 8
+streams, the state of the streams and of their prefix-cache entries leaves no memory for the KV cache, and the engine
+stops with a message that names the options to change:
 
 ```bash
 ~/seventy-env/bin/seventy engine \
-  --model Qwen/Qwen3.5-4B \
+  --model QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4 \
+  --draft-model incoai/Qwen3.8-27B-DFlash2 \
+  --gpus 0,1 \
+  --max-num-seqs 2
+```
+
+Four 16 GB GPUs run the 27B model with DFlash2 and the default options (about 676,000 tokens of KV cache).
+
+One 16 GB GPU runs a smaller model, for example `empero-ai/Qwen3.8-4B-Distill` (BF16): about 48,000 tokens of KV
+cache with the default 8 streams, and about 130,000 with 2 streams:
+
+```bash
+~/seventy-env/bin/seventy engine \
+  --model empero-ai/Qwen3.8-4B-Distill \
   --gpus 0 \
   --max-num-seqs 2
 ```
 
-With the default of 8 streams, the state of the streams and of their prefix-cache entries leaves no memory for the
-KV cache on one 16 GB GPU, and the engine stops with a message that names these options. The MTP drafter also takes
-KV cache memory: `Qwen/Qwen3.5-9B` on two 16 GB GPUs holds about 140,000 tokens without a drafter and about 45,000
-with `--draft-model mtp`.
+The MTP drafter also takes KV cache memory: `empero-ai/Qwen3.8-9B-Distill` on two 16 GB GPUs holds about 361,000
+tokens without a drafter and about 256,000 with `--draft-model mtp`. The GGUF files of the mixture-of-experts model
+`empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M, see [docs/MOE.md](MOE.md)) run on two 16 GB GPUs with their MTP
+layer, with about 281,000 tokens of KV cache.
+
+### More GPUs
 
 Start on four GPUs with a drafter:
 
@@ -127,7 +144,7 @@ Start on four GPUs with a drafter:
   --gpus 0,1,2,3
 ```
 
-Start on three GPUs with a drafter (this needs version 1.1.5 or later, see [Three GPUs](#three-gpus)):
+Start on three GPUs with a drafter (see [Three GPUs](#three-gpus)):
 
 ```bash
 ~/seventy-env/bin/seventy engine \
@@ -146,8 +163,9 @@ See all engine options:
 
 ## Tune the engine
 
-The control panel sets these options from its memory plan. For the engine command, add them to the command
-line. To see all options:
+The control panel has a control for each of these options (in **Options** on the **Start** page; the GPUs and the
+drafter in their own steps), with a help text for each. For the engine command, add them to the command line. To see
+all options:
 
 ```bash
 ~/seventy-env/bin/seventy engine --help
@@ -157,6 +175,9 @@ line. To see all options:
 |---|---|---|
 | `--max-num-seqs` | `8` | The number of requests that run at the same time (streams). Each stream keeps a state in GPU memory. With the prefix cache, the engine keeps 3 more states for each stream. Fewer streams leave more memory for the KV cache. |
 | `--max-model-len` | the model's limit (262,144 tokens) | The maximum length of one request: the prompt and the output together. |
+| `--yarn-factor` | off | Extends the context with YaRN by this factor over the model's trained length, for example `2`: 262,144 to 524,288 tokens. The answers at short contexts can change a little. A model whose configuration already has YaRN does not need it. |
+| `--expert-offload` | `0` | Mixture-of-experts models with NVFP4 experts: the share (0 to 0.95) of each GPU's routed experts that stays in host memory. See [docs/MOE.md](MOE.md). |
+| `--expert-profile` | the model's built-in profile | With `--expert-offload`: a file of expert use counts. The most used experts stay on the GPU, and the engine adds the counts of each run to the file when it stops. |
 | `--gpu-memory-utilization` | `1.0` | The part of each GPU's memory that seventy can use. When it starts, the engine measures the memory that its largest steps need (a prompt step of the whole prefill budget, the largest image, the CUDA graphs) and keeps that free. The KV cache gets the memory that remains after the weights, the stream states and that reserve. Lower it only to leave memory to other programs on the same GPUs. |
 | `--activation-reserve` | measured at start | The memory, in GiB, that each GPU keeps free for activations and CUDA graphs. By default the engine measures it (the log shows `keeping ... GiB free on each GPU` and its parts). A smaller `--prefill-budget`, a smaller `--max-image-pixels` or `--no-vision` make it smaller. |
 | `--kv-cache-dtype` | `int8` | With `fp16`, the KV cache is in FP16. Each token then needs two times the memory. |
@@ -177,8 +198,6 @@ an error. The engine prints the size of the KV cache at startup, for example `ca
 The panel shows it in its memory plan.
 
 ### Three GPUs
-
-Three GPUs need seventy 1.1.5 or later. Version 1.1.4 stops with "tensor parallel needs 1, 2, 4 or 8 GPUs".
 
 The 27B model has 4 KV heads, and 3 GPUs cannot hold equal parts of them. Thus each of the 3 GPUs keeps 2 KV heads:
 GPU 0 keeps heads 0 and 1, GPU 1 keeps heads 1 and 2, and GPU 2 keeps heads 2 and 3. Each GPU computes the query
@@ -267,6 +286,60 @@ To keep a model in a named directory:
   --model "$HOME/models/seventy/qwen-27b" \
   --gpus 0
 ```
+
+## GGUF checkpoints
+
+seventy reads the GGUF files of llama.cpp for the three architectures of the Qwen3.8 models: `qwen35` (Qwen3.8-27B
+and the dense distills), `qwen35moe` (Qwen3.8-35B-A3B) and `qwen4exp` (Qwen3.8 Flash-Next, also with some of its
+experts pruned, for example `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF`). It reads the block formats Q4_0,
+Q4_1, Q5_0, Q5_1, Q8_0, Q2_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
+IQ4_NL and IQ4_XS, and F32, F16 and BF16.
+
+- The routed experts, the projections and the embedding table stay in their GGUF blocks on the GPUs, so the weights
+  take about the size of the files. The output head, the output projection of the Gated DeltaNet layers (whose
+  columns llama.cpp's converter puts in another order) and the norms are in FP16.
+- Decoding uses llama.cpp's 4-way int8 dot product for the projections and a grouped GGUF kernel for the experts.
+  Prompts dequantize each weight to FP16 for cuBLAS.
+- `--draft-model mtp` uses the MTP layer of the model file (most GGUF files of the 27B and the 35B-A3B have it), or
+  an MTP file (`mtp-*.gguf`) in the same folder.
+- seventy does not read the vision projector files (`mmproj-*.gguf`): GGUF checkpoints are text only.
+- A GGUF folder holds the GGUF files of one variant (all of its shards), and the `config.json` and the tokenizer files
+  of the Hugging Face model. The `quantization_config` of that `config.json` does not apply.
+
+In the control panel, on **Models**, enter the repository, select **Check**, choose a variant and select
+**Download**. The variant list gives the size of each variant on the GPUs and in host memory, and on how many of your
+GPUs it fits. The panel downloads the variant, the configuration and tokenizer files of the base model, and an MTP
+file when the variant has no MTP layer, and makes the model folder. **Recommended models** has one GGUF model with a
+one-click download.
+
+Without the panel, for example `unsloth/Qwen3.8-27B-GGUF` (variant UD-Q4_K_M, 16.6 GB, with its MTP layer):
+
+1. Download the GGUF file into a new folder:
+
+   ```bash
+   ~/seventy-env/bin/hf download unsloth/Qwen3.8-27B-GGUF Qwen3.8-27B-UD-Q4_K_M.gguf \
+     --local-dir "$HOME/models/seventy/qwen3.8-27b-gguf"
+   ```
+
+2. Download the configuration and the tokenizer of the Hugging Face model into the same folder:
+
+   ```bash
+   ~/seventy-env/bin/hf download Qwen/Qwen3.8-27B config.json generation_config.json tokenizer.json \
+     tokenizer_config.json vocab.json merges.txt chat_template.jinja \
+     --local-dir "$HOME/models/seventy/qwen3.8-27b-gguf"
+   ```
+
+3. Start the engine on one GPU with the MTP layer as the drafter:
+
+   ```bash
+   ~/seventy-env/bin/seventy engine \
+     --model "$HOME/models/seventy/qwen3.8-27b-gguf" \
+     --gpus 0 \
+     --draft-model mtp
+   ```
+
+You can run each download again: `hf download` skips the files that it has. For the GGUF files of Flash-Next, see
+[docs/MOE.md](MOE.md).
 
 ## Use a Hugging Face mirror
 
