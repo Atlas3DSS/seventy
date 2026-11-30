@@ -4,7 +4,7 @@
  "release": "2.0.0",
  "key": "flash-next",
  "name": "2.0.0",
- "note": "Qwen3.8 Flash-Next NVFP4, MTP drafter; 8 streams at 256,000 tokens of context need more KV cache than Flash-Next with MTP has on 4 GPUs (2.05M against 1.79M tokens), so that cell is not measured",
+ "note": "Qwen3.8 Flash-Next NVFP4, MTP drafter",
  "commit": "02ef86e",
  "date": "2026-11-30T20:27Z",
  "setup": {
@@ -373,5 +373,8 @@
     5163
    ]
   }
+ ],
+ "omitted": [
+  "8 streams at 256,000 tokens of context need more KV cache than Flash-Next with MTP has on 4 GPUs (2.05M against 1.79M tokens), so that cell is not measured."
  ]
 }

@@ -20,7 +20,8 @@ total is the sum of the per-stream rates). setup.power_limit is the power limit 
 from nvidia-smi). A release is compared only with earlier releases of the same method on the same GPUs (setup.gpus)
 at the same power limit: the change, the lighter lines and the best value so far of each figure.
 
-key names the model of a run (27b when it is missing). --markdown prints the tables of the newest release of each
+key names the model of a run (27b when it is missing); omitted, when there, lists the cells that were not measured
+and why (for the README). --markdown prints the tables of the newest release of each
 model for the README. --images writes the README charts of the newest release of each model (sorted by date), light
 and dark, with no lines of earlier releases. --html writes one self-contained page with every release; each release
 is drawn over the one before it of the same model.
@@ -150,7 +151,9 @@ def chart(kind: str, run: dict, prev: dict | None, theme: str, width: int, heigh
     lighter = f"Lighter lines: {prev['name']}" if prev and not narrow else ""
     row_end = left + sum(24 + 7.4 * len(n) + 18 for n in names)
     wrap = bool(lighter) and bool(names) and row_end + 24 + 7.4 * len(lighter) > width - right
-    top = (104 if titled else 44) + (20 if wrap else 0)
+    name = f"seventy {run['name']}" + (f" ({run['note']})" if run.get("note") else "")
+    stacked = titled and (left - 34) + 10.6 * len(CHARTS[kind][0]) + 24 + 7.0 * len(name) > width - right
+    top = (104 if titled else 44) + (20 if wrap else 0) + (22 if stacked else 0)
     pw, ph = width - left - right, height - top - bottom
     leg_y = top - 22
 
@@ -165,10 +168,12 @@ def chart(kind: str, run: dict, prev: dict | None, theme: str, width: int, heigh
     out.append(f'<rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="10" fill="{pal["surface"]}" '
                f'stroke="{pal["edge"]}"/>')
     if titled:
-        name = f"seventy {run['name']}" + (f" ({run['note']})" if run.get("note") else "")
         out.append(text(left - 34 if not narrow else 16, 34, CHARTS[kind][0], pal, 19, "ink", weight=600))
         out.append(text(left - 34 if not narrow else 16, 56, CHARTS[kind][1], pal, 14, "ink2"))
-        out.append(text(width - right - 4, 34, name, pal, 13, "muted", "end"))
+        if stacked:
+            out.append(text(left - 34 if not narrow else 16, 78, name, pal, 13, "muted"))
+        else:
+            out.append(text(width - right - 4, 34, name, pal, 13, "muted", "end"))
     if measured < CONTEXT_MAX * 0.95:
         zx = px(measured) + 18
         out.append(f'<rect x="{zx:.1f}" y="{top}" width="{left + pw - zx:.1f}" height="{ph}" fill="{pal["zone"]}"/>')

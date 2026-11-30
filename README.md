@@ -54,7 +54,9 @@ seventy check-model /path/to/checkpoint
 These charts show the speed of seventy 2.0.0 on 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of a rented machine with NVLink between every pair of GPUs, at a power limit of 300 W per GPU, with the INT8 KV cache. Thinking is on, and each request makes 512 tokens. Select a model to see its charts and tables.
 
 <details>
-<summary><b>Qwen3.8-27B</b>: dense, `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4` with the DFlash2 drafter</summary>
+<summary><b>Qwen3.8-27B</b><br>Select to show the charts and tables.</summary>
+
+Dense model `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4`, with the DFlash2 drafter.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-27b-total-dark.svg">
@@ -104,7 +106,9 @@ These charts show the speed of seventy 2.0.0 on 4 Tesla V100-SXM2-32GB GPUs (ten
 </details>
 
 <details>
-<summary><b>Qwen3.8-35B-A3B</b>: mixture of experts, `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M) with its MTP layer as the drafter</summary>
+<summary><b>Qwen3.8-35B-A3B</b><br>Select to show the charts and tables.</summary>
+
+Mixture of experts `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M), with its MTP layer as the drafter.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-35b-a3b-total-dark.svg">
@@ -154,7 +158,9 @@ These charts show the speed of seventy 2.0.0 on 4 Tesla V100-SXM2-32GB GPUs (ten
 </details>
 
 <details>
-<summary><b>Qwen3.8 Flash-Next</b>: mixture of experts, `nvidia/Qwen3.8-Flash-Next-FP4-Local` with its MTP layer as the drafter</summary>
+<summary><b>Qwen3.8 Flash-Next</b><br>Select to show the charts and tables.</summary>
+
+Mixture of experts `nvidia/Qwen3.8-Flash-Next-FP4-Local`, with its MTP layer as the drafter.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-flash-next-total-dark.svg">
