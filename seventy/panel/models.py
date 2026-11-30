@@ -17,8 +17,8 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from ..config import UnsupportedModel, has_mtp, is_gguf_folder, kernel_problems, parse_config
-from ..memory import checkpoint_bytes, plan, prefix_entries, split_problems, tied_head_bytes, vision_bytes
+from ..config import UnsupportedModel, has_mtp, is_gguf_folder, kernel_problems, load_config, parse_config
+from ..memory import can_offload, checkpoint_bytes, plan, prefix_entries, split_problems, tied_head_bytes, vision_bytes
 
 
 def hub_cache() -> Path:
@@ -47,7 +47,8 @@ def fits(cfg, size: int, gpu_bytes: int, gpu_count: int) -> list[int]:
     """The GPU counts of this machine (up to gpu_count GPUs of gpu_bytes, as NVML reports) whose memory holds the
     weights (size bytes, no drafter, plus the head copy of tied embeddings) and a KV cache of at least 1024 tokens
     with the default settings: the memory model and the guesses of the panel's plan before a first start."""
-    from .planner import CUDA_HIDDEN, OVERHEAD_GUESS, OVERHEAD_GUESS_TP, RESERVE
+    from .planner import CUDA_HIDDEN, OVERHEAD_GUESS, OVERHEAD_GUESS_TP
+    from ..memory import activation_estimate
 
     out = []
     for n in GPU_COUNTS:
@@ -56,7 +57,7 @@ def fits(cfg, size: int, gpu_bytes: int, gpu_count: int) -> list[int]:
         slots = 8 + prefix_entries(8, True)
         used = size // n + tied_head_bytes(cfg, n) + OVERHEAD_GUESS.get(n, OVERHEAD_GUESS_TP)
         p = plan(cfg, gpu_bytes - CUDA_HIDDEN, used, n, slots, 16,
-                 "int8", 0.9, RESERVE, None, cfg.text.max_context)
+                 "int8", 1.0, activation_estimate(cfg, n), None, cfg.text.max_context)
         if p.blocks * 16 >= 1024:
             out.append(n)
     return out
@@ -73,7 +74,7 @@ def classify(raw: dict, where: str, name: str, size: int, tokenizer: bool, mtp: 
         d = raw.get("dflash_config") or {}
         return ModelInfo(where, name, "drafter", size > 0, size, [] if size else ["no safetensors files"],
                          {"block_size": d.get("block_size"), "target_layers": d.get("target_layer_ids"),
-                          "layers": raw.get("num_hidden_layers")})
+                          "layers": raw.get("num_hidden_layers"), "hidden": raw.get("hidden_size")})
     try:
         cfg = parse_config(raw, generation=generation)
     except UnsupportedModel as e:
@@ -114,6 +115,13 @@ def check(path: str | Path) -> ModelInfo:
         info.details.update(weights="gguf", vision=False)
     if info.details and info.details.get("vision"):
         info.details["vision_bytes"] = vision_bytes(p)
+    if info.details:
+        try:
+            cfg = load_config(p)
+            info.details["moe"] = cfg.text.is_moe
+            info.details["offload"] = can_offload(cfg, p)
+        except (OSError, ValueError):
+            pass
     return info
 
 
@@ -132,9 +140,9 @@ def check_remote(repo: str, revision: str | None = None, endpoint: str | None = 
     files = {s.rfilename: s.size or 0 for s in info.siblings or []}
     size = sum(v for k, v in files.items() if k.endswith(".safetensors"))
     if "config.json" not in files:
-        reasons = ["the repository has only GGUF files; seventy reads safetensors checkpoints"] \
-            if any(k.endswith(".gguf") for k in files) else ["the repository has no config.json"]
-        return ModelInfo(repo, repo, "unknown", False, size, reasons)
+        if any(k.endswith(".gguf") for k in files):
+            return check_gguf_remote(repo, info, files, revision, endpoint, token, gpu_bytes, gpu_count)
+        return ModelInfo(repo, repo, "unknown", False, size, ["the repository has no config.json"])
     fs = HfFileSystem(endpoint=endpoint or None, token=token or None)
     base = f"{repo}@{revision}" if revision else repo
     raw = json.loads(fs.read_text(f"{base}/config.json"))
@@ -147,6 +155,147 @@ def check_remote(repo: str, revision: str | None = None, endpoint: str | None = 
             n = int.from_bytes(f.read(8), "little")
             mtp = all(t in json.loads(f.read(n)) for t in MTP_TENSORS) if 0 < n < 1 << 28 else None
     return classify(raw, repo, repo, size, "tokenizer.json" in files, mtp, gpu_bytes=gpu_bytes, gpu_count=gpu_count)
+
+
+GGUF_BASE_FILES = ("config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "vocab.json",
+                   "merges.txt", "chat_template.jinja", "preprocessor_config.json", "video_preprocessor_config.json")
+"""The files of the Hugging Face base model that a GGUF folder takes (configuration and tokenizer)."""
+
+
+def gguf_variants(files) -> dict[str, list[str]]:
+    """The model files of a GGUF repository by variant (the quantization: a folder of the repository, or the file
+    name without its shard suffix), without the MTP, DFlash and vision projector files."""
+    import re
+
+    out: dict[str, list[str]] = {}
+    for name in sorted(files):
+        p = Path(name)
+        if p.suffix != ".gguf" or p.name.startswith(("mtp-", "dflash-", "mmproj")):
+            continue
+        stem = re.sub(r"-\d{5}-of-\d{5}$", "", p.stem)
+        key = p.parent.name if str(p.parent) != "." else stem.rsplit("-", 1)[-1]
+        out.setdefault(key, []).append(name)
+    return out
+
+
+def _remote_header(fs, path: str) -> tuple[dict, list]:
+    """The header of a GGUF file on the Hub, from its first bytes (16 MiB, more if the header is longer)."""
+    import struct
+
+    from ..gguf import read_header
+
+    size = 16 << 20
+    while True:
+        with fs.open(path, "rb", block_size=0) as f:
+            head = f.read(size)
+        try:
+            return read_header(head)
+        except struct.error:
+            if len(head) < size or size >= 256 << 20:
+                raise
+            size *= 4
+
+
+def _gguf_gpu_bytes(tensors: list) -> tuple[int, int, list[str]]:
+    """(bytes on the GPUs, bytes in host memory, block formats seventy does not read) of GGUF tensors, as
+    memory.checkpoint_bytes counts a GGUF folder: routed experts as stored, the PLE table in host memory, every other
+    tensor at FP16."""
+    from ..gguf import BLOCKS
+
+    gpu = host = 0
+    unknown = set()
+    for name, dims, kind in tensors:
+        values = 1
+        for d in dims:
+            values *= d
+        if kind is None:
+            unknown.add(name)
+            continue
+        per, size = BLOCKS[kind]
+        stored = values // per * size
+        if name.startswith("per_layer_token_embd"):
+            host += stored
+        elif "_exps" in name:
+            gpu += stored
+        else:
+            gpu += 2 * values
+    return gpu, host, sorted(unknown)
+
+
+def check_gguf_remote(repo: str, info, files: dict, revision, endpoint, token, gpu_bytes: int = 0,
+                      gpu_count: int = 0) -> ModelInfo:
+    """A GGUF repository (llama.cpp files, no config.json) before its download: its variants, each read from the
+    headers of its files (architecture, block formats, MTP layer), the Hugging Face base model of its model card
+    for the configuration and the tokenizer, and a separate MTP file (in the repository, or ggml-org's of the base
+    model). seventy reads GGUF files of Qwen3.8 Flash-Next (qwen4exp)."""
+    from huggingface_hub import HfApi, HfFileSystem
+
+    fs = HfFileSystem(endpoint=endpoint or None, token=token or None)
+    at = f"@{revision}" if revision else ""
+    card = getattr(info, "card_data", None)
+    bases = getattr(card, "base_model", None) if card is not None else None
+    bases = [bases] if isinstance(bases, str) else list(bases or [])
+    base, raw = None, None
+    for b in bases:
+        try:
+            raw = json.loads(fs.read_text(f"{b}/config.json"))
+            base = b
+            break
+        except Exception:
+            continue
+    variants = []
+    for name, shards in gguf_variants(files).items():
+        v = {"name": name, "files": shards, "size": sum(files[f] for f in shards), "reasons": []}
+        try:
+            tensors, meta = [], {}
+            for f in shards:
+                m, t = _remote_header(fs, f"{repo}{at}/{f}")
+                meta = meta or m
+                tensors += t
+            arch = meta.get("general.architecture")
+            if arch != "qwen4exp":
+                v["reasons"].append(f"GGUF architecture {arch!r}: seventy reads the GGUF files of Qwen3.8 "
+                                    f"Flash-Next (qwen4exp)")
+            v["gpu_bytes"], v["host_bytes"], unknown = _gguf_gpu_bytes(tensors)
+            if unknown:
+                v["reasons"].append(f"{len(unknown)} tensors in block formats that seventy does not read yet")
+            v["mtp"] = int(meta.get("qwen4exp.nextn_predict_layers", 0) or 0) > 0
+        except Exception as e:
+            v["reasons"].append(f"the header cannot be read: {type(e).__name__}")
+        variants.append(v)
+    mtp = None
+    own = sorted(f for f in files if Path(f).name.startswith("mtp-") and f.endswith(".gguf"))
+    if own:
+        mtp = {"repo": repo, "file": next((f for f in own if "Q8_0" in f), own[0])}
+    elif base:
+        guess = "ggml-org/" + base.split("/")[-1] + "-GGUF"
+        try:
+            names = [x.rfilename for x in HfApi(endpoint=endpoint or None, token=token or None).model_info(guess).siblings]
+            found = sorted(n for n in names if n.startswith("mtp-") and n.endswith(".gguf"))
+            if found:
+                mtp = {"repo": guess, "file": next((n for n in found if "Q8_0" in n), found[0])}
+        except Exception:
+            pass
+    reasons = [] if base else ["the model card names no base model with a config.json (for the configuration and "
+                               "the tokenizer)"]
+    details = {"format": "gguf", "base_model": base, "variants": variants, "mtp_file": mtp}
+    if raw is not None:
+        raw = {k: v for k, v in raw.items() if k != "quantization_config"}
+        base_info = classify(raw, repo, repo, max((v["size"] for v in variants), default=1) or 1, True, None)
+        reasons += base_info.reasons if not base_info.ok else []
+        details.update({k: base_info.details.get(k) for k in ("architecture", "layers", "hidden", "max_context",
+                                                              "kv_heads", "gpu_counts")})
+        try:
+            cfg = parse_config(raw)
+            for v in variants:
+                if not v["reasons"] and gpu_bytes and gpu_count:
+                    v["fits"] = fits(cfg, v["gpu_bytes"], gpu_bytes, gpu_count)
+        except UnsupportedModel:
+            pass
+    ok = not reasons and any(not v["reasons"] for v in variants)
+    if not any(not v["reasons"] for v in variants) and variants:
+        reasons.append("no variant of this repository can be read")
+    return ModelInfo(repo, repo, "gguf", ok, sum(v["size"] for v in variants), reasons, details)
 
 
 def _name(p: Path) -> str:
@@ -192,20 +341,23 @@ class Download:
     path: str | None = None
     error: str | None = None
     started: float = field(default_factory=time.time)
+    gguf: dict | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
 class Downloads:
-    """Hub downloads in background threads, one at a time per repository."""
+    """Hub downloads in background threads, one at a time per repository. A GGUF variant becomes a folder of links
+    in gguf_dir: its files, the base model's configuration and tokenizer files, and an MTP file."""
 
-    def __init__(self):
+    def __init__(self, gguf_dir: Path | None = None):
         self.items: dict[str, Download] = {}
         self.lock = threading.Lock()
+        self.gguf_dir = gguf_dir
 
     def start(self, repo: str, revision: str | None = None, endpoint: str | None = None,
-              token: str | None = None) -> Download:
+              token: str | None = None, gguf: dict | None = None) -> Download:
         repo = repo.strip()
         if repo.count("/") != 1 or any(c.isspace() for c in repo):
             raise ValueError("a repository id looks like owner/name")
@@ -213,10 +365,56 @@ class Downloads:
             for d in self.items.values():
                 if d.repo == repo and d.state in ("queued", "running"):
                     return d
-            d = Download(uuid.uuid4().hex[:10], repo, revision, endpoint)
+            d = Download(uuid.uuid4().hex[:10], repo, revision, endpoint, gguf=gguf)
             self.items[d.id] = d
-        threading.Thread(target=self._run, args=(d, token), daemon=True, name=f"download-{repo}").start()
+        target = self._run_gguf if gguf else self._run
+        threading.Thread(target=target, args=(d, token), daemon=True, name=f"download-{repo}").start()
         return d
+
+    def _run_gguf(self, d: Download, token: str | None) -> None:
+        """gguf: {"variant": name, "files": [repo paths], "base": base model repo, "mtp": {"repo", "file"} or None}."""
+        from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+
+        d.state = "running"
+        g = d.gguf
+        try:
+            api = HfApi(endpoint=d.endpoint or None, token=token or None)
+            sizes = {s.rfilename: s.size or 0 for s in api.model_info(d.repo, revision=d.revision,
+                                                                      files_metadata=True).siblings}
+            base_files = [s.rfilename for s in api.model_info(g["base"]).siblings if s.rfilename in GGUF_BASE_FILES]
+            d.total = sum(sizes.get(f, 0) for f in g["files"])
+            mtp = g.get("mtp")
+            if mtp:
+                d.total += next((s.size or 0 for s in api.model_info(mtp["repo"], files_metadata=True).siblings
+                                 if s.rfilename == mtp["file"]), 0)
+            repos = [d.repo, g["base"]] + ([mtp["repo"]] if mtp else [])
+            stop = threading.Event()
+            watcher = threading.Thread(target=self._watch, args=(d, stop, repos), daemon=True)
+            watcher.start()
+            try:
+                snap = Path(snapshot_download(d.repo, revision=d.revision, endpoint=d.endpoint or None,
+                                              token=token or None, allow_patterns=list(g["files"])))
+                links = {Path(f).name: snap / f for f in g["files"]}
+                for f in base_files:
+                    links[f] = Path(hf_hub_download(g["base"], f, endpoint=d.endpoint or None, token=token or None))
+                if mtp:
+                    links[Path(mtp["file"]).name] = Path(hf_hub_download(mtp["repo"], mtp["file"],
+                                                                         endpoint=d.endpoint or None,
+                                                                         token=token or None))
+            finally:
+                stop.set()
+            folder = self.gguf_dir / f"{d.repo.split('/')[-1]}-{g['variant']}"
+            folder.mkdir(parents=True, exist_ok=True)
+            for name, target in links.items():
+                link = folder / name
+                if link.is_symlink() or link.exists():
+                    link.unlink()
+                link.symlink_to(target.resolve())
+            d.path = str(folder)
+            d.done = d.total
+            d.state = "done"
+        except Exception as e:
+            d.state, d.error = "failed", f"{type(e).__name__}: {e}"
 
     def _run(self, d: Download, token: str | None) -> None:
         from huggingface_hub import HfApi, snapshot_download
@@ -240,15 +438,20 @@ class Downloads:
             d.state, d.error = "failed", f"{type(e).__name__}: {e}"
 
     @staticmethod
-    def _watch(d: Download, stop: threading.Event) -> None:
-        repo_dir = hub_cache() / ("models--" + d.repo.replace("/", "--"))
+    def _watch(d: Download, stop: threading.Event, repos: list[str] | None = None) -> None:
+        dirs = [hub_cache() / ("models--" + r.replace("/", "--")) / "blobs" for r in (repos or [d.repo])]
+        start = None
         while not stop.wait(1.0):
             total = 0
-            for f in (repo_dir / "blobs").glob("*") if (repo_dir / "blobs").is_dir() else ():
-                try:
-                    total += f.stat().st_size
-                except OSError:
-                    pass
+            for blobs in dirs:
+                for f in blobs.glob("*") if blobs.is_dir() else ():
+                    try:
+                        total += f.stat().st_size
+                    except OSError:
+                        pass
+            if repos:
+                start = total if start is None else start
+                total -= start
             d.done = min(total, d.total) if d.total else total
 
     def list(self) -> list[dict]:

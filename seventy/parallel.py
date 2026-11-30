@@ -35,6 +35,13 @@ class Parallel:
         torch.distributed.all_reduce(x)
         return x
 
+    def all_gather(self, x: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        """x of every rank, in rank order (views of one buffer [size * rows, ...]): one all_gather_into_tensor, which
+        writes into that buffer. The list form of all_gather adds a temporary buffer and copies out of it."""
+        x = x.contiguous()
+        out = torch.empty(self.size * x.shape[0], *x.shape[1:], dtype=x.dtype, device=x.device)
+        torch.distributed.all_gather_into_tensor(out, x)
+        return out.view(self.size, *x.shape).unbind(0)
 
     def reduce_norm(self, x: torch.Tensor, weight: torch.Tensor, eps: float, residual: torch.Tensor | None,
                     full_residual: bool = False):

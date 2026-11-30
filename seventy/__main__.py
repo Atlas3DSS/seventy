@@ -114,6 +114,7 @@ def cmd_engine(args: argparse.Namespace) -> int:
     if args.gpus:
         os.environ["CUDA_VISIBLE_DEVICES"] = args.gpus
     os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     from . import memory
     from .api.server import ServerConfig, run
     from .config import UnsupportedModel, has_mtp, kernel_problems, load_config
@@ -144,6 +145,11 @@ def cmd_engine(args: argparse.Namespace) -> int:
         if not has_mtp(model):
             print("seventy: --draft-model mtp needs a checkpoint with an MTP layer (mtp.* tensors)", file=sys.stderr)
             return 1
+    if draft_model and draft_model != "mtp":
+        bad = memory.drafter_problems(cfg, draft_model)
+        if bad:
+            print("seventy: this drafter does not fit the model:\n" + "\n".join(f"  - {p}" for p in bad), file=sys.stderr)
+            return 1
     shape = memory.DrafterShape.from_checkpoint(draft_model) if draft_model and draft_model != "mtp" else None
     problems = memory.split_problems(cfg, tp, shape)
     if problems:
@@ -158,7 +164,7 @@ def cmd_engine(args: argparse.Namespace) -> int:
         kv_dtype=args.kv_cache_dtype, tensor_parallel=tp, cuda_graphs=not args.no_cuda_graphs,
         draft_model=draft_model, mtp_tokens=args.mtp_tokens, prefix_cache=not args.no_prefix_cache,
         cache_entries=args.cache_entries, yarn_factor=args.yarn_factor, expert_offload=args.expert_offload,
-        expert_profile=args.expert_profile, vision=not args.no_vision,
+        expert_profile=args.expert_profile, vision=not args.no_vision, max_image_pixels=args.max_image_pixels,
     )
     server = ServerConfig(
         engine=engine, served_model_name=args.served_model_name or served_name(args.model, model),
@@ -216,10 +222,14 @@ def main(argv: list[str] | None = None) -> int:
                      help="expert use counts: with --expert-offload, the most used experts in FILE stay on the GPU "
                           "(else the built-in profile of the model, if there is one); the engine adds the counts of "
                           "this run to FILE when it stops")
-    eng.add_argument("--gpu-memory-utilization", type=float, default=0.90)
+    eng.add_argument("--gpu-memory-utilization", type=float, default=1.0,
+                     help="share of each GPU's memory that seventy may use (default 1.0: all of it; the engine keeps "
+                          "the activation memory it measured at start free). Lower it only to leave memory to other "
+                          "programs on the same GPUs")
     eng.add_argument("--prefill-budget", type=int, default=8192, help="prompt tokens per engine step")
-    eng.add_argument("--activation-reserve", type=float, default=3.0,
-                     help="GiB of each GPU kept for activations and CUDA graphs (less with a smaller prefill budget)")
+    eng.add_argument("--activation-reserve", type=float, default=None,
+                     help="GiB of each GPU kept free for activations and CUDA graphs (default: measured at start with "
+                          "a prompt step of the whole prefill budget, the largest image and the CUDA graphs)")
     eng.add_argument("--kv-cache-dtype", choices=("int8", "fp16"), default="int8")
     eng.add_argument("--no-cuda-graphs", action="store_true")
     eng.add_argument("--no-prefix-cache", action="store_true")

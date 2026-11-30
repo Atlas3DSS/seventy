@@ -325,8 +325,7 @@ class Qwen35TextModel:
         widest = max(b - a for a, b in self.vocab_parts)
         if out.shape[-1] < widest:
             out = torch.nn.functional.pad(out, (0, widest - out.shape[-1]))
-        parts = [torch.empty_like(out) for _ in range(self.par.size)]
-        torch.distributed.all_gather(parts, out)
+        parts = self.par.all_gather(out)
         return torch.cat([p[:, : b - a] for p, (a, b) in zip(parts, self.vocab_parts)], dim=-1)
 
     def head_top(self, x: torch.Tensor, k: int, weight=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -343,9 +342,7 @@ class Qwen35TextModel:
             v, i = kernels.topk(local, kk, id_offset=self.vocab_span[0])
             if self.par.size == 1:
                 return i[:, 0].long(), v, i.long()
-        both = torch.cat((v, i.view(torch.float32)), dim=-1)
-        parts = [torch.empty_like(both) for _ in range(self.par.size)]
-        torch.distributed.all_gather(parts, both)
+        parts = self.par.all_gather(torch.cat((v, i.view(torch.float32)), dim=-1))
         if not local.is_cuda or kk > 64:
             return merge_top([p[:, :kk] for p in parts], [p[:, kk:].view(torch.int32) for p in parts], kk)
         vals = torch.cat([p[:, :kk] for p in parts], dim=-1)

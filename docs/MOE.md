@@ -2,8 +2,9 @@
 
 Since version 1.2.0, seventy serves Qwen mixture-of-experts models: Qwen3.5-MoE (for example Qwen3.6-35B-A3B) and
 Qwen4-Exp (Qwen3.8 Flash-Next). This page gives the checkpoints, what seventy does with them, the results, and what
-is not done yet. The control panel can start these models with their MTP layer as the drafter; for expert offload,
-expert profiles and YaRN, start the engine with `seventy engine` and the options below.
+is not done yet. The control panel starts these models with their MTP layer as the drafter and keeps a share of the
+experts in host memory (**Experts in host memory** in **Options**); its **Models** page checks and downloads GGUF
+files. For expert profiles and YaRN, start the engine with `seventy engine` and the options below.
 
 ## The checkpoints
 
@@ -91,7 +92,13 @@ Other Flash-Next checkpoints that were compared:
   that file in the same folder, `--draft-model mtp` works. The loader uses the MTP file's layer only (the drafter
   uses the main file's embedding and output head).
 
-  To make the folder (`./flash-next-gguf/IQ3_XXS`, about 80 GB):
+  In the control panel: on **Models**, enter `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`, select **Check**, choose
+  a variant (the list gives the variants that seventy reads, their size on the GPUs and in host memory, and on how
+  many GPUs they fit), keep **Also download the MTP layer**, and select **Download**. The panel downloads the
+  variant, the configuration and tokenizer files of the base model (`Qwen/Qwen3.8-Flash-Next`) and the MTP file, and
+  makes the model folder.
+
+  Without the panel, make the folder (`./flash-next-gguf/IQ3_XXS`, about 80 GB):
 
   1. Download the IQ3_XXS files (75.8 GB). They go into the `IQ3_XXS` folder of the repository:
 
@@ -216,8 +223,8 @@ The MXFP8 weights (attention, Gated DeltaNet and shared experts) are kept as FP8
 0.01 to 0.02 % of the values (the smallest) to E4M3 subnormals and moves the weights by 3e-7 to 6e-7 relative.
 `SEVENTY_MXFP8_ROWS=0` keeps them in FP16 instead (exact, twice the memory).
 
-The engine option `--activation-reserve` (GiB, default 3) sets the memory each GPU keeps for activations and CUDA
-graphs; with a smaller prefill budget, less is enough.
+The engine measures, when it starts, the memory each GPU keeps for activations and CUDA graphs (Flash-Next on 4 GPUs
+with MTP: about 2.8 GiB); `--activation-reserve` (GiB) sets it instead.
 
 ## Tests
 

@@ -477,6 +477,7 @@ async function loadStart() {
   if ("cuda_graphs" in s) $("f-graphs").checked = s.cuda_graphs;
   if ("prefix_cache" in s) $("f-prefix").checked = s.prefix_cache;
   if ("vision" in s) wantVision = s.vision !== false;
+  if ("expert_offload" in s) $("f-offload").value = Math.round((s.expert_offload || 0) * 100);
   modelNote();
   schedulePlan();
 }
@@ -510,8 +511,12 @@ function modelNote() {
 let wantVision = true;
 function currentModel() { return modelList.find((x) => x.path === $("f-model").value); }
 function modelHasVision() { const m = currentModel(); return !!(m && m.details && m.details.vision); }
+function modelCanOffload() { const m = currentModel(); return !!(m && m.details && m.details.offload); }
 
 function visionState() {
+  const off = modelCanOffload();
+  $("f-offload").disabled = !off;
+  $("f-offload-box").classList.toggle("disabled", !off);
   const has = modelHasVision(), box = $("f-vision");
   box.disabled = !has;
   box.checked = has && wantVision;
@@ -526,12 +531,16 @@ $("f-vision").addEventListener("change", () => { wantVision = $("f-vision").chec
 function renderDrafters(want) {
   const m = modelList.find((x) => x.path === $("f-model").value);
   const mtp = !!(m && m.details && m.details.mtp);
+  const target = (m && m.details) || {};
+  const fitsTarget = (d) => d.ok && (!d.details || !d.details.hidden || d.details.hidden === target.hidden) &&
+    (!d.details || !d.details.target_layers || !target.layers || Math.max(...d.details.target_layers) < target.layers);
   const drafters = modelList.filter((x) => x.kind === "drafter");
   $("f-draft").replaceChildren(el("option", { value: "" }, "None"),
     el("option", { value: "mtp", disabled: !mtp }, mtp ? "MTP layer of the model (no download)" : "MTP layer of the model (this model has none)"),
-    ...drafters.map((d) => el("option", { value: d.path, disabled: !d.ok }, `DFlash2: ${d.name} (${fmt.gib(d.size)})`)));
-  const valid = want === "" || (want === "mtp" && mtp) || drafters.some((d) => d.ok && d.path === want);
-  $("f-draft").value = valid ? want : (drafters.find((d) => d.ok) || { path: "" }).path;
+    ...drafters.map((d) => el("option", { value: d.path, disabled: !fitsTarget(d) },
+      `DFlash2: ${d.name} (${fmt.gib(d.size)})` + (d.ok && !fitsTarget(d) ? " — for another model" : ""))));
+  const valid = want === "" || (want === "mtp" && mtp) || drafters.some((d) => fitsTarget(d) && d.path === want);
+  $("f-draft").value = valid ? want : (drafters.find(fitsTarget) || { path: mtp ? "mtp" : "" }).path;
   draftNote();
 }
 
@@ -549,12 +558,13 @@ function settingsFromForm() {
   return {
     model: $("f-model").value, draft_model: $("f-draft").value || null, mtp_tokens: num("f-mtp") || 4,
     gpus: [...$("f-gpus").querySelectorAll("input:checked")].map((c) => +c.value),
-    max_model_len: num("f-maxlen"), max_num_seqs: num("f-seqs") || 8, gpu_memory_utilization: num("f-util") || 0.9,
+    max_model_len: num("f-maxlen"), max_num_seqs: num("f-seqs") || 8, gpu_memory_utilization: Math.min(1, num("f-util") || 1),
     prefill_budget: num("f-prefill") || 8192, kv_cache_dtype: $("f-kv").value, thinking: $("f-think").value === "1",
     max_images_per_request: num("f-images") ?? 20, max_videos_per_request: num("f-videos") ?? 1, max_image_pixels: num("f-pixels"),
     served_model_name: $("f-name").value || null, host: $("f-host").value, port: num("f-port") || 8000,
     api_key: $("f-key").value || null, cuda_graphs: $("f-graphs").checked, prefix_cache: $("f-prefix").checked,
     vision: modelHasVision() ? $("f-vision").checked : true,
+    expert_offload: modelCanOffload() ? Math.min(95, Math.max(0, num("f-offload") || 0)) / 100 : 0,
   };
 }
 
@@ -569,11 +579,11 @@ const TIPS = {
     "How many requests the engine works on at the same time. Other requests wait in a queue. More streams give more tokens per second in total, but each one gets a little slower.",
     "Each stream keeps a state in GPU memory, so more streams leave a smaller KV cache. Use 1 or 2 for one person, 8 for several users or agents."],
   util: ["GPU memory budget",
-    "The part of each GPU's memory that seventy may use: 0.90 is 90 %. The rest stays free for the driver and other programs.",
-    "A higher value gives a bigger KV cache. If another program uses the same GPU, lower it, or the engine can run out of memory."],
+    "The part of each GPU's memory that seventy may use: 1.00 is all of it. When the engine starts, it measures the memory that its largest steps need (a full prompt step, the largest image, the CUDA graphs) and keeps exactly that free, so 1.00 is safe.",
+    "Lower it only if another program must use these GPUs while seventy runs."],
   prefill: ["Prompt tokens per step",
     "How much of a new prompt the engine reads in one step. Larger values read long prompts faster.",
-    "Smaller values need less memory, and the replies of the other streams keep flowing more smoothly while a long prompt loads. The default suits most uses."],
+    "The engine keeps memory free for one step of this size, so smaller values leave a bigger KV cache, and the replies of the other streams keep flowing more smoothly while a long prompt loads. The default suits most uses."],
   kv: ["KV cache format",
     "The KV cache is the model's memory of each conversation. INT8 stores it in half the memory of FP16, so it holds about twice as many tokens (longer contexts or more streams), with a very small effect on the answers.",
     "Choose FP16 only if you need the exact values and have memory to spare."],
@@ -581,6 +591,7 @@ const TIPS = {
     "When it is on, the model writes out its reasoning before the answer. This gives better answers to hard questions, but uses more tokens and time.",
     "Each request can still turn it on or off (chat_template_kwargs: enable_thinking)."],
   vision: null,
+  offload: null,
   images: ["Images per request",
     "The most images that one request can contain. Each image adds hundreds to thousands of prompt tokens.",
     "0 refuses requests with images."],
@@ -589,7 +600,7 @@ const TIPS = {
     "0 refuses requests with videos."],
   pixels: ["Largest image",
     "Larger images are made smaller to this number of pixels before the model sees them (1,000,000 pixels is about 1000 × 1000). Fewer pixels give fewer tokens and faster answers, but less detail.",
-    "Empty uses the model's own limit."],
+    "The engine keeps memory free to read the largest image: about 0.19 GiB per million pixels on one GPU (about 3 GiB at the model limit of 16.8 million). A smaller limit, for example 4,000,000, gives that memory to the KV cache. Empty uses the model's own limit."],
   name: ["Served model name",
     "The name that programs put in the \"model\" field of their API requests. Empty uses the name of the model.",
     "Set a short name if your apps expect one, for example qwen3.8-27b."],
@@ -600,6 +611,16 @@ const TIPS = {
     "Keeps the start of recent prompts, for example a system prompt, the earlier turns of a chat or an agent's list of tools. The next request that starts the same way skips reading that part again, so its reply starts much sooner.",
     "It keeps 3 more states for each stream in GPU memory. Turn it off for a bigger KV cache if every prompt is different."],
 };
+
+function offloadTip() {
+  const m = currentModel(), d = (m && m.details) || {};
+  if (!d.offload) return ["Experts in host memory", d.moe
+    ? "This model's experts cannot stay in host memory yet (only NVFP4 experts can), so this option does nothing."
+    : "Only mixture-of-experts models have experts. This model is dense, so this option does nothing."];
+  return ["Experts in host memory",
+    "A mixture-of-experts model uses only a few of its experts for each token. This keeps that share of each GPU's experts in the computer's RAM instead of GPU memory: the least used ones, by the model's expert profile. The GPU memory it frees goes to the KV cache, or lets the model run on GPUs that are too small for it (for example Flash-Next on 16 GB cards).",
+    "When a token needs an expert that is in RAM, the GPU copies it first, so decoding gets slower as the share grows (Flash-Next on 4 GPUs with MTP: about 131 tok/s at 0 %, 120 at 10 %, 95 at 25 %). Use the smallest share that fits."];
+}
 
 function visionTip() {
   const m = currentModel(), d = (m && m.details) || {};
@@ -617,7 +638,7 @@ let tipFor = null, tipPinned = false, tipTimer = null;
 
 function showTip(btn, pin) {
   clearTimeout(tipTimer);
-  const t = btn.dataset.tip === "vision" ? visionTip() : TIPS[btn.dataset.tip];
+  const t = btn.dataset.tip === "vision" ? visionTip() : btn.dataset.tip === "offload" ? offloadTip() : TIPS[btn.dataset.tip];
   if (!t) return;
   if (tipFor && tipFor !== btn) tipFor.setAttribute("aria-expanded", "false");
   tipPop.replaceChildren(el("b", {}, t[0]), ...t.slice(1).map((p, i) => el("p", { class: i === t.length - 2 && t.length > 2 ? "tip-when" : "" }, p)));
@@ -668,18 +689,21 @@ document.addEventListener("keydown", (e) => {
 });
 addEventListener("scroll", placeTip, true);
 addEventListener("resize", placeTip);
-for (const id of Object.values(field).concat(["f-think", "f-graphs", "f-prefix"])) $(id).addEventListener("input", schedulePlan);
+for (const id of Object.values(field).concat(["f-think", "f-graphs", "f-prefix", "f-offload"])) $(id).addEventListener("input", schedulePlan);
 $("f-model").addEventListener("change", () => { $("f-maxlen").value = ""; modelNote(); renderDrafters($("f-draft").value); schedulePlan(); });
 $("f-draft").addEventListener("change", draftNote);
 $("btn-key").addEventListener("click", async () => { const r = await api("/api/api_key", { method: "POST" }); $("f-key").value = r.api_key; $("f-key").type = "text"; });
 $("btn-showkey").addEventListener("click", () => { $("f-key").type = $("f-key").type === "password" ? "text" : "password"; });
 
+let planSeq = 0;
 async function runPlan() {
   const s = settingsFromForm();
   const box = $("plan");
   if (!s.model) { box.replaceChildren(el("div", { class: "note" }, "Choose a model.")); return; }
+  const seq = ++planSeq;
   let p;
-  try { p = await api("/api/plan", { body: s }); } catch (e) { box.replaceChildren(el("div", { class: "error" }, e.message)); return; }
+  try { p = await api("/api/plan", { body: s }); } catch (e) { if (seq === planSeq) box.replaceChildren(el("div", { class: "error" }, e.message)); return; }
+  if (seq !== planSeq) return;
   const issues = el("ul", { class: "warn-list" },
     ...p.errors.map((t) => el("li", { class: "e" }, el("span", { class: "ico" }, "✕"), el("span", {}, t))),
     ...p.warnings.map((t) => el("li", { class: "w" }, el("span", { class: "ico" }, "▲"), el("span", {}, t))));
@@ -687,7 +711,7 @@ async function runPlan() {
   if (p.errors.length || !p.gpu_bytes) { box.replaceChildren(issues); return; }
   const parts = [
     ["Weights", p.weights, "--series-1", false], ["CUDA and buffers", p.overhead, "--series-2", false],
-    ["Activation reserve", p.reserve, "--series-3", false], ["Request state", p.state, "--series-4", true],
+    [p.reserve_measured ? "Activation reserve (measured)" : "Activation reserve (estimate)", p.reserve, "--series-3", false], ["Request state", p.state, "--series-4", true],
     ["KV cache", p.kv, "--series-5", false], ["Outside the budget", p.gpu_bytes - p.budget, "--neutral", "neutral"],
   ].filter(([, v]) => v > 0);
   const total = p.gpu_bytes;
@@ -710,8 +734,14 @@ async function runPlan() {
   box.replaceChildren(
     el("div", { class: "plan-kv" }, fmt.int(p.kv_tokens), el("span", { class: "muted", style: "font-size:14px;font-weight:400" }, " KV cache tokens")),
     el("div", { class: "note" }, `${p.tp} GPU(s) · up to ${fmt.int(p.max_model_len)} tokens per request · ${p.measured ? "measured on an earlier start" : "estimated from the checkpoint sizes"}` +
-      (p.graphs ? ` · CUDA graphs use ${fmt.gib(p.graphs)} of the activation reserve` : "")),
-    el("div", { class: "muted", style: "font-size:13px" }, `Memory of one GPU (${fmt.gib(total)})`), bar, legend, issues);
+      (p.graphs ? ` · CUDA graphs use ${fmt.gib(p.graphs)} of the activation reserve` : "") +
+      (p.reserve_measured ? "" : " · the engine measures the activation reserve when it starts")),
+    el("div", { class: "muted", style: "font-size:13px" }, `Memory of one GPU (${fmt.gib(total)})`), bar, legend,
+    (p.host_table || p.host_experts) ? el("div", { class: "note" },
+      `Host RAM: ${fmt.gib(p.host_table + p.host_experts)}` +
+      [p.host_table ? `n-gram tables ${fmt.gib(p.host_table)}` : "", p.host_experts ? `experts ${fmt.gib(p.host_experts)}` : ""].filter(Boolean).map((t, i) => (i ? ", " : " (") + t).join("") + ")" +
+      (p.ram_available ? ` of ${fmt.gib(p.ram_available)} free` : "")) : "",
+    issues);
 }
 
 $("btn-start").addEventListener("click", async () => {
@@ -744,9 +774,29 @@ $("btn-adddir").addEventListener("click", async () => {
   $("m-dir").value = "";
   loadModels();
 });
+let ggufCheck = null;
+function ggufChooser(m) {
+  const d = m.details, ok = d.variants.filter((v) => !v.reasons.length);
+  const label = (v) => {
+    if (v.reasons.length) return `${v.name} — ${fmt.gib(v.size)} download — cannot serve: ${v.reasons.join("; ")}`;
+    const fit = !v.fits ? "" : v.fits.length ? ` · fits on ${v.fits.join(", ")} GPUs` : " · needs experts in host memory on this machine";
+    return `${v.name} — ${fmt.gib(v.size)} download · ${fmt.gib(v.gpu_bytes)} on the GPUs, ${fmt.gib(v.host_bytes)} in RAM${fit}${v.mtp ? " · MTP layer included" : ""}`;
+  };
+  const sel = el("select", { id: "m-variant" }, ...d.variants.map((v) => el("option", { value: v.name, disabled: !!v.reasons.length }, label(v))));
+  const best = ok.find((v) => v.fits && v.fits.length) || ok[0];
+  if (best) sel.value = best.name;
+  const mtpBox = d.mtp_file ? el("label", { class: "check" }, el("input", { type: "checkbox", id: "m-mtp", checked: true }),
+    ` Also download the MTP layer for faster decoding (${d.mtp_file.repo}: ${d.mtp_file.file})`) : "";
+  return [el("span", { class: "badge ok" }, el("span", { class: "ico" }, "✓"), "compatible"), " ",
+    `GGUF files of ${d.architecture || "the model"} · configuration and tokenizer from ${d.base_model} · text only`,
+    el("label", {}, "Variant (quantization)", sel), mtpBox,
+    el("div", { class: "note" }, "Download gets the chosen variant, the base model's configuration and tokenizer files and the MTP file, and makes a model folder for them.")];
+}
 function checkLine(m) {
   const d = m.details || {};
+  ggufCheck = m.kind === "gguf" && m.ok ? m : null;
   if (!m.ok) return [el("span", { class: "badge bad" }, el("span", { class: "ico" }, "✕"), "cannot serve"), " ", (m.reasons || []).join("; ")];
+  if (m.kind === "gguf") return ggufChooser(m);
   const facts = m.kind === "drafter" ? [`DFlash2 drafter, block ${d.block_size}`, fmt.gib(m.size)]
     : [`${d.architecture}`, `weights ${d.weights}`, fmt.gib(m.size), d.vision ? "images and video" : "text only",
       d.fits === null || d.fits === undefined ? "" : d.fits.length ? `fits on ${d.fits.join(", ")} of this machine's GPUs`
@@ -760,7 +810,10 @@ async function startDownload(force) {
   box.hidden = false;
   box.replaceChildren(force ? "Starting the download…" : "Checking the repository…");
   try {
-    await api("/api/downloads", { body: { repo, force } });
+    const extra = ggufCheck && ggufCheck.name === repo && $("m-variant")
+      ? { variant: $("m-variant").value, mtp: !!($("m-mtp") && $("m-mtp").checked) } : {};
+    await api("/api/downloads", { body: { repo, force, ...extra } });
+    ggufCheck = null;
     $("m-repo").value = "";
     box.hidden = true;
     renderDownloads();
@@ -782,7 +835,7 @@ $("btn-check").addEventListener("click", async () => {
 async function renderDownloads() {
   const list = await api("/api/downloads").catch(() => []);
   $("downloads").replaceChildren(...list.map((d) => el("div", { class: "card", style: "padding:10px;margin:8px 0 0" },
-    el("div", { class: "row between" }, el("strong", {}, d.repo), el("span", { class: "muted" }, d.state === "failed" ? "failed" : `${fmt.gib(d.done)} of ${d.total ? fmt.gib(d.total) : "?"}`)),
+    el("div", { class: "row between" }, el("strong", {}, d.repo + (d.gguf ? ` (${d.gguf.variant})` : "")), el("span", { class: "muted" }, d.state === "failed" ? "failed" : `${fmt.gib(d.done)} of ${d.total ? fmt.gib(d.total) : "?"}`)),
     d.total ? el("div", { class: "meter" }, el("div", { style: `width:${Math.min(100, (100 * d.done) / d.total)}%` })) : "",
     d.error ? el("div", { class: "error" }, d.error) : "")));
 }

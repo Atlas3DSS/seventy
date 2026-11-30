@@ -87,7 +87,7 @@ def create_app(host: str = "127.0.0.1", home: Path | None = None) -> FastAPI:
     sup = Supervisor(home, gpu_snapshot=lambda: [vars(g) for g in hardware.sample()])
     sup.auto_restart = bool(prefs.load()["auto_restart"])
     profiles = planner.Profiles(home)
-    downloads = models.Downloads()
+    downloads = models.Downloads(home / "models")
     engine_info: dict = {}
 
     def engine_url() -> str | None:
@@ -117,7 +117,9 @@ def create_app(host: str = "127.0.0.1", home: Path | None = None) -> FastAPI:
                         gpu_bytes = planner.gpu_memory(hardware.inventory(), sup.settings.gpus)
                         profiles.put(sup.settings, gpu_bytes, {
                             "gpu_total": mem["gpu_total"], "weights": mem["weights"], "drafter": mem.get("drafter", 0),
-                            "graphs": mem.get("graphs", 0), "overhead": max(0, overhead)})
+                            "graphs": mem.get("graphs", 0), "overhead": max(0, overhead),
+                            "reserve": int(mem["reserve"]),
+                            "reserve_for": planner.reserve_settings(sup.settings)})
                     seen = st.run
                 except Exception:
                     pass
@@ -185,7 +187,7 @@ def create_app(host: str = "127.0.0.1", home: Path | None = None) -> FastAPI:
 
     @app.get("/api/models")
     async def model_list():
-        found = await asyncio.to_thread(models.scan, prefs.load()["model_dirs"])
+        found = await asyncio.to_thread(models.scan, prefs.load()["model_dirs"] + [str(home / "models")])
         return [vars(m) for m in found]
 
     @app.post("/api/models/check")
@@ -293,13 +295,27 @@ def create_app(host: str = "127.0.0.1", home: Path | None = None) -> FastAPI:
 
     @app.post("/api/downloads")
     async def download(body: dict):
-        if not body.get("force"):
+        info = None
+        if not body.get("force") or body.get("variant"):
             info = await remote_check(body)
-            if not info.ok:
+            if not info.ok and not body.get("force"):
                 raise HTTPException(422, f"seventy cannot serve {info.name}: " + "; ".join(info.reasons))
+        gguf = None
+        if info is not None and info.kind == "gguf":
+            d = info.details
+            variant = next((v for v in d["variants"] if v["name"] == body.get("variant")), None)
+            if variant is None:
+                names = ", ".join(v["name"] for v in d["variants"] if not v["reasons"])
+                raise HTTPException(422, f"{info.name} has several GGUF variants ({names}): select Check and "
+                                         f"choose one")
+            if variant["reasons"]:
+                raise HTTPException(422, f"variant {variant['name']}: " + "; ".join(variant["reasons"]))
+            mtp = d.get("mtp_file") if body.get("mtp") and not variant.get("mtp") else None
+            gguf = {"variant": variant["name"], "files": variant["files"], "base": d["base_model"], "mtp": mtp}
         endpoint, hf_token = hub_access(body)
         try:
-            d = downloads.start(str(body.get("repo", "")), body.get("revision") or None, endpoint, hf_token)
+            d = downloads.start(str(body.get("repo", "")), body.get("revision") or None, endpoint, hf_token,
+                                gguf=gguf)
         except ValueError as e:
             raise HTTPException(400, str(e))
         return d.to_dict()

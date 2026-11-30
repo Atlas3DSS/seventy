@@ -157,7 +157,8 @@ line. To see all options:
 |---|---|---|
 | `--max-num-seqs` | `8` | The number of requests that run at the same time (streams). Each stream keeps a state in GPU memory. With the prefix cache, the engine keeps 3 more states for each stream. Fewer streams leave more memory for the KV cache. |
 | `--max-model-len` | the model's limit (262,144 tokens) | The maximum length of one request: the prompt and the output together. |
-| `--gpu-memory-utilization` | `0.90` | The part of each GPU's memory that seventy can use. The KV cache gets the memory that remains after the weights, the stream states, and 3 GiB for activations. |
+| `--gpu-memory-utilization` | `1.0` | The part of each GPU's memory that seventy can use. When it starts, the engine measures the memory that its largest steps need (a prompt step of the whole prefill budget, the largest image, the CUDA graphs) and keeps that free. The KV cache gets the memory that remains after the weights, the stream states and that reserve. Lower it only to leave memory to other programs on the same GPUs. |
+| `--activation-reserve` | measured at start | The memory, in GiB, that each GPU keeps free for activations and CUDA graphs. By default the engine measures it (the log shows `keeping ... GiB free on each GPU` and its parts). A smaller `--prefill-budget`, a smaller `--max-image-pixels` or `--no-vision` make it smaller. |
 | `--kv-cache-dtype` | `int8` | With `fp16`, the KV cache is in FP16. Each token then needs two times the memory. |
 | `--cache-entries` | three per stream | The number of earlier prompts and replies that the prefix cache keeps, besides the running requests. Each one keeps a state in GPU memory, like a stream. More entries help many clients that come back to their conversations. |
 | `--mtp-tokens` | `4` | With `--draft-model mtp`: the number of tokens that the MTP layer drafts for each step. |

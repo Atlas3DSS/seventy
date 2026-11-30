@@ -36,7 +36,7 @@ class Settings:
     mtp_tokens: int = 4
     max_model_len: int | None = None
     max_num_seqs: int = 8
-    gpu_memory_utilization: float = 0.90
+    gpu_memory_utilization: float = 1.0
     prefill_budget: int = 8192
     kv_cache_dtype: str = "int8"
     host: str = "127.0.0.1"
@@ -50,6 +50,7 @@ class Settings:
     cuda_graphs: bool = True
     prefix_cache: bool = True
     vision: bool = True
+    expert_offload: float = 0.0
 
     @staticmethod
     def from_dict(raw: dict) -> "Settings":
@@ -88,6 +89,8 @@ class Settings:
             cmd.append("--no-prefix-cache")
         if not self.vision:
             cmd.append("--no-vision")
+        if self.expert_offload > 0:
+            cmd += ["--expert-offload", f"{self.expert_offload:g}"]
         return cmd
 
     def environment(self) -> dict[str, str]:

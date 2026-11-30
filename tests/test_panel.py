@@ -274,9 +274,11 @@ def test_classify_targets_and_drafters():
     small = models.classify(hub_config(), "r", "r", 10 << 30, True, gpu_bytes=32 << 30, gpu_count=4)
     big = models.classify(hub_config(), "r", "r", 60 << 30, True, gpu_bytes=32 << 30, gpu_count=4)
     two = models.classify(hub_config(), "r", "r", 60 << 30, True, gpu_bytes=32 << 30, gpu_count=2)
-    assert (small.details["fits"], big.details["fits"], two.details["fits"]) == ([1, 2, 3, 4], [3, 4], [])
-    untied = models.classify(hub_config(vocab_size=1 << 20), "r", "r", 24 << 30, True, gpu_bytes=32 << 30, gpu_count=4)
-    tied = models.classify(hub_config(vocab_size=1 << 20, tie_word_embeddings=True), "r", "r", 24 << 30, True,
+    assert (small.details["fits"], big.details["fits"], two.details["fits"]) == ([1, 2, 3, 4], [2, 3, 4], [2])
+    huge = models.classify(hub_config(), "r", "r", 66 << 30, True, gpu_bytes=32 << 30, gpu_count=2)
+    assert huge.details["fits"] == []
+    untied = models.classify(hub_config(vocab_size=1 << 20), "r", "r", 26 << 30, True, gpu_bytes=32 << 30, gpu_count=4)
+    tied = models.classify(hub_config(vocab_size=1 << 20, tie_word_embeddings=True), "r", "r", 26 << 30, True,
                            gpu_bytes=32 << 30, gpu_count=4)
     assert (untied.details["fits"], tied.details["fits"]) == ([1, 2, 3, 4], [2, 3, 4])
     drafter = models.classify({"architectures": ["DFlash2DraftModel"], "dflash_config": {"block_size": 8}}, "d", "d", 5, False)
@@ -329,7 +331,8 @@ def test_check_remote_reads_only_the_config_and_index(monkeypatch, tmp_path):
     gguf = FakeHub({"model-Q4_K_M.gguf": b"x"})
     monkeypatch.setattr(huggingface_hub, "HfApi", gguf.api)
     only = models.check_remote("owner/gguf")
-    assert not only.ok and "only GGUF" in only.reasons[0]
+    assert not only.ok and only.kind == "gguf" and "base model" in only.reasons[0]
+    assert only.details["variants"][0]["reasons"]
     with pytest.raises(ValueError):
         models.check_remote("not a repo")
 
@@ -459,3 +462,45 @@ def test_vision_bytes_counts_only_the_vision_tower(tmp_path):
                "model.language_model.layers.0.w": torch.zeros(100, 4, dtype=torch.float16)},
               str(tmp_path / "model.safetensors"))
     assert memory.vision_bytes(tmp_path) == 10 * 4 * 2
+
+
+def test_expert_offload_in_the_command_the_profile_and_the_plan(tmp_path):
+    """Experts in host memory: the engine option, a memory profile of its own, an error for models whose experts
+    cannot leave the GPU, and for a MoE checkpoint less GPU memory and the experts' bytes in host memory."""
+    assert "--expert-offload" not in Settings(model="/m", gpus=[0]).command()
+    cmd = Settings(model="/m", gpus=[0], expert_offload=0.25).command()
+    assert cmd[cmd.index("--expert-offload") + 1] == "0.25"
+    key = planner.profile_key(Settings(model="/m", gpus=[0], expert_offload=0.25), 1)
+    assert "expert offload" in key and key != planner.profile_key(Settings(model="/m", gpus=[0]), 1)
+
+
+def test_expert_offload_plan_for_the_real_moe_checkpoint(flash_next_path):
+    from seventy.config import load_config
+
+    inv = fake_inventory()
+    base = planner.plan(Settings(model=str(flash_next_path), gpus=[0, 1, 2, 3]), inv)
+    off = planner.plan(Settings(model=str(flash_next_path), gpus=[0, 1, 2, 3], expert_offload=0.25), inv)
+    assert base["ok"] and off["ok"] and off["errors"] == []
+    cfg = load_config(flash_next_path)
+    gpu, host = memory.offload_split(flash_next_path, cfg, 4, 0.25)
+    assert off["weights"] < base["weights"] and off["host_experts"] == host > 0
+    assert off["kv_tokens"] > base["kv_tokens"]
+    assert base["host_table"] == memory.host_table_bytes(flash_next_path) > 0
+
+
+def test_expert_offload_is_refused_for_a_dense_model(model_path):
+    p = planner.plan(Settings(model=str(model_path), gpus=[0], expert_offload=0.25), fake_inventory())
+    assert any("host memory" in e for e in p["errors"])
+
+
+def test_a_drafter_for_another_model_is_refused(model_path, flash_next_path, drafter_path):
+    """The 27B's DFlash2 drafter (hidden size 5120, target layers up to 61) fits the 27B and not Flash-Next (hidden
+    size 2560, 48 layers): the plan refuses it."""
+    from seventy.config import load_config
+
+    assert memory.drafter_problems(load_config(model_path), drafter_path) == []
+    bad = memory.drafter_problems(load_config(flash_next_path), drafter_path)
+    assert any("hidden size 5120" in b for b in bad) and any("48 layers" in b for b in bad)
+    p = planner.plan(Settings(model=str(flash_next_path), gpus=[0, 1, 2, 3], draft_model=str(drafter_path)),
+                     fake_inventory())
+    assert any("hidden size" in e for e in p["errors"])

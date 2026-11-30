@@ -8,6 +8,8 @@ checkpoint sizes and from what earlier starts measured.
 
 from __future__ import annotations
 
+import functools
+
 import json
 import os
 from dataclasses import dataclass
@@ -103,6 +105,23 @@ class DrafterShape:
         )
 
 
+def drafter_problems(cfg: ModelConfig, path: str | Path) -> list[str]:
+    """Why a DFlash2 drafter (its config.json) does not fit a target model: drafters read the hidden states of
+    certain target layers (dflash_config.target_layer_ids), with the target's hidden size."""
+    try:
+        raw = json.loads((Path(path) / "config.json").read_text())
+    except (OSError, ValueError):
+        return ["the drafter's config.json cannot be read"]
+    t, out = cfg.text, []
+    hidden = raw.get("hidden_size")
+    if hidden is not None and int(hidden) != t.hidden_size:
+        out.append(f"the drafter is for a model of hidden size {hidden}; this model's is {t.hidden_size}")
+    layers = (raw.get("dflash_config") or {}).get("target_layer_ids") or []
+    if layers and max(layers) >= t.num_layers:
+        out.append(f"the drafter reads layer {max(layers)}; this model has {t.num_layers} layers")
+    return out
+
+
 def split_problems(cfg: ModelConfig, tp: int, drafter: DrafterShape | None = None) -> list[str]:
     """Why the model (and its drafter) cannot be split over tp GPUs (empty when it can). On up to UNEVEN_MAX_GPUS
     GPUs, counts that do not split evenly split into parts of whole units (split.balanced): each GPU needs at least
@@ -157,9 +176,15 @@ def drafter_bytes_per_slot(shape: DrafterShape, tp: int = 1) -> int:
 def _shard_files(path: Path) -> list[Path]:
     index = path / "model.safetensors.index.json"
     if index.is_file():
-        files = sorted(set(json.loads(index.read_text())["weight_map"].values()))
-        return [path / f for f in files]
+        st = index.stat()
+        return [path / f for f in _index_files(str(index), st.st_size, st.st_mtime_ns)]
     return sorted(path.glob("*.safetensors"))
+
+
+@functools.lru_cache(maxsize=256)
+def _index_files(index: str, size: int, mtime: int) -> tuple[str, ...]:
+    """The file names of a safetensors index; cached by path, size and time of change."""
+    return tuple(sorted(set(json.loads(Path(index).read_text())["weight_map"].values())))
 
 
 def _gguf_tensors(path: Path) -> list[tuple[str, int, int]]:
@@ -189,14 +214,47 @@ def _tensor_bytes(path: str | Path, keep) -> int:
     total = 0
     for f in _shard_files(Path(path)):
         try:
-            with open(f, "rb") as fh:
-                n = struct.unpack("<Q", fh.read(8))[0]
-                header = json.loads(fh.read(n))
+            st = f.stat()
+            sizes = _shard_sizes(str(f), st.st_size, st.st_mtime_ns)
         except (OSError, ValueError):
             continue
-        total += sum(m["data_offsets"][1] - m["data_offsets"][0] for name, m in header.items()
-                     if name != "__metadata__" and keep(name))
+        total += sum(b for name, b in sizes if keep(name))
     return total
+
+
+@functools.lru_cache(maxsize=4096)
+def _shard_sizes(path: str, size: int, mtime: int) -> tuple[tuple[str, int], ...]:
+    """(tensor name, bytes) of one safetensors file, from its header; cached by path, size and time of change."""
+    import struct
+
+    with open(path, "rb") as fh:
+        n = struct.unpack("<Q", fh.read(8))[0]
+        header = json.loads(fh.read(n))
+    return tuple((name, m["data_offsets"][1] - m["data_offsets"][0]) for name, m in header.items()
+                 if name != "__metadata__")
+
+
+def activation_estimate(cfg: ModelConfig, tp: int, prefill_budget: int = 8192, max_image_pixels: int | None = None,
+                        vision: bool = True, dflash2: bool = False, graphs: bool = True) -> int:
+    """An estimate, before a first start, of the memory the engine keeps free on each GPU (the engine measures it
+    when it starts: Engine._measure_reserve). Fitted to measured starts with a margin: the prompt step holds the
+    logits of PROMPT_LOGPROBS_CHUNK rows over the whole vocabulary (FP32, twice, on rank 0), the hidden states of the
+    step (12 bytes a value) and, with DFlash2, the captured features of 5 layers; the vision tower holds about 0.19
+    GiB per megapixel at a width of 1152 (16.8 MP: 3.1 GiB on one GPU), and its attention splits over the GPUs, its
+    other parts do not; the CUDA graphs take up to a quarter GiB; and a tenth (at least 256 MiB) is kept for the
+    allocator."""
+    t = cfg.text
+    prompt = 512 * t.vocab_size * 8 + prefill_budget * t.hidden_size * 12
+    if dflash2:
+        prompt += prefill_budget * t.hidden_size * 5 * 2
+    image = 0
+    if vision and cfg.vision is not None:
+        pixels = max_image_pixels or 16777216
+        per_mp = 0.19 * 2**30 * cfg.vision.hidden_size / 1152
+        image = int(per_mp * pixels / 1e6 * (0.5 + 0.5 / tp))
+        image = max(image, prompt + pixels // 1024 * 2 * t.hidden_size)
+    activations = max(prompt, image)
+    return activations + (256 << 20 if graphs else 0) + max(256 << 20, activations // 10)
 
 
 def vision_bytes(path: str | Path) -> int:
@@ -227,6 +285,26 @@ def expert_host_share(cfg: ModelConfig, tp: int, offload: float) -> float:
         return 0.0
     pool = max(0, min(expert_pool(), per_gpu - hosted - 1))
     return (hosted + pool) / per_gpu
+
+
+def can_offload(cfg: ModelConfig, path: str | Path) -> bool:
+    """Whether --expert-offload works for a checkpoint: the NVFP4 routed experts of a mixture-of-experts model."""
+    from .config import is_gguf_folder
+
+    return bool(cfg.text.is_moe) and cfg.quant.method in ("nvfp4", "modelopt") and not is_gguf_folder(path)
+
+
+def offload_split(path: str | Path, cfg: ModelConfig, tp: int, offload: float) -> tuple[int, int]:
+    """(bytes on the GPUs of all ranks together, bytes of experts in host memory) with --expert-offload offload: the
+    GPUs keep the checkpoint less the offloaded share of the routed experts, plus two prefill banks of one layer's
+    host experts (moe.PrefillStage); host memory keeps the offloaded experts and copies of those that take turns in
+    the GPU slots (expert_host_share). Tables that always stay in host memory (host_table_bytes) are not counted."""
+    total = checkpoint_bytes(path)
+    if offload <= 0 or not cfg.text.is_moe:
+        return total, 0
+    routed = routed_expert_bytes(path)
+    host = int(routed * expert_host_share(cfg, tp, offload))
+    return total - int(routed * offload) + 2 * host // max(1, cfg.text.num_layers), host
 
 
 def routed_expert_bytes(path: str | Path) -> int:
@@ -291,12 +369,15 @@ class Plan:
 
 
 def plan(cfg: ModelConfig, gpu_bytes: int, used: int, tp: int, slots: int, block_size: int = 16,
-         kv_dtype: str = "int8", utilization: float = 0.9, reserve: int = 3 << 30, drafter: DrafterShape | None = None,
-         max_model_len: int | None = None, extra_layers: int = 0) -> Plan:
+         kv_dtype: str = "int8", utilization: float = 1.0, reserve: int | None = None,
+         drafter: DrafterShape | None = None, max_model_len: int | None = None, extra_layers: int = 0) -> Plan:
     """The KV blocks left on the tightest rank, as the engine computes them. gpu_bytes: the memory CUDA reports;
     used: what is in use after loading (weights, drafter, other); slots: state slots including prefix-cache
-    entries (the scratch slot is added here); extra_layers: attention layers in the KV cache besides the model's
-    (1 for the MTP drafter)."""
+    entries (the scratch slot is added here); reserve: the activation reserve that the engine measures (None:
+    activation_estimate with the default settings); extra_layers: attention layers in the KV cache besides the
+    model's (1 for the MTP drafter)."""
+    if reserve is None:
+        reserve = activation_estimate(cfg, tp, dflash2=drafter is not None)
     per_slot = state_bytes_per_slot(cfg, tp) + (drafter_bytes_per_slot(drafter, tp) if drafter else 0)
     state = (slots + 1) * per_slot
     per_block = kv_bytes_per_block(cfg, block_size, kv_dtype, tp, extra_layers, kv_split(cfg, tp, block_size))

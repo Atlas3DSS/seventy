@@ -116,6 +116,9 @@ class MtpDrafter:
     def allocate(self, num_slots: int) -> None:
         """The MTP keys and values live in the KV cache blocks (layer cfg.layer); no state per slot."""
 
+    def release_slots(self) -> None:
+        """No state per slot (see allocate)."""
+
     def copy_slot(self, src: int, dst: int) -> None:
         """No state per slot (see allocate)."""
 

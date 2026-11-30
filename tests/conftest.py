@@ -97,3 +97,20 @@ def model_path() -> Path:
     if path is None or not (path / "config.json").is_file():
         pytest.skip(f"model checkpoint not found (set SEVENTY_TEST_MODEL or download {MODEL_REPO})")
     return path
+
+
+DRAFTER_REPO = "incoai/Qwen3.8-27B-DFlash2"
+
+
+@pytest.fixture(scope="session")
+def drafter_path() -> Path:
+    """The 27B's DFlash2 drafter: SEVENTY_TEST_DRAFTER, else DRAFTER_REPO in the Hugging Face cache."""
+    path = os.environ.get("SEVENTY_TEST_DRAFTER")
+    if path:
+        return Path(path)
+    try:
+        from huggingface_hub import snapshot_download
+
+        return Path(snapshot_download(DRAFTER_REPO, local_files_only=True))
+    except Exception:
+        pytest.skip(f"drafter checkpoint not found (set SEVENTY_TEST_DRAFTER or download {DRAFTER_REPO})")

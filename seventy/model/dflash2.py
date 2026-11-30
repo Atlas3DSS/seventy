@@ -202,6 +202,10 @@ class Drafter:
         self.k_ring = torch.zeros(shape, dtype=self.dtype, device=self.device)
         self.v_ring = torch.zeros(shape, dtype=self.dtype, device=self.device)
 
+    def release_slots(self) -> None:
+        """Free the context rings (before the KV cache is made again at another size)."""
+        self.k_ring = self.v_ring = None
+
     def _rope(self, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         ang = positions.float()[:, None] * self.inv_freq
         return torch.cos(ang), torch.sin(ang)
@@ -385,10 +389,7 @@ class Drafter:
             values, ids = torch.topk(logits, k, dim=-1)
             ids = ids + self.target.vocab_span[0]
             if self.par.size > 1:
-                vs = [torch.empty_like(values) for _ in range(self.par.size)]
-                ks = [torch.empty_like(ids) for _ in range(self.par.size)]
-                torch.distributed.all_gather(vs, values)
-                torch.distributed.all_gather(ks, ids)
+                vs, ks = self.par.all_gather(values), self.par.all_gather(ids)
                 values, sel = torch.topk(torch.cat(vs, -1), k, dim=-1)
                 ids = torch.cat(ks, -1).gather(-1, sel)
             return values, ids
@@ -396,9 +397,7 @@ class Drafter:
 
         values, ids = kernels.topk(logits.contiguous(), k, id_offset=self.target.vocab_span[0])
         if self.par.size > 1:
-            both = torch.cat((values, ids.view(torch.float32)), dim=-1)
-            parts = [torch.empty_like(both) for _ in range(self.par.size)]
-            torch.distributed.all_gather(parts, both)
+            parts = self.par.all_gather(torch.cat((values, ids.view(torch.float32)), dim=-1))
             values, ids = kernels.topk(torch.cat([p[:, :k] for p in parts], dim=-1), k,
                                        ids=torch.cat([p[:, k:].view(torch.int32) for p in parts], dim=-1))
         return values, ids.long()

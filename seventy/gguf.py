@@ -87,6 +87,29 @@ class _Header:
         raise ValueError(f"unknown GGUF value type {t}")
 
 
+def read_header(head: bytes) -> tuple[dict, list[tuple[str, tuple[int, ...], str | None]]]:
+    """(metadata, [(tensor name, dims, type name or None)]) from the first bytes of a GGUF file (enough of it for
+    the header; struct.error when it is cut off): for files that are not on this machine, such as a repository's
+    files before a download."""
+    h = _Header(memoryview(head))
+    if h.take("4s") != b"GGUF":
+        raise ValueError("not a GGUF file")
+    if h.take("I") != 3:
+        raise ValueError("only GGUF version 3 is read")
+    n_tensors, n_kv = h.take("Q"), h.take("Q")
+    metadata = {}
+    for _ in range(n_kv):
+        key = h.string()
+        metadata[key] = h.value(h.take("I"))
+    tensors = []
+    for _ in range(n_tensors):
+        name = h.string()
+        dims = tuple(h.take("Q") for _ in range(h.take("I")))
+        tensors.append((name, dims, TYPE_NAMES.get(h.take("I"))))
+        h.take("Q")
+    return metadata, tensors
+
+
 class GGUFFile:
     """One GGUF file, memory-mapped: metadata (dict; numeric arrays as NumPy arrays) and tensors (dict by name)."""
 

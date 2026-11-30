@@ -7,12 +7,15 @@ before the first prefill chunk that reaches their tokens, and released once pref
 from __future__ import annotations
 
 import faulthandler
+import gc
 import itertools
 import os
+import pickle
 import signal
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.multiprocessing as mp
 
@@ -33,10 +36,10 @@ class EngineConfig:
     max_num_seqs: int = 8
     max_model_len: int = 262144
     block_size: int = 16
-    gpu_memory_utilization: float = 0.90
+    gpu_memory_utilization: float = 1.0
     prefill_budget: int = 8192
     kv_dtype: str = "int8"
-    activation_reserve_gib: float = 3.0
+    activation_reserve_gib: float | None = None
     tensor_parallel: int = 1
     cuda_graphs: bool = True
     prefix_cache: bool = True
@@ -47,6 +50,7 @@ class EngineConfig:
     expert_offload: float = 0.0
     expert_profile: str | None = None
     vision: bool = True
+    max_image_pixels: int | None = None
 
 
 @dataclass
@@ -123,13 +127,10 @@ def _check_weights_fit(config: EngineConfig, devices: list[int], cfg) -> None:
     offload = getattr(config, "expert_offload", 0.0)
     if not 0.0 <= offload <= 1.0:
         raise RuntimeError(f"--expert-offload is a share of the experts from 0 to 1, not {offload}")
-    need = memory.checkpoint_bytes(config.model)
+    need, host = memory.offload_split(config.model, cfg, len(devices), offload)
     if not getattr(config, "vision", True):
         need -= memory.vision_bytes(config.model)
     if offload > 0:
-        routed = memory.routed_expert_bytes(config.model)
-        host = int(routed * memory.expert_host_share(cfg, len(devices), offload))
-        need += 2 * host - int(routed * offload)
         table = memory.host_table_bytes(config.model)
         free = _available_host_memory()
         if free and host + table > free:
@@ -173,7 +174,6 @@ class Engine:
             print("seventy: not every pair of these GPUs has peer-to-peer access (NVLink or PCIe P2P); every "
                   "all-reduce uses NCCL, which is slower", flush=True)
         torch.cuda.set_device(self.device)
-        reserve = int(config.activation_reserve_gib * 2**30)
         kv_dtype = torch.int8 if config.kv_dtype == "int8" else torch.float16
         self.workers, peers = [], []
         self._store = distributed.master_store(tp) if tp > 1 else None
@@ -185,7 +185,7 @@ class Engine:
                 parent, child = ctx.Pipe()
                 p = ctx.Process(target=_worker_entry, daemon=True,
                                 args=(rank, tp, port, "nccl", f"cuda:{rank}", str(path), "float16",
-                                      config.gpu_memory_utilization, reserve, child, None, self._draft_spec(config),
+                                      config.gpu_memory_utilization, child, None, self._draft_spec(config),
                                       config.yarn_factor, config.expert_offload, config.expert_profile,
                                       config.vision))
                 p.start()
@@ -212,18 +212,26 @@ class Engine:
         torch.cuda.synchronize()
         drafter_bytes = torch.cuda.memory_allocated(self.device) - weights
         upload.release()
+        for conn, proc in zip(peers, self.workers):
+            _expect(conn, "loaded", proc)
+        self._peers = peers
+        self._kv_dtype = kv_dtype
+        if config.activation_reserve_gib is None:
+            reserve, measured = self._measure_reserve()
+        else:
+            reserve, measured = int(config.activation_reserve_gib * 2**30), {}
         budgets = [distributed.memory_budget(self.device, config.gpu_memory_utilization, reserve)]
         for conn, proc in zip(peers, self.workers):
-            budgets.append(tuple(_expect(conn, "ready", proc)))
+            conn.send(("budget", reserve))
+            budgets.append(tuple(_expect(conn, "budget", proc)))
         budget_min, tightest_total = min(budgets)
         slots = config.max_num_seqs
         entries = memory.prefix_entries(config.max_num_seqs, config.prefix_cache, config.cache_entries)
         total_slots = slots + entries
-        kv_name = "int8" if kv_dtype == torch.int8 else "fp16"
         mtp = config.draft_model == "mtp"
         split = memory.kv_split(self.model_config, tp, config.block_size)
-        per_block = memory.kv_bytes_per_block(self.model_config, config.block_size, kv_name, tp, extra_layers=int(mtp),
-                                              split=split)
+        per_block = memory.kv_bytes_per_block(self.model_config, config.block_size, config.kv_dtype, tp,
+                                              extra_layers=int(mtp), split=split)
         ring = self.drafter.ring_bytes_per_slot() if self.drafter is not None else 0
         state = (total_slots + 1) * (memory.state_bytes_per_slot(self.model_config, tp, extra_layers=int(mtp)) + ring)
         num_blocks = (budget_min - state) // per_block
@@ -232,29 +240,46 @@ class Engine:
             raise RuntimeError(memory.kv_shortage(budget_min, state, slots, entries))
         num_blocks = min(num_blocks, need * total_slots)
         _stage("cache", f"{num_blocks * config.block_size} KV tokens on each GPU")
-        for conn in peers:
-            conn.send(("init", num_blocks, config.block_size, total_slots, "int8" if kv_dtype == torch.int8 else "float16"))
+        graphs = self._build(num_blocks, total_slots, entries, config.cuda_graphs)
+        self.memory = {"gpu_total": tightest_total,
+                       "weights": weights, "drafter": drafter_bytes, "kv": num_blocks * per_block, "state": state,
+                       "graphs": graphs, "budget_min": budget_min, "reserve": reserve, **measured}
+        if self.workers:
+            import threading
+
+            threading.Thread(target=self._watch_workers, daemon=True, name="worker-watch").start()
+
+    def _build(self, num_blocks: int, total_slots: int, entries: int, graphs: bool) -> int:
+        """The KV cache, state slots, runner, CUDA graphs and scheduler on every rank, for num_blocks blocks and
+        total_slots slots (entries of them prefix-cache entries). The graphs have the buckets of the configured
+        streams (max_num_seqs), also on a small cache. Returns the memory the graphs took on this GPU."""
+        config, tp = self.config, self.config.tensor_parallel
+        kv_name = "int8" if self._kv_dtype == torch.int8 else "float16"
+        for conn in self._peers:
+            conn.send_bytes(pickle.dumps(("init", num_blocks, config.block_size, total_slots, kv_name)))
+        mtp = config.draft_model == "mtp"
         self.cache = ModelCache(self.model_config.text, num_blocks, config.block_size, total_slots, torch.float16,
-                                self.device, par=Parallel(0, tp), kv_dtype=kv_dtype,
+                                self.device, par=Parallel(0, tp), kv_dtype=self._kv_dtype,
                                 extra_attention_layers=(self.model_config.text.num_layers,) if mtp else (),
-                                kv_split=split)
+                                kv_split=memory.kv_split(self.model_config, tp, config.block_size))
         if self.drafter is not None:
             self.drafter.allocate(total_slots)
             self.cache.slot_peers.append(self.drafter)
-        for conn, proc in zip(peers, self.workers):
+        for conn, proc in zip(self._peers, self.workers):
             _expect(conn, "ok", proc)
-        self.runner = ModelRunner(self.model, self.cache, self.device, peers, self.drafter)
+        self.runner = ModelRunner(self.model, self.cache, self.device, self._peers, self.drafter)
+        slots = config.max_num_seqs
+        need = -(-config.max_model_len // config.block_size)
         before_graphs = torch.cuda.memory_reserved(self.device)
-        if config.cuda_graphs:
+        if graphs:
             _stage("graphs", "capturing CUDA graphs")
-        if config.cuda_graphs and self.drafter is not None:
+        if graphs and self.drafter is not None:
             from .graphs import spec_buckets
 
             limit = max(1, min(slots, 64 // self.drafter.cfg.block))
-            buckets = spec_buckets(limit)
             margin = self.drafter.table_margin(config.block_size) if self.runner.mtp else 0
-            self.runner.capture_spec(need + margin, buckets)
-        if config.cuda_graphs and self.drafter is None:
+            self.runner.capture_spec(need + margin, spec_buckets(limit))
+        if graphs and self.drafter is None:
             from .graphs import BUCKETS
 
             buckets = tuple(b for b in BUCKETS if b <= max(1, slots))
@@ -262,22 +287,107 @@ class Engine:
                 buckets += (slots,)
             self.runner.capture(need, buckets)
         torch.cuda.synchronize(self.device)
-        self.memory = {"gpu_total": tightest_total,
-                       "weights": weights, "drafter": drafter_bytes, "kv": num_blocks * per_block, "state": state,
-                       "graphs": max(0, torch.cuda.memory_reserved(self.device) - before_graphs),
-                       "budget_min": budget_min, "reserve": reserve}
-        if self.workers:
-            import threading
-
-            threading.Thread(target=self._watch_workers, daemon=True, name="worker-watch").start()
+        graph_bytes = max(0, torch.cuda.memory_reserved(self.device) - before_graphs)
         self.scheduler = Scheduler(num_blocks, config.block_size, total_slots, config.max_model_len,
-                                   prefill_budget=config.prefill_budget, max_running=slots, cache_entries=entries)
+                                   prefill_budget=config.prefill_budget, max_running=min(slots, total_slots),
+                                   cache_entries=entries)
         self.eos = tuple(self.model_config.text.eos_token_ids)
         self._ids = itertools.count()
         self.requests: dict[str, Request] = {}
         self.stats = {"steps": 0, "prompt_tokens": 0, "generated_tokens": 0, "preemptions": 0, "cache_hits": 0,
                       "cache_hit_tokens": 0, "verify_steps": 0, "drafted_tokens": 0, "accepted_tokens": 0,
                       "images": 0, "accepted_at": [0] * (self.drafter.cfg.block - 1 if self.drafter else 0)}
+        return graph_bytes
+
+    def _teardown(self) -> None:
+        """Free what _build made, on every rank."""
+        self.runner.graphs = None
+        self.runner.spec_graphs = None
+        if self.drafter is not None:
+            self.drafter.release_slots()
+        self.cache = self.runner = self.scheduler = None
+        self.requests = {}
+        for conn in self._peers:
+            conn.send_bytes(pickle.dumps(("free",)))
+        for conn, proc in zip(self._peers, self.workers):
+            _expect(conn, "ok", proc)
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    def _peak_reset(self) -> None:
+        for conn in self._peers:
+            conn.send_bytes(pickle.dumps(("peak_reset",)))
+        torch.cuda.synchronize(self.device)
+        torch.cuda.reset_peak_memory_stats(self.device)
+        self._peak_base = torch.cuda.memory_allocated(self.device)
+
+    def _peak(self) -> int:
+        """The largest rise of allocated memory above the last _peak_reset on any rank."""
+        torch.cuda.synchronize(self.device)
+        peaks = [torch.cuda.max_memory_allocated(self.device) - self._peak_base]
+        for conn, proc in zip(self._peers, self.workers):
+            conn.send_bytes(pickle.dumps(("peak",)))
+            peaks.append(_expect(conn, "peak", proc))
+        return max(peaks)
+
+    def _measure_reserve(self) -> tuple[int, dict]:
+        """The memory each GPU keeps free for activations and CUDA graphs, measured as vLLM does with a profile
+        run: on a small cache, one prompt step of the whole prefill budget through the real step (prompt_logprobs
+        rows with logits for every token, the drafter), and the vision tower on two image sizes, extrapolated to the
+        largest image the server takes (its activations grow with the pixels). The CUDA graphs of the configured
+        buckets are captured once to measure them. Reserve = the larger of the vision peak and the image embeddings
+        plus the prompt step, plus the graphs, plus a margin of a tenth (at least 256 MiB) for the allocator."""
+        from .sampling import SamplingParams
+        from .scheduler import PROMPT_LOGPROBS_CHUNK
+
+        config = self.config
+        _stage("memory", "measuring the activation memory")
+        budget = config.prefill_budget
+        blocks = -(-(budget + 64) // config.block_size) + 8
+        graphs = self._build(blocks, 2, 0, config.cuda_graphs)
+        vision, embeddings = self._vision_peak() if self.vision else (0, 0)
+        first = min(PROMPT_LOGPROBS_CHUNK, budget)
+        token = min(1000, self.model_config.text.vocab_size - 1)
+        self._peak_reset()
+        self.add_request([token] * first, SamplingParams(max_tokens=2, temperature=0.0, ignore_eos=True,
+                                                         prompt_logprobs=1))
+        if budget > first:
+            self.add_request([token] * (budget - first), SamplingParams(max_tokens=2, temperature=0.0, ignore_eos=True))
+        while self.has_work():
+            self.step()
+        prompt = self._peak()
+        self._teardown()
+        activations = max(vision, embeddings + prompt)
+        margin = max(256 << 20, activations // 10)
+        reserve = activations + graphs + margin
+        gib = lambda b: f"{b / 2**30:.2f}"
+        _stage("memory", f"keeping {gib(reserve)} GiB free on each GPU: prompt step {gib(prompt)} GiB, largest image "
+                         f"{gib(vision)} GiB, CUDA graphs {gib(graphs)} GiB, margin {gib(margin)} GiB")
+        return reserve, {"activations_prompt": prompt, "activations_vision": vision, "graphs_measured": graphs,
+                         "margin": margin}
+
+    def _vision_peak(self) -> tuple[int, int]:
+        """(peak bytes of the vision tower for the largest image the server takes, bytes of its embeddings), from
+        two measured sizes (32 and 64 merged patches a side, about 1 and 4 megapixels: below that, fixed costs bend
+        the line; above, the peak grows with the pixels). A limit below 1 megapixel keeps the 1-megapixel peak."""
+        from .. import multimodal
+
+        settings = multimodal.ImageSettings.from_model(self.config.model)
+        largest = max(self.config.max_image_pixels or settings.max_pixels, settings.factor ** 2)
+        side = settings.factor
+        points = []
+        for n in (32, 64):
+            pixels = np.zeros((n * side, n * side, 3), dtype=np.uint8)
+            self._peak_reset()
+            self.runner.encode("profile", pixels)
+            kept = self.runner.images["profile"].numel() * self.runner.images["profile"].element_size()
+            points.append(((n * side) ** 2, self._peak(), kept))
+            self.runner.release(["profile"])
+        (x1, y1, k1), (x2, y2, k2) = points
+        slope = max(0.0, (y2 - y1) / (x2 - x1))
+        peak = int(y1 + slope * max(0, largest - x1))
+        embeddings = int(max(k1, k2 * largest / x2))
+        return peak, embeddings
 
     def _watch_workers(self) -> None:
         """A dead tensor-parallel worker leaves rank 0 waiting in a collective forever: end the process instead,

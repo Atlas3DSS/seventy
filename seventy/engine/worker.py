@@ -101,7 +101,7 @@ def _watch_parent() -> None:
 
 
 def worker_main(rank: int, size: int, port: int, backend: str, device_name: str, model_path: str, dtype_name: str,
-                utilization: float, reserve_bytes: int, conn, layers=None, draft_path: str | None = None,
+                utilization: float, conn, layers=None, draft_path: str | None = None,
                 yarn_factor: float | None = None, expert_offload: float = 0.0,
                 expert_profile: str | None = None, vision: bool = True) -> None:
     faulthandler.register(signal.SIGUSR1, all_threads=True)
@@ -125,25 +125,52 @@ def worker_main(rank: int, size: int, port: int, backend: str, device_name: str,
             drafter = make_drafter(draft_path, model_path, model, device, dtype, model.par)
         mtp = bool(draft_path) and draft_path.startswith("mtp:")
         upload.release()
-        budget = (distributed.memory_budget(device, utilization, reserve_bytes) if device.type == "cuda"
-                  else (1 << 40, 1 << 40))
-        conn.send(("ready", budget))
-        kind, num_blocks, block_size, slots, kv_name = conn.recv()
-        kv_dtype = getattr(torch, kv_name)
-        cache = ModelCache(cfg.text, num_blocks, block_size, slots, dtype, device, par=Parallel(rank, size),
-                           kv_dtype=kv_dtype, extra_attention_layers=(cfg.text.num_layers,) if mtp else (),
-                           kv_split=memory.kv_split(cfg, size, block_size))
-        if drafter is not None:
-            drafter.allocate(slots)
-            cache.slot_peers.append(drafter)
-        runner = ModelRunner(model, cache, device, (), drafter)
-        conn.send(("ok", None))
-        graphs = None
+        conn.send(("loaded", None))
+        cache = runner = graphs = None
+        base = 0
         while True:
             msg = pickle.loads(conn.recv_bytes())
+            if msg[0] == "budget":
+                conn.send(("budget", distributed.memory_budget(device, utilization, msg[1]) if device.type == "cuda"
+                           else (1 << 40, 1 << 40)))
+                continue
+            if msg[0] in ("init", "free"):
+                graphs = None
+                if runner is not None:
+                    runner.spec_graphs = None
+                cache = runner = None
+                if drafter is not None:
+                    drafter.release_slots()
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+            if msg[0] == "free":
+                conn.send(("ok", None))
+                continue
+            if msg[0] == "init":
+                _, num_blocks, block_size, slots, kv_name = msg
+                cache = ModelCache(cfg.text, num_blocks, block_size, slots, dtype, device, par=Parallel(rank, size),
+                                   kv_dtype=getattr(torch, kv_name),
+                                   extra_attention_layers=(cfg.text.num_layers,) if mtp else (),
+                                   kv_split=memory.kv_split(cfg, size, block_size))
+                if drafter is not None:
+                    drafter.allocate(slots)
+                    cache.slot_peers.append(drafter)
+                runner = ModelRunner(model, cache, device, (), drafter)
+                conn.send(("ok", None))
+                continue
+            if msg[0] == "peak_reset":
+                torch.cuda.synchronize(device)
+                torch.cuda.reset_peak_memory_stats(device)
+                base = torch.cuda.memory_allocated(device)
+                continue
+            if msg[0] == "peak":
+                torch.cuda.synchronize(device)
+                conn.send(("peak", torch.cuda.max_memory_allocated(device) - base))
+                continue
             if msg[0] == "exit":
                 graphs = None
-                runner.spec_graphs = None
+                if runner is not None:
+                    runner.spec_graphs = None
                 if expert_profile:
                     torch.cuda.synchronize()
                     moe.save_profile(expert_profile, cfg.text, [layer.mlp for layer in model.layers])
