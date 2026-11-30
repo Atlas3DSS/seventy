@@ -128,46 +128,35 @@ Other Flash-Next checkpoints that were compared:
 
 ## Results on 4 x V100-SXM2-32GB (local, 250 W)
 
-The smoke checks: greedy and sampled answers, needles at 8K and 30K or 100K tokens, an image, 8 identical greedy
-requests at the same time, one stream of 512 tokens. All pass, except where noted: the image check is
-case-sensitive, and some runs read the image text correctly in lowercase. The GGUF files have no vision tower, so
-their runs skip the image check. The GGUF checkpoint decodes slower than the NVFP4 checkpoint: its dense weights
-are FP16 (twice the bytes of the NVFP4 checkpoint's FP8 weights) and the GGUF expert kernel decodes each weight in
-FP32.
+The smoke checks of version 2.0.0: greedy and sampled answers, needles at 8K and 30K tokens, an image, 8 identical
+greedy requests at the same time, one stream of 512 tokens. All pass. The image check reads the text in lowercase
+with Flash-Next (it compares in upper case). The GGUF files have no vision tower, so their runs skip the image check.
 
 | Model | GPUs | Settings | KV tokens | One stream | 8 identical requests |
 |---|---:|---|---:|---:|---:|
-| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 4 | defaults | 1,267,488 | 68 tok/s | 378 tok/s |
-| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 4 | `--draft-model mtp` | 1,014,304 | 131 tok/s | 441 tok/s |
-| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 4 | `--draft-model mtp --expert-offload 0.1` | 1,405,536 | 120 tok/s | 391 tok/s |
-| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 4 | `--draft-model mtp --expert-offload 0.25` | 1,982,448 | 95 tok/s | 298 tok/s |
-| `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` IQ3_XXS (GGUF) | 4 | defaults | 2,668,272 | 55 tok/s | 251 tok/s |
-| IQ3_XXS (GGUF) with `ggml-org` MTP Q8_0 | 4 | `--draft-model mtp` | 2,241,120 | 95 tok/s | 292 tok/s |
-| `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` IQ3_XXS (GGUF) | 3 | defaults | 814,656 | 53 tok/s | 243 tok/s |
-| IQ3_XXS (GGUF) with `ggml-org` MTP Q8_0 | 3 | `--draft-model mtp` | 588,784 | 90 tok/s | 288 tok/s |
-| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 3 | `--gpu-memory-utilization 0.97` | 69,392 | 65 tok/s | 362 tok/s |
-| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 3 | `--draft-model mtp --expert-offload 0.25` | 371,184 | 87 tok/s | 336 tok/s |
+| `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` Q4_K_M | 1 | defaults | 754,368 | 98 tok/s | 290 tok/s |
+| `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` Q4_K_M | 1 | `--draft-model mtp` | 582,576 | 133 tok/s | 239 tok/s |
+| `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` Q4_K_M | 2 | `--draft-model mtp` | 3,274,816 | 176 tok/s | 406 tok/s |
+| `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` Q4_K_M | 4 | `--draft-model mtp` | 4,378,400 | 208 tok/s | 599 tok/s |
+| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 4 | defaults | 2,280,288 | 68 tok/s | 383 tok/s |
+| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 4 | `--draft-model mtp` | 1,791,200 | 131 tok/s | 418 tok/s |
+| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 4 | `--draft-model mtp --expert-offload 0.1` | 2,167,024 | 120 tok/s | 382 tok/s |
+| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 4 | `--draft-model mtp --expert-offload 0.25` | 2,746,928 | 92 tok/s | 304 tok/s |
+| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 3 | defaults | 299,024 | 65 tok/s | 374 tok/s |
+| `nvidia/Qwen3.8-Flash-Next-FP4-Local` | 3 | `--draft-model mtp --expert-offload 0.25` | 794,736 | 84 tok/s | 292 tok/s |
+| `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` IQ3_XXS with `ggml-org` MTP Q8_0 | 4 | `--draft-model mtp` | 3,230,464 | 92 tok/s | 265 tok/s |
+| `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` IQ3_XXS with `ggml-org` MTP Q8_0 | 3 | `--draft-model mtp` | 1,168,432 | 84 tok/s | 259 tok/s |
+| `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF` IQ1_M with `ggml-org` MTP Q8_0 | 2 | `--draft-model mtp` | 1,249,760 | 64 tok/s | 209 tok/s |
+| `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF` IQ1_M with `ggml-org` MTP Q8_0 | 4 | `--draft-model mtp` | 4,367,424 | 72 tok/s | 237 tok/s |
 
-Prefill: a 100K-token prompt takes 14 s with the 35B-A3B NVFP4 on 4 GPUs and 15.6 s with Flash-Next on 4 GPUs (MTP;
-22.3 s before the sequence-parallel streams and the score kernel; 23 s with `--expert-offload 0.25` before them) and
-28 s on 3 GPUs (MTP, `--expert-offload 0.25`, before them). With `--yarn-factor 2 --max-model-len 524288`, a 500K-token needle passes with Flash-Next on 4 GPUs (238 s,
-before the tensor-core QSA attention kernel). On three 32 GB GPUs, Flash-Next with the default settings needs 0.4
-GiB more than the GPUs have; `--expert-offload 0.25` makes room for MTP and 371K KV tokens.
+"One stream" is an essay of 512 tokens (greedy, thinking off); "8 identical requests" are 8 stories of 300 tokens
+at the same time (total tok/s). Both depend on the text: the MTP layer drafts better for some texts than for others.
+The README has the speed of the 35B-A3B and of Flash-Next on 4 GPUs at 300 W (bench/sweep.py, 2K to 256K tokens of
+context). On three 32 GB GPUs, Flash-Next runs with the default settings (299,024 KV tokens); with MTP and
+`--expert-offload 0.25` (the MTP layer's experts stay on the GPU), it holds 794,736 KV tokens.
 
-Flash-Next on 4 GPUs with MTP, the README sweep method (bench/sweep.py: sampled, thinking on, 512 tokens per
-request; tok/s, two runs per cell), with the installed wheel of commit edfa915 at 250 W:
-
-| Context | 1 stream | 4 streams (per stream) | 8 streams (total) | Cold prefill |
-|---|---:|---:|---:|---:|
-| 2,000 | 129 / 126 | 80 / 75 | 511 / 559 | 4,462 tok/s |
-| 32,000 | 140 / 143 | 92 / 86 | 482 / 504 | 6,970 tok/s |
-| 64,000 | 118 / 116 | 87 / 90 | 473 / 503 | 6,850 tok/s |
-| 100,000 | 122 / 117 | 75 / 75 | 458 / 474 | 6,661 tok/s |
-
-The cold prefill is about twice the speed of the sweep before the tensor-core QSA kernel, the KV split and the
-sequence-parallel prefill (2,682 tok/s at 2,000 tokens, 3,121 at 100,000). The decode speeds are close to that
-sweep (one stream at 100,000 tokens: 136 / 127 then). With one stream, the speed changes from run to run with the
-sampled text, because the share of accepted MTP tokens changes.
+With `--yarn-factor 2 --max-model-len 524288`, Flash-Next on 4 GPUs (MTP, 1,790,704 KV tokens) finds a needle in a
+500,000-token prompt; the prompt takes 130 s.
 
 Expert offload (`--expert-offload F`) keeps that share of each GPU's routed experts in pinned host memory. It frees
 GPU memory for the KV cache, or lets a model run on GPUs that cannot hold all its experts. The MTP layer's experts
@@ -252,12 +241,11 @@ budget leave more memory for the KV cache.
   PCIe.
 - Flash-Next's DFlash2 drafter; context past 524,288 tokens (1,000,000 with `--yarn-factor 4` needs more KV cache
   than 4 GPUs have without offload).
-- GGUF: the routed experts on the CPU for decoding with offload (only the GPU kernels exist), and native GGUF
-  kernels for the dense weights (dequantized to FP16 now). A GEMV on the GGUF blocks (FP32 sums, no tensor cores)
-  was faster than the FP16 dense GEMM only up to 8 rows (16 against 28 us at 1 row, 94 against 35 us at 32 rows,
-  for a Q6_K [2560, 2560] weight), so it is not used.
-- The panel's checks for MoE checkpoints (sizes of the expert weights per GPU), and panel settings for
-  `--expert-offload`, `--expert-profile` and `--yarn-factor`.
+- GGUF: routed experts in host memory (`--expert-offload` reads NVFP4 experts only), the output head and the
+  Gated DeltaNet output projection in their GGUF blocks (FP16 now), and the int8 dot product for the experts too:
+  llama.cpp's product was slower than the FP32 grouped kernel for experts of Flash-Next size (rows of 640 and 2560
+  values: 23 against 11 us for one token with the Q8_1 step, 104 against 37 us for the down projection of 4 tokens).
+- Checkpoints in the compressed-tensors `mixed-precision` format (NVFP4 experts with FP8 attention).
 
 Tried or measured, and not kept:
 
