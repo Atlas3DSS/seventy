@@ -453,7 +453,49 @@ const field = {
   model: "f-model", draft_model: "f-draft", mtp_tokens: "f-mtp", max_model_len: "f-maxlen", max_num_seqs: "f-seqs", gpu_memory_utilization: "f-util",
   prefill_budget: "f-prefill", kv_cache_dtype: "f-kv", max_images_per_request: "f-images", max_videos_per_request: "f-videos",
   max_image_pixels: "f-pixels", served_model_name: "f-name", host: "f-host", port: "f-port", api_key: "f-key",
+  yarn_factor: "f-yarn", activation_reserve: "f-reserve", cache_entries: "f-entries", max_tokens_default: "f-maxtok",
+  expert_profile: "f-profile",
 };
+
+/* ---------- sliders: every option with a range is a slider with its value in a small box beside it ---------- */
+const sliders = {};
+function slider(id, o) {
+  const num = $(id);
+  const range = el("input", { type: "range", min: o.min, max: o.max, step: o.step || 1, "aria-label": o.label });
+  const wrap = el("span", { class: "slider" });
+  num.replaceWith(wrap);
+  wrap.append(range, num);
+  num.classList.add("slider-num");
+  const s = { range, o };
+  s.sync = () => {
+    const v = num.value === "" ? (o.empty === "max" ? range.max : o.empty === "min" ? range.min : range.min) : num.value;
+    range.value = v;
+    range.disabled = num.disabled;
+  };
+  range.addEventListener("input", () => {
+    const atEmpty = (o.empty === "max" && +range.value >= +range.max) || (o.empty === "min" && +range.value <= +range.min);
+    num.value = atEmpty ? "" : range.value;
+    num.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  num.addEventListener("input", s.sync);
+  num.addEventListener("change", s.sync);
+  sliders[id] = s;
+  s.sync();
+}
+function syncSliders() { for (const s of Object.values(sliders)) s.sync(); }
+slider("f-mtp", { min: 1, max: 7, label: "MTP draft tokens per step" });
+slider("f-yarn", { min: 1, max: 8, step: 0.25, label: "YaRN factor" });
+slider("f-maxlen", { min: 4096, max: 262144, step: 4096, label: "Maximum context per request" });
+slider("f-seqs", { min: 1, max: 64, label: "Concurrent streams" });
+slider("f-util", { min: 0.5, max: 1, step: 0.01, label: "GPU memory budget" });
+slider("f-offload", { min: 0, max: 95, step: 5, label: "Experts in host memory" });
+slider("f-prefill", { min: 512, max: 32768, step: 512, label: "Prompt tokens per step" });
+slider("f-reserve", { min: 0.25, max: 16, step: 0.25, empty: "min", label: "Activation reserve" });
+slider("f-images", { min: 0, max: 64, label: "Images per request" });
+slider("f-videos", { min: 0, max: 16, label: "Videos per request" });
+slider("f-pixels", { min: 262144, max: 16777216, step: 262144, empty: "max", label: "Largest image" });
+slider("f-maxtok", { min: 0, max: 65536, step: 256, empty: "min", label: "Default reply limit" });
+slider("f-entries", { min: 0, max: 256, label: "Prefix cache entries" });
 
 async function loadStart() {
   try {
@@ -478,7 +520,12 @@ async function loadStart() {
   if ("prefix_cache" in s) $("f-prefix").checked = s.prefix_cache;
   if ("vision" in s) wantVision = s.vision !== false;
   if ("expert_offload" in s) $("f-offload").value = Math.round((s.expert_offload || 0) * 100);
+  if (!s.yarn_factor) $("f-yarn").value = 1;
+  $("f-ctk").value = s.chat_template_kwargs ? JSON.stringify(s.chat_template_kwargs) : "";
   modelNote();
+  if (!targets.length) $("model-note").replaceChildren("No model on this machine yet: open ",
+    el("a", { href: "#", onclick: (e) => { e.preventDefault(); show("models"); } }, "Models"), " and download a recommended model.");
+  syncSliders();
   schedulePlan();
 }
 
@@ -504,9 +551,20 @@ function modelNote() {
   const d = m.details || {};
   n.textContent = m.ok ? `${d.architecture || ""} · ${d.layers} layers · weights ${d.weights} · ${d.vision ? "images and video" : "text only"} · up to ${fmt.int(d.max_context)} tokens of context`
     : "Cannot serve: " + (m.reasons || []).join("; ");
-  if (!$("f-maxlen").value && d.max_context) $("f-maxlen").value = d.max_context;
+  contextRange();
   visionState();
 }
+
+function contextRange() {
+  const m = currentModel(), d = (m && m.details) || {};
+  if (!d.max_context) return;
+  const yarn = Math.max(1, +$("f-yarn").value || 1), top = Math.round(d.max_context * yarn), r = sliders["f-maxlen"].range;
+  const wasTop = !$("f-maxlen").value || +$("f-maxlen").value >= +r.max;
+  r.max = top;
+  if (wasTop || +$("f-maxlen").value > top) $("f-maxlen").value = top;
+  sliders["f-maxlen"].sync();
+}
+$("f-yarn").addEventListener("input", contextRange);
 
 let wantVision = true;
 function currentModel() { return modelList.find((x) => x.path === $("f-model").value); }
@@ -517,6 +575,8 @@ function visionState() {
   const off = modelCanOffload();
   $("f-offload").disabled = !off;
   $("f-offload-box").classList.toggle("disabled", !off);
+  $("f-profile").disabled = !off;
+  $("f-profile-box").classList.toggle("disabled", !off);
   const has = modelHasVision(), box = $("f-vision");
   box.disabled = !has;
   box.checked = has && wantVision;
@@ -525,6 +585,7 @@ function visionState() {
     $(id).disabled = !box.checked;
     $(id).closest("label").classList.toggle("disabled", !box.checked);
   }
+  syncSliders();
 }
 $("f-vision").addEventListener("change", () => { wantVision = $("f-vision").checked; visionState(); schedulePlan(); });
 
@@ -565,7 +626,23 @@ function settingsFromForm() {
     api_key: $("f-key").value || null, cuda_graphs: $("f-graphs").checked, prefix_cache: $("f-prefix").checked,
     vision: modelHasVision() ? $("f-vision").checked : true,
     expert_offload: modelCanOffload() ? Math.min(95, Math.max(0, num("f-offload") || 0)) / 100 : 0,
+    expert_profile: modelCanOffload() ? $("f-profile").value.trim() || null : null,
+    yarn_factor: num("f-yarn") > 1 ? num("f-yarn") : null, activation_reserve: num("f-reserve"),
+    cache_entries: num("f-entries") || 0, max_tokens_default: num("f-maxtok") || null,
+    chat_template_kwargs: templateKwargs(),
   };
+}
+
+function templateKwargs() {
+  const t = $("f-ctk").value.trim();
+  $("f-ctk").classList.remove("invalid");
+  if (!t) return null;
+  try {
+    const v = JSON.parse(t);
+    if (v && typeof v === "object" && !Array.isArray(v)) return v;
+  } catch (e) { /* shown below */ }
+  $("f-ctk").classList.add("invalid");
+  return null;
 }
 
 function schedulePlan() { clearTimeout(planTimer); planTimer = setTimeout(runPlan, 250); }
@@ -592,6 +669,27 @@ const TIPS = {
     "Each request can still turn it on or off (chat_template_kwargs: enable_thinking)."],
   vision: null,
   offload: null,
+  mtp: ["MTP draft tokens per step",
+    "How many tokens the model's MTP layer guesses ahead in each step. The model then checks all the guesses in one step and keeps the ones it agrees with, so a step can make several tokens.",
+    "More guesses help when the text is predictable (code, quoted text) and cost a little time when they are rejected. 3 or 4 suit most uses."],
+  yarn: ["Longer context with YaRN",
+    "YaRN stretches the model's position encoding so that it reads contexts longer than it was trained on: the factor multiplies the model's own limit (2: 262,144 to 524,288 tokens). 1 turns it off.",
+    "Use it only when you need contexts beyond the model's limit: the model's answers at short contexts can change a little, and a longer context needs a bigger KV cache. A model whose configuration already has YaRN does not need it."],
+  reserve: ["Activation reserve",
+    "The GPU memory the engine keeps free for its working data: the largest prompt step, the largest image and the CUDA graphs. By default the engine measures it when it starts, which is the safe choice.",
+    "Set it by hand only to test: less than the measured value gives a bigger KV cache, but a long prompt or a large image can then run out of memory and stop the engine. The plan warns when the value is below its estimate."],
+  maxtok: ["Default reply limit",
+    "The most tokens of a reply when a request does not give max_tokens. Empty: a reply can go on until the context is full.",
+    "Set a limit if your apps do not send max_tokens and you want to stop replies that run on, for example 8192."],
+  entries: ["Prefix cache entries",
+    "How many saved prompt starts the prefix cache keeps besides the running streams. 0 keeps three for each stream.",
+    "Each entry takes one state slot of GPU memory (as a stream does). More entries help when many different long prompts come back often; fewer leave a bigger KV cache."],
+  ctk: ["More chat template options",
+    "Options for the model's chat template in every request, as a JSON object, for example {\"preserve_thinking\": true} or {\"reasoning_effort\": \"low\"}, when the model's template reads them. Thinking by default is set above.",
+    "A request's own chat_template_kwargs take the place of these. Leave it empty if you are not sure."],
+  profile: ["Expert profile file",
+    "With experts in host memory, the experts that the model uses most stay on the GPU. The profile file says which ones those are: by default, the profile built into seventy for the model.",
+    "Give the path of a profile file to use your own counts: the engine adds the counts of each run to the file when it stops, so the profile learns from your own prompts."],
   images: ["Images per request",
     "The most images that one request can contain. Each image adds hundreds to thousands of prompt tokens.",
     "0 refuses requests with images."],
@@ -689,8 +787,10 @@ document.addEventListener("keydown", (e) => {
 });
 addEventListener("scroll", placeTip, true);
 addEventListener("resize", placeTip);
-for (const id of Object.values(field).concat(["f-think", "f-graphs", "f-prefix", "f-offload"])) $(id).addEventListener("input", schedulePlan);
+for (const id of Object.values(field).concat(["f-think", "f-graphs", "f-prefix", "f-offload", "f-ctk"])) $(id).addEventListener("input", schedulePlan);
 $("f-model").addEventListener("change", () => { $("f-maxlen").value = ""; modelNote(); renderDrafters($("f-draft").value); schedulePlan(); });
+$("f-graphs").addEventListener("change", schedulePlan);
+$("f-prefix").addEventListener("change", () => { $("f-entries").disabled = !$("f-prefix").checked; $("f-entries").closest("label").classList.toggle("disabled", !$("f-prefix").checked); syncSliders(); schedulePlan(); });
 $("f-draft").addEventListener("change", draftNote);
 $("btn-key").addEventListener("click", async () => { const r = await api("/api/api_key", { method: "POST" }); $("f-key").value = r.api_key; $("f-key").type = "text"; });
 $("btn-showkey").addEventListener("click", () => { $("f-key").type = $("f-key").type === "password" ? "text" : "password"; });
@@ -761,6 +861,7 @@ $("btn-start").addEventListener("click", async () => {
 
 /* ---------- models ---------- */
 async function loadModels() {
+  renderRecommended();
   const [list, prefs] = await Promise.all([api("/api/models"), api("/api/prefs")]);
   $("m-endpoint").textContent = prefs.hf_endpoint || "https://huggingface.co (or HF_ENDPOINT)";
   $("models-table").replaceChildren(list.length ? el("table", { class: "list" },
@@ -768,6 +869,46 @@ async function loadModels() {
     ...list.map((m) => el("tr", {}, el("td", {}, m.name), el("td", {}, m.kind), el("td", { class: "num" }, fmt.gib(m.size)),
       el("td", {}, m.ok ? el("span", { class: "badge ok" }, el("span", { class: "ico" }, "✓"), "ready") : el("span", { class: "badge bad" }, el("span", { class: "ico" }, "✕"), (m.reasons || []).join("; "))),
       el("td", { class: "mono" }, m.path)))) : el("div", { class: "note" }, "No checkpoints found in the Hugging Face cache or the added folders."));
+  renderDownloads();
+}
+
+let recRunning = false;
+async function renderRecommended() {
+  const [rec, downs] = await Promise.all([api("/api/recommended"), api("/api/downloads").catch(() => [])]);
+  const running = (r) => downs.find((d) => d.repo === r.repo && (!r.variant || (d.gguf && d.gguf.variant === r.variant)) && ["queued", "running"].includes(d.state));
+  const failed = (r) => downs.find((d) => d.repo === r.repo && d.state === "failed");
+  recRunning = rec.some((r) => !r.installed && running(r));
+  const status = (r) => {
+    if (r.installed) return r.ok ? el("span", { class: "badge ok" }, el("span", { class: "ico" }, "✓"), "installed, ready to use")
+      : el("span", { class: "badge bad" }, el("span", { class: "ico" }, "✕"), "installed, cannot serve (see below)");
+    const d = running(r);
+    if (d) return el("div", {}, el("span", { class: "muted" }, `downloading: ${fmt.gib(d.done)} of ${d.total ? fmt.gib(d.total) : "?"}`),
+      d.total ? el("div", { class: "meter" }, el("div", { style: `width:${Math.min(100, (100 * d.done) / d.total)}%` })) : "");
+    const f = failed(r);
+    return el("div", {}, el("button", { class: "primary", onclick: (e) => getRecommended(r, e.target) }, "Download"),
+      f ? el("div", { class: "error" }, f.error || "the last download failed") : "");
+  };
+  const row = (r) => el("tr", {},
+    el("td", {}, el("strong", {}, r.flavor), el("div", { class: "muted" }, r.kind)),
+    el("td", {}, el("span", { class: "mono" }, r.repo + (r.variant ? ` (${r.variant})` : "")), el("div", { class: "muted" }, r.about)),
+    el("td", { class: "num" }, fmt.gib(r.size)), el("td", {}, r.needs), el("td", {}, status(r)));
+  const head = (t) => el("tr", {}, el("th", {}, t), el("th", {}, "Repository"), el("th", {}, "Download"), el("th", {}, "GPUs"), el("th", {}, ""));
+  $("recommended").replaceChildren(el("table", { class: "list" }, head("Model"), ...rec.filter((r) => !r.drafter).map(row)),
+    el("table", { class: "list", style: "margin-top:12px" }, head("Drafter"), ...rec.filter((r) => r.drafter).map(row)));
+}
+
+async function getRecommended(r, btn) {
+  btn.disabled = true;
+  btn.textContent = "Starting…";
+  try {
+    await api("/api/downloads", { body: { repo: r.repo, ...(r.variant ? { variant: r.variant, mtp: true } : {}) } });
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = "Download";
+    btn.after(el("div", { class: "error" }, e.message));
+    return;
+  }
+  renderRecommended();
   renderDownloads();
 }
 
@@ -887,7 +1028,10 @@ async function tick() {
   await refreshState();
   if (view === "dashboard") refreshDashboard(false);
   if (view === "log" && $("log-follow").checked) loadLog();
-  if (view === "models") renderDownloads();
+  if (view === "models") {
+    renderDownloads();
+    if (recRunning) renderRecommended().then(() => { if (!recRunning) loadModels(); });
+  }
 }
 tick();
 setInterval(tick, 2000);

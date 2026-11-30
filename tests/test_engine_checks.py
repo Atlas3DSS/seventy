@@ -118,7 +118,8 @@ def test_share_cpus_splits_the_cpus_and_keeps_omp_num_threads(monkeypatch):
 
 
 def tiny_config(tied: bool, vocab: int = 1 << 20):
-    """A small Qwen3.5 text config (hidden 1024) with a large vocabulary, with or without tied embeddings."""
+    """A small text config of the qwen3_5 architecture (hidden 1024) with a large vocabulary, with or without tied
+    embeddings."""
     from seventy.config import parse_config
 
     t = {"model_type": "qwen3_5_text", "attn_output_gate": True, "head_dim": 256, "hidden_act": "silu",

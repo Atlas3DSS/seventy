@@ -174,7 +174,7 @@ class SlotAllocator:
 SNAPSHOT_MIN = 512
 PROMPT_LOGPROBS_CHUNK = 512
 """Most prompt tokens per step of all requests with prompt_logprobs together: every row of their chunks gets FP32
-logits over the whole vocabulary (about 1 MB per row for Qwen3.5)."""
+logits over the whole vocabulary (about 1 MB per row for the Qwen3.8 vocabulary)."""
 
 
 @dataclass

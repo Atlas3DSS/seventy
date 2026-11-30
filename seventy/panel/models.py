@@ -122,7 +122,24 @@ def check(path: str | Path) -> ModelInfo:
             info.details["offload"] = can_offload(cfg, p)
         except (OSError, ValueError):
             pass
+    missing = missing_files(p)
+    if missing:
+        info.ok = False
+        info.reasons = list(info.reasons) + [f"{len(missing)} weight files of the index are missing (an unfinished "
+                                             f"download?), for example {missing[0]}"]
     return info
+
+
+def missing_files(p: Path) -> list[str]:
+    """The weight files that model.safetensors.index.json of folder p names and the folder does not have."""
+    index = p / "model.safetensors.index.json"
+    if not index.is_file():
+        return []
+    try:
+        names = sorted(set(json.loads(index.read_text()).get("weight_map", {}).values()))
+    except (OSError, ValueError):
+        return []
+    return [n for n in names if not (p / n).is_file()]
 
 
 def check_remote(repo: str, revision: str | None = None, endpoint: str | None = None,
@@ -226,8 +243,10 @@ def check_gguf_remote(repo: str, info, files: dict, revision, endpoint, token, g
                       gpu_count: int = 0) -> ModelInfo:
     """A GGUF repository (llama.cpp files, no config.json) before its download: its variants, each read from the
     headers of its files (architecture, block formats, MTP layer), the Hugging Face base model of its model card
-    for the configuration and the tokenizer, and a separate MTP file (in the repository, or ggml-org's of the base
-    model). seventy reads GGUF files of Qwen3.8 Flash-Next (qwen4exp)."""
+    for the configuration and the tokenizer, and for Flash-Next a separate MTP file (in the repository, or
+    ggml-org's of the base model). seventy reads the GGUF architectures of gguf.ARCHITECTURES."""
+    from ..gguf import ARCHITECTURES
+
     from huggingface_hub import HfApi, HfFileSystem
 
     fs = HfFileSystem(endpoint=endpoint or None, token=token or None)
@@ -253,13 +272,13 @@ def check_gguf_remote(repo: str, info, files: dict, revision, endpoint, token, g
                 meta = meta or m
                 tensors += t
             arch = meta.get("general.architecture")
-            if arch != "qwen4exp":
-                v["reasons"].append(f"GGUF architecture {arch!r}: seventy reads the GGUF files of Qwen3.8 "
-                                    f"Flash-Next (qwen4exp)")
+            if arch not in ARCHITECTURES:
+                v["reasons"].append(f"GGUF architecture {arch!r}: seventy reads {', '.join(ARCHITECTURES)}")
+            v["arch"] = arch
             v["gpu_bytes"], v["host_bytes"], unknown = _gguf_gpu_bytes(tensors)
             if unknown:
                 v["reasons"].append(f"{len(unknown)} tensors in block formats that seventy does not read yet")
-            v["mtp"] = int(meta.get("qwen4exp.nextn_predict_layers", 0) or 0) > 0
+            v["mtp"] = int(meta.get(f"{arch}.nextn_predict_layers", 0) or 0) > 0
         except Exception as e:
             v["reasons"].append(f"the header cannot be read: {type(e).__name__}")
         variants.append(v)
@@ -267,7 +286,7 @@ def check_gguf_remote(repo: str, info, files: dict, revision, endpoint, token, g
     own = sorted(f for f in files if Path(f).name.startswith("mtp-") and f.endswith(".gguf"))
     if own:
         mtp = {"repo": repo, "file": next((f for f in own if "Q8_0" in f), own[0])}
-    elif base:
+    elif base and any(v.get("arch") == "qwen4exp" for v in variants):
         guess = "ggml-org/" + base.split("/")[-1] + "-GGUF"
         try:
             names = [x.rfilename for x in HfApi(endpoint=endpoint or None, token=token or None).model_info(guess).siblings]
@@ -296,6 +315,44 @@ def check_gguf_remote(repo: str, info, files: dict, revision, endpoint, token, g
     if not any(not v["reasons"] for v in variants) and variants:
         reasons.append("no variant of this repository can be read")
     return ModelInfo(repo, repo, "gguf", ok, sum(v["size"] for v in variants), reasons, details)
+
+
+RECOMMENDED = (
+    {"key": "27b", "flavor": "Qwen3.8-27B", "kind": "dense model", "repo": "QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4",
+     "variant": None, "size": 20.6e9, "needs": "1 GPU of 32 GB, or 2 or more",
+     "about": "NVFP4 weights trained for 4-bit (quantization-aware), images and video, the fastest drafters"},
+    {"key": "35b-a3b", "flavor": "Qwen3.8-35B-A3B", "kind": "mixture of experts, 3B active",
+     "repo": "empero-ai/Qwen3.8-35B-A3B-Distill-GGUF", "variant": "Q4_K_M", "size": 21.7e9,
+     "needs": "1 GPU of 32 GB, or 2 or more", "about": "GGUF Q4_K_M with its MTP layer, text only"},
+    {"key": "flash-next", "flavor": "Qwen3.8 Flash-Next", "kind": "mixture of experts, 125B",
+     "repo": "nvidia/Qwen3.8-Flash-Next-FP4-Local", "variant": None, "size": 102.3e9,
+     "needs": "4 GPUs of 32 GB, or 3 or 16 GB GPUs with experts in host memory",
+     "about": "NVFP4 experts trained for 4-bit (quantization-aware distillation), images and video, MTP layer"},
+)
+"""One recommended model of each Qwen3.8 flavor for the Models page (a GGUF repository with the variant to get)."""
+
+RECOMMENDED_DRAFTERS = (
+    {"key": "dflash2-27b", "flavor": "DFlash2 drafter", "kind": "for Qwen3.8-27B", "repo": "incoai/Qwen3.8-27B-DFlash2",
+     "variant": None, "size": 3.8e9, "needs": "its 3.8 GB of weights are split over the GPUs",
+     "about": "the fastest drafter for one stream and for agent work with long prompts"},
+)
+
+
+def recommended(found: list["ModelInfo"], gguf_dir: Path | None) -> list[dict]:
+    """RECOMMENDED and RECOMMENDED_DRAFTERS with what this machine has: installed (a folder of the scan, found by its
+    Hugging Face cache folder or, for a GGUF variant, the folder that Downloads makes in gguf_dir), its path and
+    whether seventy can serve it."""
+    out = []
+    for r in RECOMMENDED + RECOMMENDED_DRAFTERS:
+        org, name = r["repo"].split("/")
+        if r["variant"]:
+            want = str((gguf_dir / f"{name}-{r['variant']}").resolve()) if gguf_dir else None
+            hit = next((m for m in found if want and str(Path(m.path).resolve()) == want), None)
+        else:
+            hit = next((m for m in found if f"models--{org}--{name}" in m.path), None)
+        out.append({**r, "drafter": r in RECOMMENDED_DRAFTERS, "installed": hit is not None,
+                    "path": hit.path if hit else None, "ok": bool(hit and hit.ok)})
+    return out
 
 
 def _name(p: Path) -> str:

@@ -47,12 +47,12 @@ def _find_model() -> Path | None:
         return None
 
 
-MOE_REPO = "nvidia/Qwen3.6-35B-A3B-NVFP4"
+MOE_REPO = "empero-ai/Qwen3.8-35B-A3B-Distill"
 
 
 @pytest.fixture(scope="session")
 def moe_model_path() -> Path:
-    """A Qwen3.5-MoE checkpoint: SEVENTY_TEST_MOE_MODEL, else MOE_REPO in the Hugging Face cache."""
+    """A checkpoint of the qwen3_5_moe architecture: SEVENTY_TEST_MOE_MODEL, else MOE_REPO in the Hugging Face cache."""
     override = os.environ.get("SEVENTY_TEST_MOE_MODEL")
     path = None
     if override:

@@ -1,4 +1,5 @@
-"""The Qwen3.5 vision tower: an image to LLM input embeddings, one row per 2 x 2 block of 16 x 16 pixel patches.
+"""The vision tower of the Qwen3.8 models: an image to LLM input embeddings, one row per 2 x 2 block of 16 x 16
+pixel patches.
 
 For an image of h x w patches (after the resize in seventy.multimodal):
   1. pixels are normalized to [-1, 1] and cut into patches in block-major order (the 4 patches of each 2 x 2 block

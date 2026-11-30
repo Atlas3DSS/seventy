@@ -1,4 +1,5 @@
-"""The mixture-of-experts MLP of Qwen3.5-MoE models (for example Qwen3.6-35B-A3B).
+"""The mixture-of-experts MLP of the qwen3_5_moe architecture (the Qwen3.8-35B-A3B models) and of Qwen3.8
+Flash-Next.
 
 A router picks experts_per_token of num_experts experts for each token: a softmax over all experts in FP32, the top
 k, and the k weights divided by their sum (unless norm_topk_prob is false). Each expert is a SwiGLU MLP of width moe_intermediate_size. A shared
@@ -22,11 +23,12 @@ product per picked expert.
 from __future__ import annotations
 
 import math
+import os
 
 import torch
 import torch.nn.functional as F
 
-from .. import nvfp4, ops, pinned
+from .. import gguf, nvfp4, ops, pinned
 from ..checkpoint import Checkpoint
 from ..config import TextConfig
 from ..parallel import MLP_ALIGN, Parallel
@@ -37,6 +39,9 @@ from .layers import Linear, Source, _to_dtype
 SMALL_TOKENS = 64
 LARGE_ROWS = 8
 EXPERT_OFFLOAD = 0.0
+GGUF_INT8 = os.environ.get("SEVENTY_GGUF_INT8", "0") == "1"
+"""GGUF experts of a decode step on the int8 kernel (csrc/gguf_mmvq.cu) when SEVENTY_GGUF_INT8=1; by default the
+FP32 kernel of csrc/gguf.cu, which is faster for experts of Flash-Next size (rows of 640 and 2560 values)."""
 EXPERT_POOL = 8
 """GPU slots per layer and rank for copies of offloaded experts (ExpertCache), taken from the GPU share
 (memory.expert_pool)."""
@@ -426,10 +431,16 @@ class MoE:
             rows = t.data.reshape(total, n, -1)[self.e0 : self.e1]
             self.gguf[name] = (to_device(torch.from_numpy(np.ascontiguousarray(rows)), device), t.type, k)
         self.gate_up = self.down = ExpertStack()
+        from ..ops import kernels
+
+        self.gguf_int8 = GGUF_INT8 and all(
+            kind in kernels.GGUF_MMVQ_TYPE_IDS and k % (256 if gguf.BLOCKS[kind][0] == 256 else 32) == 0
+            for _, kind, k in self.gguf.values())
 
     def _gguf_call(self, x: torch.Tensor) -> torch.Tensor:
-        """The MoE output with GGUF experts: up to SMALL_TOKENS tokens on the grouped GGUF kernel (csrc/gguf.cu: gate
-        and up into the two halves of one row, SwiGLU, down with the pair weights, moe_finish); prefill one expert
+        """The MoE output with GGUF experts: up to SMALL_TOKENS tokens on the grouped int8 GGUF kernel
+        (csrc/gguf_mmvq.cu, with the activations in Q8_1 blocks; GGUF_INT8 off: the FP32 kernel of csrc/gguf.cu): gate
+        and up into the two halves of one row, SwiGLU, down with the pair weights, moe_finish; prefill one expert
         at a time, dequantized to FP16, on cuBLAS."""
         from ..ops import kernels
 
@@ -442,11 +453,17 @@ class MoE:
             ids = ids.reshape(-1)
             plan = kernels.moe_plan(ids, self.e0, self.e1, 8, cache=self.cache)
             h = torch.empty(t * k, 2 * gw.shape[1], dtype=torch.float16, device=x.device)
-            kernels.gguf_moe(x, k, gw, gkind, hidden, plan, h[:, : gw.shape[1]])
-            kernels.gguf_moe(x, k, uw, ukind, hidden, plan, h[:, gw.shape[1] :])
-            a = ops.silu_mul(h)
             y = torch.empty(t * k, dw.shape[1], dtype=torch.float32, device=x.device)
-            kernels.gguf_moe(a, 1, dw, dkind, width, plan, y, pair_weight=weights.reshape(-1))
+            if self.gguf_int8:
+                xq = kernels.gguf_q8_1(x)
+                kernels.gguf_mmvq(xq, gw, gkind, hidden, h[:, : gw.shape[1]], plan, row_div=k)
+                kernels.gguf_mmvq(xq, uw, ukind, hidden, h[:, gw.shape[1] :], plan, row_div=k)
+                aq = kernels.gguf_q8_1(ops.silu_mul(h))
+                kernels.gguf_mmvq(aq, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1))
+            else:
+                kernels.gguf_moe(x, k, gw, gkind, hidden, plan, h[:, : gw.shape[1]])
+                kernels.gguf_moe(x, k, uw, ukind, hidden, plan, h[:, gw.shape[1] :])
+                kernels.gguf_moe(ops.silu_mul(h), 1, dw, dkind, width, plan, y, pair_weight=weights.reshape(-1))
             return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate)
         out = self._shared(x)
         ids, weights = self.route(x)

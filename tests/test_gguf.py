@@ -112,6 +112,51 @@ def test_grouped_expert_product_matches_dense(kind, tokens):
     torch.testing.assert_close(y, want * pw[:, None], rtol=2e-2, atol=2e-2 * float(want.abs().max()))
 
 
+@pytest.mark.skipif(not GPU, reason="needs a CUDA GPU and the kernel library")
+@pytest.mark.parametrize("kind", [k for k in KINDS if k not in ("F32", "F16", "BF16")])
+@pytest.mark.parametrize("cols", [1, 3, 8])
+def test_int8_product_matches_the_dequantized_weight(kind, cols):
+    from seventy.ops import kernels
+
+    values, size = gguf.BLOCKS[kind]
+    n, k = 70, 1024
+    rows = random_blocks(kind, n * (k // values), cols + len(kind)).reshape(n, -1)
+    dense = torch.from_numpy(gguf.dequantize(rows, kind)).cuda()
+    g = torch.Generator().manual_seed(cols)
+    x = torch.randn(cols, k, generator=g).half().cuda()
+    out = torch.zeros(cols, n + 5, dtype=torch.float16, device="cuda")
+    kernels.gguf_mmvq(kernels.gguf_q8_1(x), torch.from_numpy(rows).cuda(), kind, k, out)
+    want = x.float() @ dense.float().T
+    torch.testing.assert_close(out[:, :n].float(), want, rtol=3e-2, atol=3e-2 * float(want.abs().max()))
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not GPU, reason="needs a CUDA GPU and the kernel library")
+@pytest.mark.parametrize("kind", ["IQ3_XXS", "IQ3_S", "IQ2_S", "IQ4_NL", "Q2_0", "Q4_K", "Q6_K"])
+@pytest.mark.parametrize("tokens", [1, 5])
+def test_int8_expert_product_matches_dense(kind, tokens):
+    from seventy.ops import kernels
+
+    values, size = gguf.BLOCKS[kind]
+    experts, n, k, top = 6, 96, 512, 2
+    blocks = random_blocks(kind, experts * n * (k // values), tokens + len(kind)).reshape(experts, n, -1)
+    w = torch.from_numpy(blocks).cuda()
+    dense = torch.from_numpy(gguf.dequantize(blocks.reshape(experts * n, -1), kind).reshape(experts, n, k)).cuda()
+    g = torch.Generator().manual_seed(tokens)
+    x = torch.randn(tokens, k, generator=g).half().cuda()
+    ids = torch.stack([torch.randperm(experts, generator=g)[:top] for _ in range(tokens)]).int().cuda()
+    pw = torch.rand(tokens * top, generator=g).cuda()
+    plan = kernels.moe_plan(ids.reshape(-1), 0, experts, 8)
+    xq = kernels.gguf_q8_1(x)
+    out = torch.zeros(tokens * top, n + 8, dtype=torch.float16, device="cuda")
+    kernels.gguf_mmvq(xq, w, kind, k, out, plan, row_div=top)
+    y = torch.zeros(tokens * top, n, dtype=torch.float32, device="cuda")
+    kernels.gguf_mmvq(xq, w, kind, k, y, plan, row_div=top, pair_weight=pw)
+    want = torch.stack([dense[int(ids.reshape(-1)[p])].float() @ x[p // top].float() for p in range(tokens * top)])
+    torch.testing.assert_close(out[:, :n].float(), want, rtol=3e-2, atol=3e-2 * float(want.abs().max()))
+    torch.testing.assert_close(y, want * pw[:, None], rtol=3e-2, atol=3e-2 * float(want.abs().max()))
+
+
 def _write_meta(path, metadata: dict, tensors):
     """write_gguf with int arrays and uint32 values in the metadata."""
     head = struct.pack("<4sIQQ", b"GGUF", 3, len(tensors), len(metadata))
@@ -191,6 +236,56 @@ def test_checkpoint_undoes_the_converter(tmp_path):
                                hf["linear_attn.in_proj_qkv.weight"][2:5], rtol=1e-6, atol=1e-6)
     np.testing.assert_allclose(ckpt.linear_part(p + "linear_attn.out_proj", rows=(0, h), cols=(4, 20)).numpy(),
                                hf["linear_attn.out_proj.weight"][:, 4:20], rtol=1e-6, atol=1e-6)
+
+
+def _q8_0(x: np.ndarray) -> np.ndarray:
+    """Q8_0 blocks (uint8 [rows, k / 32 * 34]) of FP32 x [rows, k]."""
+    rows, k = x.shape
+    v = x.reshape(rows, k // 32, 32)
+    d = np.abs(v).max(axis=2, keepdims=True) / 127.0
+    q = np.round(v / np.where(d == 0, 1, d)).astype(np.int8)
+    out = np.empty((rows, k // 32, 34), dtype=np.uint8)
+    out[:, :, :2] = d.astype(np.float16).view(np.uint8).reshape(rows, k // 32, 2)
+    out[:, :, 2:] = q.view(np.uint8)
+    return out.reshape(rows, -1)
+
+
+@pytest.mark.skipif(not GPU, reason="needs a CUDA GPU and the kernel library")
+def test_dense_weights_stay_in_blocks(tmp_path):
+    """A qwen35 (dense) GGUF model: its Q8_0 projections stay in their blocks on the GPU (gguf_part), with the value
+    heads of the Gated DeltaNet input projection back in the checkpoint's order and tensor-parallel row and column
+    ranges on block boundaries, and give the product of the dequantized weight."""
+    from seventy.model.layers import Linear, Source
+
+    rng = np.random.default_rng(3)
+    G, R, kd, vd, h, inter = 2, 3, 32, 32, 64, 96
+    qk = 2 * G * kd
+    qkv = rng.standard_normal((qk + G * R * vd, h)).astype(np.float32)
+    down = rng.standard_normal((h, inter)).astype(np.float32)
+
+    def tile(x, head):
+        grouped = x.reshape([G, R, head] + list(x.shape[1:]))
+        return np.ascontiguousarray(np.swapaxes(grouped, 0, 1)).reshape(x.shape)
+
+    raw = {"attn_qkv.weight": np.concatenate((qkv[:qk], tile(qkv[qk:], vd))), "ffn_down.weight": down}
+    tensors = [(f"blk.0.{k}", tuple(reversed(v.shape)), "Q8_0", _q8_0(v).tobytes()) for k, v in raw.items()]
+    meta = {"general.architecture": "qwen35", "qwen35.ssm.group_count": G, "qwen35.ssm.time_step_rank": G * R,
+            "qwen35.ssm.state_size": kd, "qwen35.ssm.inner_size": G * R * vd, "qwen35.block_count": 1}
+    _write_meta(tmp_path / "m.gguf", meta, tensors)
+    ckpt = gguf.GGUFCheckpoint(tmp_path)
+    p = "model.language_model.layers.0."
+    x = torch.randn(3, h, dtype=torch.float16, device="cuda")
+    for module, rows, cols, k in ((p + "linear_attn.in_proj_qkv", ((32, 96), (200, 260)), None, h),
+                                  (p + "mlp.down_proj", None, (32, 96), 64)):
+        lin = Linear(ckpt, [Source(module, rows)], torch.float16, "cuda", cols=cols)
+        assert lin.gguf is not None
+        want_w = torch.cat([ckpt.linear_part(module, rows=r, cols=cols) for r in rows or ((0, ckpt.out_rows(module)),)])
+        xi = torch.randn(3, k, dtype=torch.float16, device="cuda")
+        want = xi.float() @ want_w.cuda().float().T
+        got = lin(xi)
+        torch.testing.assert_close(got.float(), want, rtol=3e-2, atol=3e-2 * float(want.abs().max()))
+        torch.testing.assert_close(lin.weight().float().cpu(), want_w.float(), rtol=1e-3, atol=1e-3)
+    assert ckpt.gguf_part(p + "linear_attn.in_proj_qkv", cols=(0, 48)) is None
 
 
 def test_checkpoint_reads_a_separate_mtp_file(tmp_path):

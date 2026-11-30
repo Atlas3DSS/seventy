@@ -1,4 +1,5 @@
-"""The Qwen3.5-family text model: Gated DeltaNet layers and gated full-attention layers in one residual stream.
+"""The text model of the qwen3_5 architecture (Qwen3.8-27B and the dense Qwen3.8 distills): Gated DeltaNet layers
+and gated full-attention layers in one residual stream.
 
 Weights are loaded as this rank's tensor-parallel shard:
 - Attention: query heads, KV heads and the o_proj input columns split over the ranks. When the heads do not split

@@ -244,7 +244,7 @@ def test_supervisor_start_stop_crash_restart(tmp_path, stub_engine):
 
 
 def hub_config(**text) -> dict:
-    """A config.json of a Qwen3.5 checkpoint as the Hub serves it, with the dtype in text_config only."""
+    """A config.json of a qwen3_5 checkpoint as the Hub serves it, with the dtype in text_config only."""
     t = {"model_type": "qwen3_5_text", "attn_output_gate": True, "head_dim": 256, "hidden_act": "silu",
          "hidden_size": 1024, "intermediate_size": 4096, "layer_types": ["linear_attention"] * 3 + ["full_attention"],
          "linear_conv_kernel_dim": 4, "linear_key_head_dim": 128, "linear_num_key_heads": 4,

@@ -1,4 +1,4 @@
-"""MTP drafter: the multi-token prediction layer of the target checkpoint (mtp.*, Qwen3.5 / 3.6 / 3.8). It drafts k
+"""MTP drafter: the multi-token prediction layer of the target checkpoint (mtp.*). It drafts k
 tokens one after the other (greedy) and shares the target's embeddings and LM head.
 
 One pass over rows at positions p: e = rms_norm(embed(token at p + 1), pre_fc_norm_embedding), h = rms_norm(hidden

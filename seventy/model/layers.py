@@ -16,6 +16,10 @@ from ..ops import kernels
 from ..upload import to_device
 
 SMALL_BATCH = 64
+GGUF_COLS = 8
+GGUF_ROWS = 32
+"""GGUF weights: up to GGUF_ROWS rows of x on the int8 kernel (GGUF_COLS rows per launch, each launch reads the
+weight once); more rows (prefill) dequantize the weight to FP16 for cuBLAS."""
 FP8_LINEAR = os.environ.get("SEVENTY_FP8_LINEAR", "1") != "0"
 MXFP8_ROWS = os.environ.get("SEVENTY_MXFP8_ROWS", "1") != "0"
 
@@ -37,7 +41,8 @@ class Linear:
     quantize rounds dense modules to NVFP4 on the GPU (lossy: for drafters), one global scale per source row range.
     Dense FP16 modules of checkpoints that ask for it (pack_dense: GGUF, whose dense tensors arrive dequantized) are
     kept packed for the dense GEMM kernel, which batches of up to 4 x SMALL_BATCH rows use (in parts of SMALL_BATCH)
-    instead of cuBLAS; prefill unpacks them.
+    instead of cuBLAS; prefill unpacks them. Block-quantized GGUF weights stay in their blocks (GGUFCheckpoint.
+    gguf_part) for the int8 kernel; prefill dequantizes them to FP16.
     """
 
     def __init__(
@@ -59,8 +64,12 @@ class Linear:
         if any(quantized) and not all(quantized):
             raise ValueError(f"cannot fuse quantized and dense modules: {[s.module for s in sources]}")
         self.fp8 = self.fp8_tail = None
-        if (not quantized[0] and torch.device(device).type == "cuda" and dtype == torch.float16 and not keep_dense
-                and not quantize and FP8_LINEAR and self._fp8(ckpt, sources, device, cols)):
+        self.gguf: list[tuple[torch.Tensor, str, int]] | None = None
+        on_gpu = torch.device(device).type == "cuda" and dtype == torch.float16 and not keep_dense and not quantize
+        if on_gpu and hasattr(ckpt, "gguf_part") and self._gguf(ckpt, sources, device, cols):
+            self.out_features = sum(w.shape[0] for w, _, _ in self.gguf)
+            return
+        if (not quantized[0] and on_gpu and FP8_LINEAR and self._fp8(ckpt, sources, device, cols)):
             self.out_features = self.fp8.n + (self.fp8_tail.n if self.fp8_tail is not None else 0)
             return
         pieces = []
@@ -88,6 +97,44 @@ class Linear:
             self.parts = []
         self.out_features = (self.dense.shape[0] if self.dense is not None else self.packed.n if self.packed is not None
                              else self.gemm.n if self.gemm is not None else sum(p.shape[0] for p in self.parts))
+
+    def _gguf(self, ckpt, sources: list[Source], device, cols) -> bool:
+        """Keep the weight in its GGUF blocks (GGUFCheckpoint.gguf_part) for the int8 product of csrc/gguf_mmvq.cu:
+        one part per source row range of the same type and columns, else False and nothing kept."""
+        from ..ops.kernels import GGUF_TYPE_IDS
+
+        parts = []
+        for s in sources:
+            n = ckpt.out_rows(s.module)
+            for r in s.rows or ((0, n),):
+                part = ckpt.gguf_part(s.module, rows=r, cols=cols)
+                if part is None or part[1] not in GGUF_TYPE_IDS or part[2] % 32:
+                    return False
+                parts.append(part)
+        merged: list[list] = []
+        for data, kind, k in parts:
+            if merged and merged[-1][1] == kind:
+                merged[-1][0].append(data)
+            else:
+                merged.append([[data], kind, k])
+        import numpy as np
+
+        self.gguf = [(to_device(torch.from_numpy(np.concatenate(d) if len(d) > 1 else d[0]), device), kind, k)
+                     for d, kind, k in merged]
+        return True
+
+    def _gguf_call(self, x: torch.Tensor, out: torch.Tensor | None) -> torch.Tensor:
+        """x W^T for up to GGUF_ROWS rows on the int8 GGUF kernel, GGUF_COLS rows per launch."""
+        x = x.contiguous()
+        y = out if out is not None else torch.empty(x.shape[0], self.out_features, dtype=x.dtype, device=x.device)
+        for r in range(0, x.shape[0], GGUF_COLS):
+            xr = x[r : r + GGUF_COLS]
+            xq = kernels.gguf_q8_1(xr)
+            col = 0
+            for w, kind, k in self.gguf:
+                kernels.gguf_mmvq(xq, w, kind, k, y[r : r + xr.shape[0], col : col + w.shape[0]])
+                col += w.shape[0]
+        return y
 
     def _fp8(self, ckpt: Checkpoint, sources: list[Source], device, cols) -> bool:
         """Keep FP8 modules (one scale per tensor or per row; MXFP8 modules with one scale per row, see
@@ -129,6 +176,8 @@ class Linear:
     def weight(self) -> torch.Tensor:
         if self.dense is not None:
             return self.dense
+        if self.gguf is not None:
+            return torch.cat([kernels.gguf_dequant(w, kind, k) for w, kind, k in self.gguf])
         if self.packed is not None:
             return kernels.dense_unpack(self.packed)
         if self.fp8 is not None:
@@ -142,6 +191,8 @@ class Linear:
 
     def __call__(self, x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
         """x W^T, written to out when given (a contiguous [rows, out_features] tensor)."""
+        if self.gguf is not None and 0 < x.shape[0] <= GGUF_ROWS:
+            return self._gguf_call(x, out)
         if self.gemm is not None and 0 < x.shape[0] <= SMALL_BATCH and x.is_contiguous():
             return kernels.nvfp4_gemm(x, self.gemm, out=out)
         if self.packed is not None and 0 < x.shape[0] <= 4 * SMALL_BATCH:

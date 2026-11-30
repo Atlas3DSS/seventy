@@ -102,7 +102,7 @@ class TextConfig:
 
 @dataclass(frozen=True)
 class ExpConfig:
-    """The parts of Qwen4-Exp (Qwen3.8 Flash-Next) text models beyond Qwen3.5-MoE.
+    """The parts of Qwen4-Exp (Qwen3.8 Flash-Next) text models beyond the qwen3_5_moe architecture.
 
     - Hyper-connections: hc_count residual streams of hidden_size; before each attention and MLP block a gated
       low-rank mix (rank hc_lowrank) of the streams is the block input, and the block output is added back to every
@@ -179,11 +179,14 @@ def load_config(path: str | Path, yarn_factor: float | None = None) -> ModelConf
     """Read config.json (and generation_config.json, if present) from a checkpoint folder. yarn_factor: extend the
     context with YaRN by this factor over the checkpoint's original length (see parse_config). In a GGUF folder
     (GGUF files and no safetensors) the config.json comes from the Hugging Face model, so its quantization_config
-    (of that model's files) does not apply."""
+    (of that model's files) does not apply, and the GGUF metadata sets the expert counts (gguf.config_overrides)."""
     path = Path(path)
     raw = json.loads((path / "config.json").read_text())
     if is_gguf_folder(path):
+        from .gguf import config_overrides
+
         raw.pop("quantization_config", None)
+        (raw.get("text_config") or raw).update(config_overrides(path))
     generation = None
     if (path / "generation_config.json").is_file():
         generation = json.loads((path / "generation_config.json").read_text())
@@ -514,14 +517,15 @@ def kernel_problems(cfg: ModelConfig) -> list[str]:
 def has_mtp(path: str | Path) -> bool:
     """Whether a checkpoint folder holds an MTP layer (mtp.fc, or for Qwen4-Exp mtp.fc_hidden, and mtp.layers.0),
     from the tensor names of its index file, else of the header of its model.safetensors. A GGUF folder: whether a
-    GGUF file in it holds llama.cpp's nextn layer (qwen4exp.nextn_predict_layers)."""
+    GGUF file in it holds llama.cpp's nextn layer (ARCH.nextn_predict_layers)."""
     p = Path(path)
     if is_gguf_folder(p):
         from .gguf import GGUFFile
 
         for f in p.glob("*.gguf"):
             try:
-                if int(GGUFFile(f).metadata.get("qwen4exp.nextn_predict_layers", 0) or 0) > 0:
+                m = GGUFFile(f).metadata
+                if int(m.get(f"{m.get('general.architecture')}.nextn_predict_layers", 0) or 0) > 0:
                     return True
             except (OSError, ValueError):
                 continue

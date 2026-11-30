@@ -153,6 +153,35 @@ class GGUFFile:
             self.tensors[name] = Tensor(name, dims, kind, data.reshape(rows, per_row))
 
 
+def model_files(path: str | Path) -> tuple[list[Path], list[Path]]:
+    """(the model's GGUF files, the MTP files) in a GGUF folder (or a single GGUF file), the first file of a split
+    model first. An MTP file is a single file with llama.cpp's nextn layer and few tensors."""
+    files = sorted(Path(path).glob("*.gguf")) if Path(path).is_dir() else [Path(path)]
+    heads = {f: GGUFFile(f) for f in files}
+    mtp = [f for f, g in heads.items() if int(g.metadata.get(f"{g.metadata.get('general.architecture')}"
+                                                              ".nextn_predict_layers", 0) or 0) > 0
+           and int(g.metadata.get("split.count", 1)) == 1 and len(g.tensors) < 100]
+    main = [f for f in files if f not in mtp]
+    first = [f for f in main if "-00001-of-" in f.name] or main[:1]
+    return first + [f for f in main if f not in first], mtp
+
+
+def config_overrides(path: str | Path) -> dict:
+    """The text config values that a GGUF model's metadata sets over the config.json of its Hugging Face model: the
+    count of routed experts and of experts per token (an expert-pruned model, such as ISTA-DASLab's Coder release of
+    Flash-Next with 256 of each layer's 512 experts, keeps the original model's config.json)."""
+    main, _ = model_files(path)
+    if not main:
+        return {}
+    m = GGUFFile(main[0]).metadata
+    arch = m.get("general.architecture", "")
+    out = {}
+    for key, name in (("expert_count", "num_experts"), ("expert_used_count", "num_experts_per_tok")):
+        if f"{arch}.{key}" in m:
+            out[name] = int(m[f"{arch}.{key}"])
+    return out
+
+
 def open_model(path: str | Path) -> tuple[dict, dict[str, Tensor]]:
     """(metadata of the first file, tensors of all files) of a GGUF model: path is its first file (a split model's
     other files, -0000k-of-0000n.gguf, are found next to it)."""
@@ -358,57 +387,76 @@ _LAYER = {
     **{f"hc_attn_{k}.weight": f"attn_hyper_connection.{v}.weight" for k, v in _HC.items()},
     **{f"hc_ffn_{k}.weight": f"mlp_hyper_connection.{v}.weight" for k, v in _HC.items()},
 }
+_LAYER.update({
+    "attn_norm.weight": "input_layernorm.weight",
+    "post_attention_norm.weight": "post_attention_layernorm.weight",
+    "ffn_gate.weight": "mlp.gate_proj.weight",
+    "ffn_up.weight": "mlp.up_proj.weight",
+    "ffn_down.weight": "mlp.down_proj.weight",
+})
 _EXPERTS = {"ffn_gate_exps.weight": "gate", "ffn_up_exps.weight": "up", "ffn_down_exps.weight": "down"}
+ARCHITECTURES = {"qwen35": "Qwen3_5ForConditionalGeneration", "qwen35moe": "Qwen3_5MoeForConditionalGeneration",
+                 "qwen4exp": "Qwen4ExpForConditionalGeneration"}
 
 
 class GGUFCheckpoint:
-    """A llama.cpp qwen4exp GGUF model (Qwen3.8-Flash-Next) read like a Hugging Face checkpoint (Checkpoint): its
-    tensors under the checkpoint's names, dequantized to FP32 and back in the checkpoint's layout. The converter's
-    changes that this undoes (as 1Cat-vLLM's GGUF adapter for the format does): norm weights stored as 1 + w (all
-    RMS norms but the Gated DeltaNet output norm, the PLE norms included), A_log stored as -exp(A_log), the Gated DeltaNet value heads stored
-    tile-major (value head r of key head g at r * key_heads + g instead of g * per_key + r: in_proj_qkv's value rows,
-    in_proj_z, in_proj_a, in_proj_b, dt_bias, A_log, the conv1d's value channels, out_proj's input columns), the
-    indexer projection split into q_proj and k_proj, the shared expert gate as a vector and the PLE convolution
-    without its middle dimension. The routed experts stay in their GGUF blocks (experts()); the PLE n-gram table too
-    (ple_table())."""
+    """A llama.cpp GGUF model of the architectures of the Qwen3.8 models (ARCHITECTURES: qwen35 for the dense models
+    such as Qwen3.8-27B, qwen35moe for the mixture-of-experts models such as the Qwen3.8-35B-A3B distills, qwen4exp for
+    Qwen3.8-Flash-Next) read like a Hugging Face checkpoint (Checkpoint): its tensors under the checkpoint's names,
+    dequantized to FP32 and back in the checkpoint's layout. The MTP layer is llama.cpp's nextn block: the last block of
+    the model file (nextn_predict_layers), or a separate MTP file. The converter's changes that this undoes (as
+    1Cat-vLLM's GGUF adapter for the format does): norm weights stored as 1 + w (all RMS norms but the Gated DeltaNet
+    output norm, the PLE norms included), A_log stored as -exp(A_log), the Gated DeltaNet value heads stored tile-major
+    (value head r of key head g at r * key_heads + g instead of g * per_key + r: in_proj_qkv's value rows, in_proj_z,
+    in_proj_a, in_proj_b, dt_bias, A_log, the conv1d's value channels, out_proj's input columns), the indexer projection
+    split into q_proj and k_proj, the shared expert gate as a vector and the PLE convolution without its middle
+    dimension. The routed experts stay in their GGUF blocks (experts()); the PLE n-gram table too (ple_table())."""
 
     pack_dense = True
 
     def __init__(self, path: str | Path, text_prefix: str = "model.language_model."):
-        files = sorted(Path(path).glob("*.gguf")) if Path(path).is_dir() else [Path(path)]
-        if not files:
+        if not (sorted(Path(path).glob("*.gguf")) if Path(path).is_dir() else [Path(path)]):
             raise ValueError(f"no GGUF file in {path}")
-        heads = {f: GGUFFile(f) for f in files}
-        mtp = [f for f, g in heads.items() if int(g.metadata.get("qwen4exp.nextn_predict_layers", 0) or 0) > 0
-               and int(g.metadata.get("split.count", 1)) == 1 and len(g.tensors) < 100]
-        main = [f for f in files if f not in mtp]
-        first = [f for f in main if "-00001-of-" in f.name] or main
-        if not first:
+        main, mtp = model_files(path)
+        if not main:
             raise ValueError(f"no GGUF model file in {path} (only MTP layers)")
-        self.metadata, self.raw = open_model(first[0])
-        if self.metadata.get("general.architecture") != "qwen4exp":
-            raise ValueError(f"{first[0]}: GGUF architecture {self.metadata.get('general.architecture')!r} is not "
-                             f"supported (qwen4exp is)")
+        heads = {f: GGUFFile(f) for f in mtp}
+        self.metadata, self.raw = open_model(main[0])
+        arch = self.metadata.get("general.architecture")
+        if arch not in ARCHITECTURES:
+            raise ValueError(f"{main[0]}: GGUF architecture {arch!r} is not supported "
+                             f"({', '.join(ARCHITECTURES)} are)")
         m = self.metadata
+        self.arch = arch
+        a = arch + "."
         self.prefix = text_prefix
-        self.key_heads = int(m["qwen4exp.ssm.group_count"])
-        self.value_heads = int(m["qwen4exp.ssm.time_step_rank"])
-        self.key_dim = int(m["qwen4exp.ssm.state_size"])
-        self.value_dim = int(m["qwen4exp.ssm.inner_size"]) // self.value_heads
-        self.layers = int(m["qwen4exp.block_count"])
+        self.key_heads = int(m[a + "ssm.group_count"])
+        self.value_heads = int(m[a + "ssm.time_step_rank"])
+        self.key_dim = int(m[a + "ssm.state_size"])
+        self.value_dim = int(m[a + "ssm.inner_size"]) // self.value_heads
+        nextn = int(m.get(a + "nextn_predict_layers", 0) or 0)
+        self.layers = int(m[a + "block_count"]) - nextn
         self._cache: dict[str, np.ndarray] = {}
         self.names_map: dict[str, tuple] = {}
         self.expert_map: dict[str, dict[str, Tensor]] = {}
         self.slices: dict[str, tuple[str, int, int, int]] = {}
         p = text_prefix
-        for f in mtp[:1]:
-            self._add_mtp(heads[f])
+        inside = f"blk.{self.layers}."
+        if nextn and any(r.startswith(inside) for r in self.raw):
+            self._add_mtp({r: t for r, t in self.raw.items() if r.startswith(inside)}, m, "")
+        else:
+            for f in mtp[:1]:
+                self._add_mtp(heads[f].tensors, heads[f].metadata, "mtp:")
         self.names_map[f"{p}embed_tokens.weight"] = ("token_embd.weight",)
-        self.names_map["lm_head.weight"] = ("output.weight",)
+        if "output.weight" in self.raw:
+            self.names_map["lm_head.weight"] = ("output.weight",)
+        if "output_norm.weight" in self.raw:
+            self.names_map[f"{p}norm.weight"] = ("output_norm.weight",)
         for k in ("norm", "down", "up"):
-            self.names_map[f"{p}hyper_connection_mixer.{_HC[k]}.weight"] = (f"output_hc_{k}.weight",)
+            if f"output_hc_{k}.weight" in self.raw:
+                self.names_map[f"{p}hyper_connection_mixer.{_HC[k]}.weight"] = (f"output_hc_{k}.weight",)
         for raw in self.raw:
-            if not raw.startswith("blk."):
+            if not raw.startswith("blk.") or raw.startswith(inside) and nextn:
                 continue
             _, block, suffix = raw.split(".", 2)
             base = f"{p}layers.{block}."
@@ -420,35 +468,46 @@ class GGUFCheckpoint:
                 q, k = f"blk.{block}.indexer.q_proj.weight", f"blk.{block}.indexer.k_proj.weight"
                 self.names_map[base + "self_attn.indexer.index_qk_proj.weight"] = (q, k)
         self.meta_tensors: dict[str, np.ndarray] = {}
-        for layer in np.asarray(m.get("qwen4exp.ple.layers", []), dtype=np.int64).tolist():
+        for layer in np.asarray(m.get(a + "ple.layers", []), dtype=np.int64).tolist():
             pe = f"{p}layers.{layer}.ple.ple_embedding."
             for name, key in (("layer_multipliers", "multipliers"), ("ngram_heads_vocab_sizes", "head_vocab_sizes"),
                               ("ngram_heads_offsets", "head_offsets")):
-                values = m.get(f"qwen4exp.ple.{key}" if key != "multipliers" else "qwen4exp.ple.layer_multipliers")
+                values = m.get(f"{a}ple.{key}" if key != "multipliers" else f"{a}ple.layer_multipliers")
                 self.meta_tensors[pe + name] = np.asarray(values, dtype=np.int64)
         known = {r for v in self.names_map.values() for r in v} | {r for r, *_ in self.slices.values()} | {
-            "per_layer_token_embd.weight"}
+            "per_layer_token_embd.weight"} | self._skipped
         experts = {id(t) for e in self.expert_map.values() for t in e.values()}
         unknown = sorted(r for r, t in self.raw.items() if r not in known and id(t) not in experts)
         if unknown:
             raise ValueError(f"GGUF tensors that seventy does not map: {unknown[:8]}")
 
-    def _add_mtp(self, f: GGUFFile) -> None:
-        """The MTP layer of a separate GGUF file (llama.cpp's nextn layer, block num_layers) under the checkpoint's
-        mtp.* names. Its own embedding and output head are not used (the drafter uses the model's). eh_proj is
-        fc_embedding and fc_hidden side by side (input columns [embedding | hidden]), hc_*_down_inject the mix rows
-        and the injection rows of a hyper-connection's first product."""
-        block = int(f.metadata["qwen4exp.block_count"]) - 1
+    _skipped: set = set()
+
+    def _add_mtp(self, tensors: dict, metadata: dict, mark: str) -> None:
+        """The MTP layer (llama.cpp's nextn layer, the last block of tensors: a separate GGUF file with mark "mtp:",
+        or the model file's own with mark "") under the checkpoint's mtp.* names. Its own embedding and output head
+        are not used (the drafter uses the model's). eh_proj is the MTP layer's fc (Qwen4-Exp: fc_embedding and
+        fc_hidden side by side, input columns [embedding | hidden]), hc_*_down_inject the mix rows and the
+        injection rows of a hyper-connection's first product."""
+        a = metadata["general.architecture"] + "."
+        block = int(metadata[a + "block_count"]) - 1
         b = f"blk.{block}."
-        hidden = int(f.metadata["qwen4exp.embedding_length"])
-        rank = int(f.metadata.get("qwen4exp.hyper_connection.low_rank", 0))
-        for name, t in f.tensors.items():
+        hidden = int(metadata[a + "embedding_length"])
+        rank = int(metadata.get(a + "hyper_connection.low_rank", 0))
+        self._skipped = set()
+        for name, t in tensors.items():
             if not name.startswith(b):
                 continue
-            raw = "mtp:" + name
+            raw = mark + name
             self.raw[raw] = t
             suffix = name[len(b):]
-            if suffix == "nextn.eh_proj.weight":
+            if suffix in ("nextn.embed_tokens.weight", "nextn.shared_head_head.weight"):
+                self._skipped.add(raw)
+            elif suffix == "nextn.shared_head_norm.weight":
+                self.names_map["mtp.norm.weight"] = (raw,)
+            elif suffix == "nextn.eh_proj.weight" and a != "qwen4exp.":
+                self.names_map["mtp.fc.weight"] = (raw,)
+            elif suffix == "nextn.eh_proj.weight":
                 self.slices["mtp.fc_embedding.weight"] = (raw, 1, 0, hidden)
                 self.slices["mtp.fc_hidden.weight"] = (raw, 1, hidden, 2 * hidden)
             elif suffix == "nextn.enorm.weight":
@@ -469,7 +528,7 @@ class GGUFCheckpoint:
                 self.expert_map.setdefault("mtp.layers.0.mlp.experts", {})[_EXPERTS[suffix]] = t
             elif suffix in ("indexer.q_proj.weight", "indexer.k_proj.weight"):
                 self.names_map["mtp.layers.0.self_attn.indexer.index_qk_proj.weight"] = (
-                    "mtp:" + b + "indexer.q_proj.weight", "mtp:" + b + "indexer.k_proj.weight")
+                    mark + b + "indexer.q_proj.weight", mark + b + "indexer.k_proj.weight")
             else:
                 raise ValueError(f"GGUF MTP tensor that seventy does not map: {name}")
 
@@ -577,6 +636,40 @@ class GGUFCheckpoint:
                     return kernels.gguf_dequant(raw, t.type, t.dims[0]).reshape(stop - start, *t.shape[1:])
             return torch.from_numpy(dequantize(t.data[start:stop], t.type).reshape(stop - start, *t.shape[1:]))
         return torch.from_numpy(np.array(self._value(name)[start:stop]))
+
+    def _row_order(self, name: str, rows: int) -> np.ndarray | None:
+        """The checkpoint's row order of a linear weight as rows of the GGUF tensor (the value heads of the Gated
+        DeltaNet input projections are stored tile-major), None when the order is the same."""
+        idx = np.arange(rows)
+        if name.endswith("in_proj_z.weight"):
+            return self._untile(idx, 0, self.value_dim)
+        if name.endswith(("in_proj_a.weight", "in_proj_b.weight")):
+            return self._untile(idx, 0, 1)
+        if name.endswith("in_proj_qkv.weight"):
+            qk = 2 * self.key_heads * self.key_dim
+            return np.concatenate((idx[:qk], self._untile(idx[qk:], 0, self.value_dim)))
+        return None
+
+    def gguf_part(self, module: str, rows: tuple[int, int] | None = None, cols: tuple[int, int] | None = None):
+        """Rows and columns [start, stop) of a linear module's weight in its GGUF blocks: (uint8 [rows, bytes per
+        row], type, columns), or None when the weight is not block-quantized, is several GGUF tensors, has its
+        columns reordered (the Gated DeltaNet output projection) or the columns do not start and end on blocks."""
+        name = f"{module}.weight"
+        raws = self.names_map.get(name)
+        if raws is None or len(raws) != 1 or (name.endswith("out_proj.weight") and ".linear_attn." in name):
+            return None
+        t = self.raw[raws[0]]
+        if t.type in ("F32", "F16", "BF16") or len(t.dims) != 2:
+            return None
+        values, size = BLOCKS[t.type]
+        k, n = t.dims
+        c0, c1 = cols or (0, k)
+        if c0 % values or c1 % values:
+            return None
+        r0, r1 = rows or (0, n)
+        order = self._row_order(name, n)
+        data = t.data[order[r0:r1]] if order is not None else t.data[r0:r1]
+        return np.ascontiguousarray(data[:, c0 // values * size : c1 // values * size]), t.type, c1 - c0
 
     def kind(self, module: str) -> str:
         return "dense"

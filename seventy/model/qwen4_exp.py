@@ -1,4 +1,4 @@
-"""The Qwen4-Exp text model (Qwen3.8 Flash-Next): the Qwen3.5 hybrid of Gated DeltaNet and gated full-attention
+"""The Qwen4-Exp text model (Qwen3.8 Flash-Next): the qwen3_5 hybrid of Gated DeltaNet and gated full-attention
 layers with three additions (config.ExpConfig).
 
 - Hyper-connections. The residual is hc_count streams of hidden_size ([tokens, hc_count x hidden]). Before each
@@ -12,12 +12,12 @@ layers with three additions (config.ExpConfig).
   indexer_budget tokens in whole blocks; past that, to the tokens of its best indexer_budget / indexer_compress
   blocks and of the unfinished last block.
 
-The Gated DeltaNet layers gate their output norm with a sigmoid (Qwen3.5: silu). The MLP of every layer is a mixture
-of experts (moe.MoE).
+The Gated DeltaNet layers gate their output norm with a sigmoid (the qwen3_5 architecture: silu). The MLP of every
+layer is a mixture of experts (moe.MoE).
 
-Tensor parallel: attention, Gated DeltaNet and the MoE split as in Qwen3.5; the hyper-connection and PLE weights
-are on every GPU, and the n-gram table rows are read from host memory. Every block output is complete on every rank
-after its all-reduce, so each rank keeps the full residual streams.
+Tensor parallel: attention, Gated DeltaNet and the MoE split as in the qwen3_5 architecture; the hyper-connection and
+PLE weights are on every GPU, and the n-gram table rows are read from host memory. Every block output is complete on
+every rank after its all-reduce, so each rank keeps the full residual streams.
 """
 
 from __future__ import annotations

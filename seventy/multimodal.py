@@ -1,5 +1,5 @@
 """Images and videos in prompts: loading, resizing, prompt expansion and multimodal rotary positions, by the
-Qwen3.5 rules.
+rules of the Qwen3.8 models.
 
 Resize (the checkpoint's preprocessor_config.json): both sides become multiples of patch_size x merge_size (32),
 the area stays within [shortest_edge, longest_edge] pixels and the aspect ratio stays as close as possible. The

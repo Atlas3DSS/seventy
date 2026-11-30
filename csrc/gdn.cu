@@ -28,7 +28,7 @@
  * back the convolution history of its value channels only. The q and k history of a key head is read by all the
  * value heads of that key head, and a block can start after another one has ended, so gdn_qk_history_kernel writes
  * it after the main kernel (each of its threads reads the old history of one channel, then writes the new one).
- * The number of convolution taps (2 to 4; 4 in Qwen3.5) is a template parameter, so that the taps stay in
+ * The number of convolution taps (2 to 4; 4 in the Qwen3.8 models) is a template parameter, so that the taps stay in
  * registers.
  *
  * Speculative decoding runs the kernel twice. The verify pass (commit = 0) computes the outputs of all drafted

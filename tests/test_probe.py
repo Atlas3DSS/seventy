@@ -27,9 +27,10 @@ def test_probe_weights_match_what_the_engine_measured_for_flash_next():
 
 @pytest.mark.model
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
-def test_probe_scales_to_the_whole_shard(moe_model_path):
+def test_probe_scales_to_the_whole_shard(flash_next_path):
     """The probe (the first layers up to one of each kind) scaled by memory.probe_weights gives what the whole shard
     of rank 0 of 4 takes on the GPU, without experts in host memory and with half of them there (slots and banks)."""
+    moe_model_path = flash_next_path
     measured = probe.probe(str(moe_model_path), 4)
     gc.collect()
     torch.cuda.empty_cache()

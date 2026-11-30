@@ -51,6 +51,12 @@ class Settings:
     prefix_cache: bool = True
     vision: bool = True
     expert_offload: float = 0.0
+    expert_profile: str | None = None
+    yarn_factor: float | None = None
+    activation_reserve: float | None = None
+    cache_entries: int = 0
+    max_tokens_default: int | None = None
+    chat_template_kwargs: dict | None = None
 
     @staticmethod
     def from_dict(raw: dict) -> "Settings":
@@ -79,8 +85,19 @@ class Settings:
             cmd += ["--mtp-tokens", str(self.mtp_tokens)]
         if self.served_model_name:
             cmd += ["--served-model-name", self.served_model_name]
+        kwargs = dict(self.chat_template_kwargs or {})
         if not self.thinking:
-            cmd += ["--default-chat-template-kwargs", json.dumps({"enable_thinking": False})]
+            kwargs["enable_thinking"] = False
+        if kwargs:
+            cmd += ["--default-chat-template-kwargs", json.dumps(kwargs)]
+        if self.yarn_factor and self.yarn_factor > 1:
+            cmd += ["--yarn-factor", f"{self.yarn_factor:g}"]
+        if self.activation_reserve is not None:
+            cmd += ["--activation-reserve", f"{self.activation_reserve:g}"]
+        if self.cache_entries:
+            cmd += ["--cache-entries", str(self.cache_entries)]
+        if self.max_tokens_default:
+            cmd += ["--max-tokens-default", str(self.max_tokens_default)]
         if self.max_image_pixels:
             cmd += ["--max-image-pixels", str(self.max_image_pixels)]
         if not self.cuda_graphs:
@@ -91,6 +108,8 @@ class Settings:
             cmd.append("--no-vision")
         if self.expert_offload > 0:
             cmd += ["--expert-offload", f"{self.expert_offload:g}"]
+        if self.expert_profile:
+            cmd += ["--expert-profile", self.expert_profile]
         return cmd
 
     def environment(self) -> dict[str, str]:

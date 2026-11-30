@@ -1,4 +1,4 @@
-"""The Qwen3.5-MoE text model (mixture-of-experts MLP, ModelOpt NVFP4 and FP8 weights) against the transformers
+"""The qwen3_5_moe text model (mixture-of-experts MLP, any weight format seventy reads) against the transformers
 implementation, both in FP32 on the CPU, with the first SEVENTY_TEST_MOE_LAYERS layers (default 4) of a real
 checkpoint (moe_model_path). Both models get the same dequantized weights. Needs the `reference` extra and about
 40 GiB of free host memory; with less, the tests skip."""

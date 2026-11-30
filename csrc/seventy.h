@@ -435,6 +435,21 @@ SEVENTY_API int seventy_gguf_dequant(void *out, const void *rows, int64_t nrows,
                                      cudaStream_t stream);
 
 /*
+ * GGUF weights on the 4-way int8 dot product (csrc/gguf_mmvq.cu, llama.cpp's method; type: also Q4_1 3, Q5_0 6,
+ * Q5_1 7, Q2_K 10, Q3_K 11, IQ1_S 19, IQ1_M 29).
+ * seventy_gguf_q8_1: FP16 x [rows, k] (row stride x_ld) to Q8_1 blocks out [rows, k / 32] (36 bytes each).
+ * seventy_gguf_mmvq: without a plan (order NULL): out FP16 [cols, n] (row stride out_ld) = the Q8_1 rows xq[0 ..
+ * cols - 1] (cols 1 to 8) times the n weight rows at wbase; with a plan (seventy_moe_plan, slots of up to 8 pairs):
+ * as seventy_gguf_moe, with the Q8_1 rows of x.
+ */
+SEVENTY_API int seventy_gguf_q8_1(void *out, const void *x, int64_t rows, int64_t x_ld, int k, cudaStream_t stream);
+SEVENTY_API int seventy_gguf_mmvq(void *out, int out_ld, const void *xq, int row_div, int k, int n, int cols, int type,
+                                  const void *wptrs, const void *wbase, int64_t w_stride, const int32_t *order,
+                                  const int32_t *slot_expert, const int32_t *slot_start, const int32_t *slot_count,
+                                  const int32_t *num_slots, int max_slots, const float *pair_weight, int compact,
+                                  cudaStream_t stream);
+
+/*
  * seventy_gguf_gather: rows of a GGUF table (the PLE n-gram table): out FP16 [tokens, (h1 - h0) * dim] = the rows
  * ids[t][h] - row_base (ids int64 [tokens, ids_ld]) for heads h0 .. h1 - 1 of rows (dim values each, type), which
  * may be in mapped host memory.

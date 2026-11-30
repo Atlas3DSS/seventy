@@ -47,6 +47,8 @@ def profile_key(s: Settings, gpu_bytes: int) -> str:
         key.append("no vision")
     if s.expert_offload > 0:
         key += ["expert offload", round(s.expert_offload, 3)]
+    if s.yarn_factor and s.yarn_factor > 1:
+        key += ["yarn", s.yarn_factor]
     return json.dumps(key)
 
 
@@ -137,12 +139,15 @@ class Probes:
 
 def reserve_settings(s: Settings) -> list:
     """The settings that the activation reserve depends on (besides those of the profile key)."""
-    return [s.prefill_budget, s.max_image_pixels, s.vision, s.cuda_graphs, s.max_num_seqs]
+    return [s.prefill_budget, s.max_image_pixels, s.vision, s.cuda_graphs, s.max_num_seqs, s.activation_reserve]
 
 
 def reserve_for(s: Settings, cfg, tp: int, drafter, measured: dict | None) -> int:
     """The memory the engine keeps free on each GPU: what the last start with the same settings measured, else the
-    estimate of memory.activation_estimate (the engine measures it again when it starts)."""
+    estimate of memory.activation_estimate (the engine measures it again when it starts); a reserve set by hand is
+    used as it is."""
+    if s.activation_reserve is not None:
+        return int(s.activation_reserve * 2**30)
     if measured and measured.get("reserve") and measured.get("reserve_for") == reserve_settings(s):
         return int(measured["reserve"])
     return memory.activation_estimate(cfg, tp, s.prefill_budget, s.max_image_pixels, s.vision,
@@ -153,8 +158,11 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
     errors, warnings = list(gpu_set_problems(inv, s.gpus)), []
     tp = max(1, len(s.gpus))
     out: dict = {"ok": False, "errors": errors, "warnings": warnings, "tp": tp}
+    if s.yarn_factor is not None and not 1 <= s.yarn_factor <= 8:
+        errors.append("the YaRN factor is from 1 (off) to 8")
+        return out
     try:
-        cfg = load_config(s.model)
+        cfg = load_config(s.model, yarn_factor=s.yarn_factor if s.yarn_factor and s.yarn_factor > 1 else None)
     except (OSError, ValueError) as e:
         reasons = e.reasons if isinstance(e, UnsupportedModel) else [str(e)]
         errors.extend(reasons)
@@ -211,7 +219,7 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
             weights += memory.checkpoint_bytes(s.draft_model) // tp
         overhead = OVERHEAD_GUESS.get(tp, OVERHEAD_GUESS_TP)
         graphs = None
-    slots = s.max_num_seqs + memory.prefix_entries(s.max_num_seqs, s.prefix_cache)
+    slots = s.max_num_seqs + memory.prefix_entries(s.max_num_seqs, s.prefix_cache, s.cache_entries)
     p = memory.plan(cfg, gpu_bytes, weights + overhead, tp, slots, 16, s.kv_cache_dtype, s.gpu_memory_utilization,
                     reserve, drafter, max_len, int(mtp))
     out.update({
@@ -250,6 +258,13 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
     elif p.kv_tokens < max_len * s.max_num_seqs:
         warnings.append(f"{s.max_num_seqs} streams at full context need {max_len * s.max_num_seqs:,} tokens; the KV cache "
                         f"holds {p.kv_tokens:,}, so long requests share it (the newest may wait)")
+    if s.activation_reserve is not None:
+        need = memory.activation_estimate(cfg, tp, s.prefill_budget, s.max_image_pixels, s.vision,
+                                          dflash2=drafter is not None, graphs=s.cuda_graphs)
+        if reserve < need:
+            warnings.append(f"the activation reserve set by hand ({reserve / 2**30:.2f} GiB) is less than the "
+                            f"{need / 2**30:.2f} GiB that these settings need by estimate; a full prompt step or "
+                            f"the largest image can run out of GPU memory and stop the engine")
     sizes = sorted({known[i].memory_total for i in s.gpus})
     if len(sizes) > 1:
         listed = " and ".join(f"{b / 2**30:.0f} GiB" for b in sizes)

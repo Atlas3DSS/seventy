@@ -54,7 +54,7 @@
         <label>Target model <select id="f-model"></select></label>
         <div id="model-note" class="note"></div>
         <label>Drafter (speculative decoding) <select id="f-draft"></select></label>
-        <label id="f-mtp-box" hidden>MTP draft tokens per step <input id="f-mtp" type="number" min="1" max="7" value="4"></label>
+        <label id="f-mtp-box" hidden><span class="lab">MTP draft tokens per step <button type="button" class="tip" data-tip="mtp" aria-label="About MTP draft tokens" aria-expanded="false">?</button></span><input id="f-mtp" type="number" min="1" max="7" value="4"></label>
         <div id="draft-note" class="note"></div>
       </div>
       <div class="card"><h2>3. GPUs</h2><div id="f-gpus" class="gpu-pick"></div></div>
@@ -62,18 +62,24 @@
         <h2>4. Options</h2>
         <p class="note">Select <span class="tip-hint">?</span> next to an option to see what it changes. The defaults suit most uses.</p>
         <div class="form2">
+          <label><span class="lab">Longer context with YaRN (factor; 1 = off) <button type="button" class="tip" data-tip="yarn" aria-label="About YaRN" aria-expanded="false">?</button></span><input id="f-yarn" type="number" min="1" max="8" step="0.25" value="1"></label>
           <label><span class="lab">Maximum context per request <button type="button" class="tip" data-tip="maxlen" aria-label="About the maximum context" aria-expanded="false">?</button></span><input id="f-maxlen" type="number" min="1024" step="1024"></label>
           <label><span class="lab">Concurrent streams <button type="button" class="tip" data-tip="seqs" aria-label="About concurrent streams" aria-expanded="false">?</button></span><input id="f-seqs" type="number" min="1" max="64" value="8"></label>
           <label><span class="lab">GPU memory budget <button type="button" class="tip" data-tip="util" aria-label="About the GPU memory budget" aria-expanded="false">?</button></span><input id="f-util" type="number" min="0.5" max="1" step="0.01" value="1.00"></label>
           <label id="f-offload-box"><span class="lab">Experts in host memory (%) <button type="button" class="tip" data-tip="offload" aria-label="About experts in host memory" aria-expanded="false">?</button></span><input id="f-offload" type="number" min="0" max="95" step="5" value="0"></label>
-          <label><span class="lab">Prompt tokens per step <button type="button" class="tip" data-tip="prefill" aria-label="About prompt tokens per step" aria-expanded="false">?</button></span><input id="f-prefill" type="number" min="512" step="512" value="8192"></label>
+          <label id="f-profile-box"><span class="lab">Expert profile file (empty = built-in) <button type="button" class="tip" data-tip="profile" aria-label="About the expert profile" aria-expanded="false">?</button></span><input id="f-profile" type="text" placeholder="the model's built-in profile"></label>
+          <label><span class="lab">Prompt tokens per step <button type="button" class="tip" data-tip="prefill" aria-label="About prompt tokens per step" aria-expanded="false">?</button></span><input id="f-prefill" type="number" min="512" max="32768" step="512" value="8192"></label>
+          <label><span class="lab">Activation reserve (GiB, empty = measured) <button type="button" class="tip" data-tip="reserve" aria-label="About the activation reserve" aria-expanded="false">?</button></span><input id="f-reserve" type="number" min="0.25" max="16" step="0.25" placeholder="measured at start"></label>
           <label><span class="lab">KV cache format <button type="button" class="tip" data-tip="kv" aria-label="About the KV cache format" aria-expanded="false">?</button></span><select id="f-kv"><option value="int8">INT8 (per token and head)</option><option value="fp16">FP16</option></select></label>
           <label><span class="lab">Thinking by default <button type="button" class="tip" data-tip="think" aria-label="About thinking by default" aria-expanded="false">?</button></span><select id="f-think"><option value="1">On</option><option value="0">Off</option></select></label>
           <label class="check wide"><input id="f-vision" type="checkbox" checked> <span class="lab">Vision tower (images and video) <button type="button" class="tip" data-tip="vision" aria-label="About the vision tower" aria-expanded="false">?</button></span></label>
-          <label><span class="lab">Images per request <button type="button" class="tip" data-tip="images" aria-label="About images per request" aria-expanded="false">?</button></span><input id="f-images" type="number" min="0" max="256" value="20"></label>
+          <label><span class="lab">Images per request <button type="button" class="tip" data-tip="images" aria-label="About images per request" aria-expanded="false">?</button></span><input id="f-images" type="number" min="0" max="64" value="20"></label>
           <label><span class="lab">Videos per request <button type="button" class="tip" data-tip="videos" aria-label="About videos per request" aria-expanded="false">?</button></span><input id="f-videos" type="number" min="0" max="16" value="1"></label>
-          <label><span class="lab">Largest image (pixels, empty = model limit) <button type="button" class="tip" data-tip="pixels" aria-label="About the largest image" aria-expanded="false">?</button></span><input id="f-pixels" type="number" min="65536" step="65536"></label>
+          <label><span class="lab">Largest image (pixels, empty = model limit) <button type="button" class="tip" data-tip="pixels" aria-label="About the largest image" aria-expanded="false">?</button></span><input id="f-pixels" type="number" min="262144" max="16777216" step="262144" placeholder="limit"></label>
           <label><span class="lab">Served model name <button type="button" class="tip" data-tip="name" aria-label="About the served model name" aria-expanded="false">?</button></span><input id="f-name" type="text" placeholder="the name of the model"></label>
+          <label><span class="lab">Default reply limit (tokens, empty = none) <button type="button" class="tip" data-tip="maxtok" aria-label="About the default reply limit" aria-expanded="false">?</button></span><input id="f-maxtok" type="number" min="256" max="65536" step="256" placeholder="none"></label>
+          <label><span class="lab">Prefix cache entries (0 = three per stream) <button type="button" class="tip" data-tip="entries" aria-label="About prefix cache entries" aria-expanded="false">?</button></span><input id="f-entries" type="number" min="0" max="256" step="1" value="0"></label>
+          <label class="wide"><span class="lab">More chat template options (JSON, empty = none) <button type="button" class="tip" data-tip="ctk" aria-label="About chat template options" aria-expanded="false">?</button></span><input id="f-ctk" type="text" placeholder='for example {"preserve_thinking": true}' spellcheck="false"></label>
           <label class="check"><input id="f-graphs" type="checkbox" checked> <span class="lab">CUDA graphs <button type="button" class="tip" data-tip="graphs" aria-label="About CUDA graphs" aria-expanded="false">?</button></span></label>
           <label class="check"><input id="f-prefix" type="checkbox" checked> <span class="lab">Prefix cache <button type="button" class="tip" data-tip="prefix" aria-label="About the prefix cache" aria-expanded="false">?</button></span></label>
         </div>
@@ -99,6 +105,11 @@
 </section>
 
 <section id="view-models" class="view" hidden>
+  <div class="card">
+    <h2>Recommended models</h2>
+    <p class="note">One tested model of each Qwen3.8 flavor, and the drafter for the 27B. Download gets every file that the model needs. Then choose the model on the Start page.</p>
+    <div id="recommended"></div>
+  </div>
   <div class="card">
     <h2>Models on this machine</h2>
     <div id="models-table"></div>

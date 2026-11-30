@@ -192,6 +192,11 @@ def create_app(host: str = "127.0.0.1", home: Path | None = None) -> FastAPI:
         found = await asyncio.to_thread(models.scan, prefs.load()["model_dirs"] + [str(home / "models")])
         return [vars(m) for m in found]
 
+    @app.get("/api/recommended")
+    async def recommended():
+        found = await asyncio.to_thread(models.scan, prefs.load()["model_dirs"] + [str(home / "models")])
+        return models.recommended(found, downloads.gguf_dir)
+
     @app.post("/api/models/check")
     async def model_check(body: dict):
         return vars(await asyncio.to_thread(models.check, str(body.get("path", ""))))
