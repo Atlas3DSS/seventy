@@ -30,7 +30,7 @@
  * phase of a row_major A fragment load reads rows {0-3, 8-11} or {4-7, 12-15}, which a 16-byte-aligned stride maps
  * to the same banks without the swizzle.
  *
- * WMMA fragment layouts on sm70 (probed):
+ * WMMA fragment layouts on sm_70 (probed):
  *   accumulator 16 x 16 FP32: lane l holds rows r, r + 2 and columns c, c + 1, c + 4, c + 5, with
  *     r = (l & 1) + 8 ((l >> 2) & 1) + 4 ((l >> 4) & 1), c = 2 ((l >> 1) & 1) + 8 ((l >> 3) & 1);
  *     element i: row + 2 ((i >> 1) & 1), column + (i & 1) + 4 ((i >> 2) & 1).

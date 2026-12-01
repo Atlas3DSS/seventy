@@ -392,7 +392,7 @@ __global__ void __launch_bounds__(kWarps * 32, 1) verify_attention_kernel(
  *
  * Per 64-key tile: (1) stage K (exact integers for INT8 caches) and the tile's K and V scales; (2) S into shared
  * memory; (3) stage V while each warp runs the online softmax of its rows (P scaled by vscale / tile unit, as in
- * verify_attention_kernel); (4) scale each O accumulator row by its correction, then O += P V. sm70 accumulator
+ * verify_attention_kernel); (4) scale each O accumulator row by its correction, then O += P V. sm_70 accumulator
  * layout (probed): lane l holds rows r, r + 2 and columns c + {0, 1, 4, 5} with r = (l & 1) + 8 ((l >> 2) & 1)
  * + 4 ((l >> 4) & 1), c = 2 ((l >> 1) & 1) + 8 ((l >> 3) & 1); element i adds 2 to the row if bit 1 is set and
  * (i & 1) + 4 (i >> 2) to the column. The next tile's K and V are in registers while the current one computes.
@@ -407,7 +407,7 @@ constexpr int kWmmaSmem = (kVRows * kHead + kTile * kLdW + kVRows * kTile) * sta
 
 /*
  * Q and P (the A operands) are stored unpadded and XOR-swizzled in 16-byte chunks: chunk c of row r is at
- * c ^ swz(r). A row_major A fragment on sm70 (probed) gives lane l all 16 columns of row
+ * c ^ swz(r). A row_major A fragment on sm_70 (probed) gives lane l all 16 columns of row
  * (l & 3) + 8 ((l >> 2) & 1) + 4 ((l >> 4) & 1), and an 8-lane load phase reads rows {0-3, 8-11} or {4-7, 12-15};
  * swz takes distinct values on each, so the 16-byte loads hit distinct banks (load_matrix_sync needs a plain
  * stride, which puts rows r and r + 8 on the same banks).
@@ -913,7 +913,7 @@ __global__ void __launch_bounds__(kPT, 1) flash_attention_wmma(
 
 
 /*
- * flash_attention_mma: prefill attention for INT8 caches on mma.m8n8k4 with shared-memory operands. On sm70 a
+ * flash_attention_mma: prefill attention for INT8 caches on mma.m8n8k4 with shared-memory operands. On sm_70 a
  * WMMA fragment load moves twice the data it holds, and the S tile of flash_attention_wmma gives each warp one
  * 16 x 16 tile per pair of loads; here the A operand of m8n8k4 is one broadcast load for the four quad-pairs and a
  * warp computes larger tiles, so shared-memory traffic per multiply-add is about a third.
@@ -1191,7 +1191,7 @@ __global__ void __launch_bounds__(kPT, 1) flash_attention_mma(
 }
 
 /*
- * flash_attention_splitd: prefill attention for INT8 caches with the structure of 1Cat-vLLM's sm70 D256 split-D
+ * flash_attention_splitd: prefill attention for INT8 caches with the structure of 1Cat-vLLM's sm_70 D256 split-D
  * kernel (Apache-2.0): one block of 8 warps per tile of 64 query rows and 32-key tiles (kPairs = 4; kPairs = 3 is
  * the same with 6 warps for tiles of up to 48 rows, the speculative verify steps: the 256 staging chunks of a key
  * tile then take two passes for warps 0 and 1). A tile (sequence, first

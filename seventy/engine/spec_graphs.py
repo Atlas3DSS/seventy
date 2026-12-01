@@ -31,12 +31,13 @@ from .step import StepInput
 ROW_BUDGET = 32
 MIN_ROWS = 4
 MTP_MIN_P = float(os.environ.get("SEVENTY_MTP_MIN_P", "0.5"))
-MTP_WEAK = os.environ.get("SEVENTY_MTP_WEAK", "1") == "1"
-MTP_VERIFY_MIN = float(os.environ.get("SEVENTY_MTP_VERIFY_MIN", "0"))
 """MTP drafting with a confidence stop (Strata's --spec-min-p, github.com/Niko1221/Strata, MIT License): each step
 drafts the first token, then another while the last one's probability under the draft head is at least MTP_MIN_P (up
-to the drafter's block), and the next step verifies only those drafts. 0 turns it off (every step drafts and
-verifies the whole block). On one GPU only; with tensor parallelism the whole block."""
+to the drafter's block), and the next step verifies only those drafts (SEVENTY_MTP_MIN_P; 0 turns it off: every step
+drafts and verifies the whole block). With tensor parallelism too unless SEVENTY_SPEC_CONF_TP is 0."""
+MTP_WEAK = os.environ.get("SEVENTY_MTP_WEAK", "1") == "1"
+"""The last draft of a step, the one below MTP_MIN_P, is verified too (SEVENTY_MTP_WEAK; 0 drops it, as Strata
+does)."""
 
 
 def verify_rows(batch: int, block: int, budget: int | None = None) -> int:
@@ -362,7 +363,7 @@ class SpecGraphs:
         ns, news = out["n"][:n].tolist(), out["new"][:n].tolist()
         tok, conf = out["tok"][:n].tolist(), out["conf"][:n].tolist()
         if MTP_WEAK:
-            drafts = [[t] if c >= MTP_VERIFY_MIN else [] for t, c in zip(tok, conf)]
+            drafts = [[t] for t in tok]
             active = [c >= MTP_MIN_P for c in conf]
         else:
             active = [c >= MTP_MIN_P for c in conf]
@@ -375,7 +376,7 @@ class SpecGraphs:
             tok, conf = cout["tok"][:n].tolist(), cout["conf"][:n].tolist()
             for i in range(n):
                 if active[i]:
-                    if (MTP_WEAK and conf[i] >= MTP_VERIFY_MIN) or conf[i] >= MTP_MIN_P:
+                    if MTP_WEAK or conf[i] >= MTP_MIN_P:
                         drafts[i].append(tok[i])
                     active[i] = conf[i] >= MTP_MIN_P
         return ns, news, drafts

@@ -5,7 +5,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "seventy"
 version = "2.0.0"
-description = "Inference engine for Qwen3.8 models on NVIDIA V100 (sm70) GPUs"
+description = "Inference engine for Qwen3.8 models on NVIDIA V100 (sm_70) GPUs"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

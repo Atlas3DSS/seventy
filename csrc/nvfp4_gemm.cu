@@ -7,7 +7,7 @@
  * NVFP4 weight GEMM for small batches: out[m, n] = alpha[n] * sum_k x[m, k] * q[n, k], with q = e2m1 * e4m3 the
  * unscaled NVFP4 weight. Volta tensor cores (mma.m8n8k4, FP16 inputs, FP32 accumulation).
  *
- * Fragment layout of mma.m8n8k4.row.col on sm70 (probed): quad-pair p = (lane >> 2) & 3, index
+ * Fragment layout of mma.m8n8k4.row.col on sm_70 (probed): quad-pair p = (lane >> 2) & 3, index
  * i = (lane & 3) + 4 * (lane >= 16). The thread holds row i of A (k = 0..3), column i of B (k = 0..3), and the
  * 8 accumulators c[j] at row (i & 1) + 2 * ((j >> 1) & 1) + 4 * (i >> 2), column (j & 1) + 2 * ((i >> 1) & 1)
  * + 4 * (j >> 2).
@@ -238,7 +238,7 @@ __global__ void __launch_bounds__(W * 32) nvfp4_gemm_kernel(half *out, float *ws
  * kernel, and no block barrier in the main loop. Each warp stages its own activations: the next step's 64 k of
  * all rows are loaded into registers (coalesced, rows past m clamped to row m - 1, their outputs not written)
  * while the current step computes from the warp's shared-memory buffer (step_mma, as nvfp4_gemm_kernel), then
- * stored there after a warp barrier. On sm70 all of a warp's outstanding global loads wait together, so the
+ * stored there after a warp barrier. On sm_70 all of a warp's outstanding global loads wait together, so the
  * prefetch is covered by one whole step of tensor-core work. Weights and scales are prefetched one step ahead.
  */
 template <int MT, int kW>

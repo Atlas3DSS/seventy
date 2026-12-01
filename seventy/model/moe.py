@@ -356,6 +356,8 @@ def link_prefill_stage(mlps: list) -> PrefillStage | None:
 
 SIDE_STREAM = os.environ.get("SEVENTY_SIDE_STREAM", "1") == "1"
 """Decode steps run each MoE layer's shared expert on a side stream beside the routed experts (SEVENTY_SIDE_STREAM)."""
+
+
 def requantize_q2_0(w: torch.Tensor, kind: str, k: int, chunk: int = 32) -> torch.Tensor:
     """GGUF expert blocks w (uint8 [experts, rows, bytes per row] on the GPU, type kind, rows of k values) as Q2_0
     blocks (uint8 [experts, rows, k / 64 * 18]): each block of 64 values gets the FP16 scale d with the least squared

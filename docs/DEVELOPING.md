@@ -4,7 +4,7 @@
 
 - Linux on x86-64 (glibc 2.28 or later) with one or more NVIDIA V100 GPUs and a driver of branch 580 (the last
   branch for Volta; the tests ran with 580.178.04).
-- The CUDA 12.9 toolkit, for `nvcc`. CUDA 13 cannot compile for sm70.
+- The CUDA 12.9 toolkit, for `nvcc`. CUDA 13 cannot compile for sm_70.
 - [uv](https://docs.astral.sh/uv/), or Python 3.12 with pip.
 
 ## Build and install for development
@@ -155,7 +155,7 @@ CUDACXX=/usr/local/cuda-12.9/bin/nvcc uv build --wheel
 ```
 
 The wheel is `dist/seventy-<version>-py3-none-manylinux_2_28_x86_64.whl`. It contains
-`seventy/_lib/libseventy_kernels.so` compiled for sm70.
+`seventy/_lib/libseventy_kernels.so` compiled for sm_70.
 
 - The tag `manylinux_2_28` comes from `pyproject.toml`. `tests/test_kernel_library.py` makes sure that the
   library needs glibc 2.28 at most and links the shared CUDA runtime. Run it on each new build:

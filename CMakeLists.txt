@@ -8,7 +8,7 @@ option(SEVENTY_LINEINFO "Add line information for profilers" OFF)
 
 find_package(CUDAToolkit 12.0 REQUIRED)
 if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL 13.0)
-  message(FATAL_ERROR "CUDA ${CUDAToolkit_VERSION} cannot compile for sm70. Use CUDA 12.x (12.9 recommended).")
+  message(FATAL_ERROR "CUDA ${CUDAToolkit_VERSION} cannot compile for sm_70. Use CUDA 12.x (12.9 recommended).")
 endif()
 
 file(GLOB SEVENTY_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/csrc/*.cu)

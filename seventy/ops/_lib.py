@@ -128,7 +128,6 @@ SIGNATURES = {
                                       _I32, _P, _I32, _P]),
     "seventy_gguf_gate_up": (_I32, [_P, _P, _I32, _I32, _I32, _I32, _P, _P, _P, _P, _I64, _P, _P, _P, _P, _P, _I32,
                                     _P]),
-    "seventy_gguf_gemv_tune": (None, [_I32, _I32]),
     "seventy_gguf_moe_gemm": (_I32, [_P, _I32, _P, _I32, _I32, _I32, _I32, _P, _P, _I64, _P, _P, _P, _P, _P, _I32, _P,
                                       _I32, _P]),
     "seventy_gguf_gemv_swiglu": (_I32, [_P, _I32, _P, _I32, _I32, _I32, _I32, _I32, _P, _P, _P, _P, _I64, _P, _P, _P,

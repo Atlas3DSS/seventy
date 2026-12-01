@@ -37,7 +37,6 @@ namespace seventy {
 namespace {
 
 constexpr int kGemvWarps = 4;
-int g_tune[8] = {};
 constexpr uint32_t kOnes = 0x3C003C00u;
 constexpr uint32_t kMagic = 0x64006400u;
 
@@ -94,8 +93,9 @@ __device__ __forceinline__ uint32_t prmt(uint32_t a, uint32_t b, uint32_t s) {
 /*
  * The table values of the 8 4-bit indices of q4 (bytes j .. j + 3 of an IQ4_NL body: values j .. j + 3 in the low
  * halves, j + 16 .. j + 19 in the high halves) as exact FP16 pairs: lo = (j, j + 1), (j + 2, j + 3), hi = (j + 16,
- * j + 17), (j + 18, j + 19). t: the table as unsigned bytes value + 128 (iq4_table). The lookup is table16's; the
- * bytes go to FP16 as 1024 + byte (high byte 0x64) less 1152, without the int8 step.
+ * j + 17), (j + 18, j + 19). t: the table as unsigned bytes value + 128 (iq4_table). The lookup is llama.cpp's
+ * get_int_from_table_16 (ggml/src/ggml-cuda/vecdotq.cuh, MIT License; csrc/ggml/vecdotq.cuh) with the table in
+ * registers and PTX prmt; the bytes go to FP16 as 1024 + byte (high byte 0x64) less 1152, without the int8 step.
  */
 __device__ __forceinline__ void table16_h2(uint32_t q4, const uint32_t (&t)[4], uint32_t (&lo)[2], uint32_t (&hi)[2]) {
   const uint32_t qm = q4 & 0x77777777u;
@@ -801,7 +801,7 @@ __device__ __forceinline__ void gguf_gemv_body(
     void *out, int out_ld, const half *x, int row_div, int k, int n, int cols, const uint8_t *const *wptrs,
     const uint8_t *wbase, int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
     const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots, const float *pair_weight,
-    int compact, int load_only, const uint8_t *const *wptrs2, const uint8_t *wbase2) {
+    int compact, const uint8_t *const *wptrs2, const uint8_t *wbase2) {
   constexpr int S = F::kSubs, kQ = 8 / S;
   __shared__ float part[G][W > 1 ? W - 1 : 1][8][R * NT * 8];
   const int live = order != nullptr ? *num_slots : 1;
@@ -890,17 +890,6 @@ __device__ __forceinline__ void gguf_gemv_body(
     } else {
 #pragma unroll
       for (int g = 0; g < R; ++g) raw[g] = format_load<F>(rows[g], b, LL, k);
-    }
-    if (load_only) {
-#pragma unroll
-      for (int g = 0; g < R; ++g) {
-        const uint32_t *wv = reinterpret_cast<const uint32_t *>(&raw[g]);
-        uint32_t h = 0;
-#pragma unroll
-        for (int q = 0; q < static_cast<int>(sizeof(typename F::Raw) / 4); ++q) h ^= wv[q];
-        tot[g][0][0] += __uint_as_float(h & 0x007fffffu);
-      }
-      continue;
     }
     float s[R][2][S], mn[R][2][S];
 #pragma unroll
@@ -1044,8 +1033,9 @@ __global__ void __launch_bounds__(W * G * 32) gguf_gemv_kernel(
     void *out, int out_ld, const half *x, int row_div, int k, int n, int cols, const uint8_t *const *wptrs,
     const uint8_t *wbase, int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
     const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots, const float *pair_weight,
-    int compact, int load_only, const uint8_t *const *wptrs2 = nullptr, const uint8_t *wbase2 = nullptr) {
-  gguf_gemv_body<F, NT, R, kStage, kTail, W, kPre, G, kDual>(out, out_ld, x, row_div, k, n, cols, wptrs, wbase, w_stride, order, slot_expert, slot_start, slot_count, num_slots, pair_weight, compact, load_only, wptrs2, wbase2);
+    int compact, const uint8_t *const *wptrs2 = nullptr, const uint8_t *wbase2 = nullptr) {
+  gguf_gemv_body<F, NT, R, kStage, kTail, W, kPre, G, kDual>(out, out_ld, x, row_div, k, n, cols, wptrs, wbase, w_stride, order, slot_expert,
+      slot_start, slot_count, num_slots, pair_weight, compact, wptrs2, wbase2);
 }
 
 /* Short rows of 32-value blocks with a partial last step (the expert down of k 640), at most 8 activation rows:
@@ -1056,8 +1046,9 @@ __global__ void __launch_bounds__(128, 4) gguf_gemv_short_kernel(
     void *out, int out_ld, const half *x, int row_div, int k, int n, int cols, const uint8_t *const *wptrs,
     const uint8_t *wbase, int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
     const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots, const float *pair_weight,
-    int compact, int load_only, const uint8_t *const *wptrs2 = nullptr, const uint8_t *wbase2 = nullptr) {
-  gguf_gemv_body<F, 1, 1, false, true, 1, true, 4>(out, out_ld, x, row_div, k, n, cols, wptrs, wbase, w_stride, order, slot_expert, slot_start, slot_count, num_slots, pair_weight, compact, load_only, wptrs2, wbase2);
+    int compact, const uint8_t *const *wptrs2 = nullptr, const uint8_t *wbase2 = nullptr) {
+  gguf_gemv_body<F, 1, 1, false, true, 1, true, 4>(out, out_ld, x, row_div, k, n, cols, wptrs, wbase, w_stride, order, slot_expert,
+      slot_start, slot_count, num_slots, pair_weight, compact, wptrs2, wbase2);
 }
 
 
@@ -1069,10 +1060,7 @@ __global__ void __launch_bounds__(128, 4) gguf_gemv_short_kernel(
  * goes through mma.m8n8k4 with FP32 sums and the FP32 scale epilogue of gguf_gemv_kernel (for min formats less the
  * min times the run's activation sum). The output tile goes out through shared memory in coalesced rows.
  */
-#ifndef SEVENTY_GEMM_BLOCKS
-#define SEVENTY_GEMM_BLOCKS 2
-#endif
-constexpr int kGemmBlocks = SEVENTY_GEMM_BLOCKS;
+constexpr int kGemmBlocks = 2;
 constexpr int kGemmWarps = 4, kGemmRows = 32 * kGemmWarps, kGemmPairs = 64, kGemmLd = 72, kGemmCld = kGemmRows + 1;
 constexpr int kGemmXBytes = 2 * kGemmPairs * kGemmLd * 2, kGemmCBytes = kGemmPairs / 2 * kGemmCld * 4;
 constexpr int kGemmSmem = kGemmXBytes > kGemmCBytes ? kGemmXBytes : kGemmCBytes;
@@ -1279,7 +1267,6 @@ int gemv_dispatch(int type, Fn &&f) {
 }  // namespace
 }  // namespace seventy
 
-SEVENTY_API void seventy_gguf_gemv_tune(int key, int value) { seventy::g_tune[key & 7] = value; }
 
 SEVENTY_API int seventy_gguf_gemv_type(int type, int k) {
   using namespace seventy;
@@ -1312,57 +1299,49 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
     const auto *xh = static_cast<const half *>(x);
     const int c = planned ? ((compact & 8) ? 32 : 8) : cols;
     const size_t stage_bytes = static_cast<size_t>(cols) * (k + 8) * 2;
-    (void)g_tune[3];
-    const int slot_blocks = g_tune[5] > 0 ? g_tune[5] : (compact & 8) ? max_slots : 8;
+    const int slot_blocks = (compact & 8) ? max_slots : 8;
     const bool tail = F::kValues < 256 && k % 256;
-    const bool short_rows = g_tune[6] ? g_tune[6] == 1 : (k + 255) / 256 <= 4;
-    const bool mid_rows = !short_rows && !tail && (g_tune[6] ? g_tune[6] == 2 : F::kMid);
-    const bool stage = !short_rows && !mid_rows &&
-                       (g_tune[2] ? g_tune[2] > 0 && !planned && stage_bytes <= 40 * 1024
-                                  : !planned && cols >= 2 && cols <= 4 && stage_bytes <= 24 * 1024);
+    const bool short_rows = (k + 255) / 256 <= 4;
+    const bool mid_rows = !short_rows && !tail && F::kMid;
+    const bool stage = !short_rows && !mid_rows && !planned && cols >= 2 && cols <= 4 && stage_bytes <= 24 * 1024;
     const int groups = short_rows ? 4 : mid_rows ? 2 : 1;
     const dim3 grid(((n + 7) / 8 + groups - 1) / groups, planned ? min(max_slots, slot_blocks) : 1);
-#define SEVENTY_LAUNCH(NT, ST, PRE)                                                                                 \
+#define SEVENTY_LAUNCH(NT, ST)                                                                                 \
   do {                                                                                                              \
-    if (short_rows && F::kValues < 256 && k % 256 && NT == 1 && g_tune[1] != 2)                                     \
+    if (short_rows && F::kValues < 256 && k % 256 && NT == 1)                                                       \
       gguf_gemv_short_kernel<F><<<grid, 128, 0, stream>>>(                                                          \
           out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
-          num_slots, pair_weight, compact, g_tune[4]);                                                               \
+          num_slots, pair_weight, compact);                                                                          \
     else if (short_rows && F::kValues < 256 && k % 256)                                                             \
       gguf_gemv_kernel<F, NT, 1, false, F::kValues < 256, 1, false, 4><<<grid, 128, 0, stream>>>(                     \
           out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
-          num_slots, pair_weight, compact, g_tune[4]);                                                               \
+          num_slots, pair_weight, compact);                                                                          \
     else if (short_rows)                                                                                            \
       gguf_gemv_kernel<F, NT, 1, false, false, 1, false, 4><<<grid, 128, 0, stream>>>(                                \
           out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
-          num_slots, pair_weight, compact, g_tune[4]);                                                               \
+          num_slots, pair_weight, compact);                                                                          \
     else if (mid_rows)                                                                                              \
       gguf_gemv_kernel<F, NT, 1, false, false, 2, false, 2><<<grid, 128, 0, stream>>>(                                \
           out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
-          num_slots, pair_weight, compact, g_tune[4]);                                                               \
+          num_slots, pair_weight, compact);                                                                          \
     else if (F::kValues < 256 && k % 256)                                                                           \
       gguf_gemv_kernel<F, NT, 1, ST, F::kValues < 256, 4, false><<<grid, 128, ST ? stage_bytes : 0, stream>>>(        \
           out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
-          num_slots, pair_weight, compact, g_tune[4]);                                                               \
+          num_slots, pair_weight, compact);                                                                          \
     else                                                                                                            \
-      gguf_gemv_kernel<F, NT, 1, ST, false, 4, PRE><<<grid, 128, ST ? stage_bytes : 0, stream>>>(                     \
+      gguf_gemv_kernel<F, NT, 1, ST, false, 4, false><<<grid, 128, ST ? stage_bytes : 0, stream>>>(                   \
           out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
-          num_slots, pair_weight, compact, g_tune[4]);                                                               \
+          num_slots, pair_weight, compact);                                                                          \
   } while (0)
-    const int pre = g_tune[1];
     if (c <= 8) {
-      if (stage && pre)
-        SEVENTY_LAUNCH(1, true, true);
-      else if (stage)
-        SEVENTY_LAUNCH(1, true, false);
-      else if (pre)
-        SEVENTY_LAUNCH(1, false, true);
+      if (stage)
+        SEVENTY_LAUNCH(1, true);
       else
-        SEVENTY_LAUNCH(1, false, false);
+        SEVENTY_LAUNCH(1, false);
     } else if (c <= 16) {
-      SEVENTY_LAUNCH(2, false, false);
+      SEVENTY_LAUNCH(2, false);
     } else {
-      SEVENTY_LAUNCH(4, false, false);
+      SEVENTY_LAUNCH(4, false);
     }
 #undef SEVENTY_LAUNCH
   });
@@ -1396,7 +1375,7 @@ SEVENTY_API int seventy_gguf_gemv_swiglu(void *out, int out_ld, const void *x, i
     const auto *up = static_cast<const uint8_t *const *>(uptrs);
     const auto *ub = static_cast<const uint8_t *>(ubase);
     const auto *xh = static_cast<const half *>(x);
-    const int slot_blocks = g_tune[5] > 0 ? g_tune[5] : 8;
+    const int slot_blocks = 8;
     const bool tail = F::kValues < 256 && k % 256;
     const bool short_rows = (k + 255) / 256 <= 4;
     const int groups = short_rows ? 4 : 2;
@@ -1404,19 +1383,19 @@ SEVENTY_API int seventy_gguf_gemv_swiglu(void *out, int out_ld, const void *x, i
     if (short_rows && tail)
       gguf_gemv_kernel<F, 1, 2, false, F::kValues < 256, 1, false, 4, true><<<grid, 128, 0, stream>>>(
           out, out_ld, xh, row_div, k, n, cols, gp, gb, w_stride, order, slot_expert, slot_start, slot_count,
-          num_slots, nullptr, compact, 0, up, ub);
+          num_slots, nullptr, compact, up, ub);
     else if (short_rows)
       gguf_gemv_kernel<F, 1, 2, false, false, 1, false, 4, true><<<grid, 128, 0, stream>>>(
           out, out_ld, xh, row_div, k, n, cols, gp, gb, w_stride, order, slot_expert, slot_start, slot_count,
-          num_slots, nullptr, compact, 0, up, ub);
+          num_slots, nullptr, compact, up, ub);
     else if (tail)
       gguf_gemv_kernel<F, 1, 2, false, F::kValues < 256, 2, false, 2, true><<<grid, 128, 0, stream>>>(
           out, out_ld, xh, row_div, k, n, cols, gp, gb, w_stride, order, slot_expert, slot_start, slot_count,
-          num_slots, nullptr, compact, 0, up, ub);
+          num_slots, nullptr, compact, up, ub);
     else
       gguf_gemv_kernel<F, 1, 2, false, false, 2, false, 2, true><<<grid, 128, 0, stream>>>(
           out, out_ld, xh, row_div, k, n, cols, gp, gb, w_stride, order, slot_expert, slot_start, slot_count,
-          num_slots, nullptr, compact, 0, up, ub);
+          num_slots, nullptr, compact, up, ub);
   });
   if (code != SEVENTY_OK || bad) return SEVENTY_ERR_INVALID_ARGUMENT;
   return launch_status();

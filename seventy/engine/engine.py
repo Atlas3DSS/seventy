@@ -86,7 +86,7 @@ def _gpu_label(index: int) -> str:
 
 def _check_gpus(devices: list[int]) -> None:
     """Stop on GPUs other than the V100 (compute capability 7.0), as the control panel does: the kernel library
-    holds sm70 code only, and seventy is tested only on V100 GPUs."""
+    holds sm_70 code only, and seventy is tested only on V100 GPUs."""
     for i in devices:
         p = torch.cuda.get_device_properties(i)
         if (p.major, p.minor) != (7, 0):

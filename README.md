@@ -1,6 +1,6 @@
 # seventy
 
-seventy is an inference engine for Qwen3.8 models on NVIDIA V100 (sm70) GPUs: the dense Qwen3.8-27B, the
+seventy is an inference engine for Qwen3.8 models on NVIDIA V100 (sm_70) GPUs: the dense Qwen3.8-27B, the
 Qwen3.8-35B-A3B mixture of experts and Qwen3.8 Flash-Next. It serves an OpenAI-compatible API and has a control panel
 in the browser.
 
@@ -349,7 +349,7 @@ seventy uses methods from these projects. Each source file that holds such a met
 
 | Project | What seventy uses | License |
 |---|---|---|
-| [1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM), a fork of [vLLM](https://github.com/vllm-project/vllm) | The push protocol of its tensor-parallel all-reduce for sm70: the data in a slot is also its ready flag (`csrc/allreduce.cu`); the split-D structure of its sm70 D256 prefill attention (`flash_attention_splitd` in `csrc/flash_attention.cu`) | Apache-2.0 |
+| [1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM), a fork of [vLLM](https://github.com/vllm-project/vllm) | The push protocol of its tensor-parallel all-reduce for sm_70: the data in a slot is also its ready flag (`csrc/allreduce.cu`); the split-D structure of its sm_70 D256 prefill attention (`flash_attention_splitd` in `csrc/flash_attention.cu`) | Apache-2.0 |
 | [flash-linear-attention](https://github.com/fla-org/flash-linear-attention) | The split of the chunked gated delta rule into a sequential state recurrence and parallel chunk outputs (`csrc/gdn_chunk.cu`) | MIT |
 | [ggml](https://github.com/ggml-org/llama.cpp) (llama.cpp) | The GGUF file format, its block formats, their dequantization and the i-quant lookup tables (`seventy/gguf.py`, `seventy/gguf_tables.py`, `csrc/gguf.cu`, `csrc/gguf_tables.cuh`); the block definitions and the int8 dot products of its CUDA backend, copied with their license (`csrc/ggml/`), and the method of its `mul_mat_vec_q` kernel and its Q8_1 activations (`csrc/gguf_mmvq.cu`) | MIT |
 

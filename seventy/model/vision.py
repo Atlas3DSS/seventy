@@ -14,7 +14,7 @@ For an image of h x w patches (after the resize in seventy.multimodal):
 
 Numerics: FP16 weights and GEMM inputs. The residual stream is FP32: it reaches about 7600 in an outlier channel,
 where FP16 has a spacing of 4. The GEMMs that add to it give FP32 output. Attention uses PyTorch's memory-efficient
-SDPA kernel, which runs on sm70 without materializing the score matrix.
+SDPA kernel, which runs on sm_70 without materializing the score matrix.
 
 Tensor parallel: heads and MLP columns are split over the ranks (qkv, fc1 and the merger's first Linear by output
 rows; proj, fc2 and the merger's second Linear by input columns). Partial sums are all-reduced in FP32, then the

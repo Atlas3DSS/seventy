@@ -1,7 +1,7 @@
 # seventy design
 
 seventy is an inference engine for one model family on one GPU generation: the Qwen3.8 models on NVIDIA
-V100 (sm70) GPUs. Every part is chosen for that pair. This document is the reference for the code layout, the
+V100 (sm_70) GPUs. Every part is chosen for that pair. This document is the reference for the code layout, the
 numerics, the memory model, and the milestones.
 
 ## Scope of version 1
@@ -21,7 +21,7 @@ added as new model modules. The engine core does not assume one architecture.
 ## Stack
 
 - Python 3.12 and PyTorch 2.10 built for CUDA 12.9 (`https://download.pytorch.org/whl/cu129`). CUDA 12.9 is
-  the last toolkit that compiles for sm70, and driver branch 580 is the last driver branch for Volta. The pin is
+  the last toolkit that compiles for sm_70, and driver branch 580 is the last driver branch for Volta. The pin is
   a property of the hardware, not a choice that can float.
 - Our kernels are CUDA C++ in `csrc/`. They build into one shared library, `libseventy_kernels.so`, with a C ABI.
   Python loads it with `ctypes` and passes device pointers and the current stream. The library does not link
