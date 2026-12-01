@@ -23,6 +23,12 @@ def test_probe_weights_match_what_the_engine_measured_for_flash_next():
     assert abs(off / gib - 10.06) < 0.05 and 40 * gib < host < 44 * gib
     assert memory.probe_weights(FLASH_NEXT_TP4, mtp=True)[0] - full == FLASH_NEXT_TP4["mtp"]
     small = {**FLASH_NEXT_TP4, "mtp_q2_0": FLASH_NEXT_TP4["mtp"] // 4}
+    kinds = [k for k, c in FLASH_NEXT_TP4["count"].items() for _ in range(c)]
+    ones = {**FLASH_NEXT_TP4, "kinds": kinds, "other_scale": [1.0] * len(kinds), "expert_scale": [1.0] * len(kinds)}
+    assert memory.probe_weights(ones, 0.6) == (off, host)
+    half = {**ones, "expert_scale": [0.5] * len(kinds)}
+    stacks = sum(c * FLASH_NEXT_TP4["experts"][k] for k, c in FLASH_NEXT_TP4["count"].items())
+    assert abs(full - memory.probe_weights(half)[0] - stacks // 2) <= len(kinds)
     assert memory.probe_weights(small, mtp=True, mtp_experts="q2_0")[0] - full == FLASH_NEXT_TP4["mtp"] // 4
     assert memory.probe_weights(FLASH_NEXT_TP4, mtp=True, mtp_experts="q2_0")[0] - full == FLASH_NEXT_TP4["mtp"]
     assert full - memory.probe_weights(FLASH_NEXT_TP4, vision=False)[0] == FLASH_NEXT_TP4["vision"]

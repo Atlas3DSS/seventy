@@ -323,6 +323,10 @@ def offload_split(path: str | Path, cfg: ModelConfig, tp: int, offload: float) -
     return total - int(routed * offload) + 2 * host // max(1, cfg.text.num_layers), host
 
 
+PROBE_VERSION = 2
+"""The format of seventy.probe's measurement; the panel measures again when its stored one has another version."""
+
+
 def probe_weights(probe: dict, offload: float = 0.0, vision: bool = True, mtp: bool = False,
                   mtp_experts: str = "model") -> tuple[int, int]:
     """(bytes of the weights on the GPU of rank 0, bytes of experts in host memory on all ranks) from a measurement
@@ -331,17 +335,23 @@ def probe_weights(probe: dict, offload: float = 0.0, vision: bool = True, mtp: b
     the two prefill banks of one layer's host experts (moe.PrefillStage); host memory keeps the offloaded experts
     and the copies of those in the slots. vision and
     mtp: count the vision tower and the MTP layer (the probe measures both when the model has them); mtp_experts
-    q2_0: the MTP layer with its experts in Q2_0 (--mtp-experts q2_0, GGUF models; the probe's mtp_q2_0)."""
+    q2_0: the MTP layer with its experts in Q2_0 (--mtp-experts q2_0, GGUF models; the probe's mtp_q2_0). With the
+    probe's per-layer scales (GGUF models), each layer's other tensors and experts scale from the measured layer of
+    its kind."""
     n = probe.get("experts_per_rank") or 0
     hosted = round(n * offload) if n else 0
     pool = max(0, min(expert_pool(), n - hosted - 1)) if hosted else 0
     drafter = (probe.get("mtp_q2_0") or probe["mtp"]) if mtp_experts == "q2_0" else probe["mtp"]
     gpu = probe["base"] + (probe["vision"] if vision else 0) + (drafter if mtp else 0)
     bank = host = 0
-    for kind, count in probe["count"].items():
-        per = (probe["experts"][kind] - probe.get("alpha", {}).get(kind, 0)) / n if n else 0.0
-        gpu += count * int(probe["layer"][kind] - per * hosted)
-        host += count * int(per * (hosted + pool))
+    layers = probe.get("kinds") or [k for k, c in probe["count"].items() for _ in range(c)]
+    for i, kind in enumerate(layers):
+        stack, alpha = probe["experts"][kind], probe.get("alpha", {}).get(kind, 0)
+        e = probe["expert_scale"][i] if "expert_scale" in probe else 1.0
+        o = probe["other_scale"][i] if "other_scale" in probe else 1.0
+        per = (stack - alpha) * e / n if n else 0.0
+        gpu += int((probe["layer"][kind] - stack) * o + stack * e - per * hosted)
+        host += int(per * (hosted + pool))
         bank = max(bank, int(per * (hosted + pool)))
     return gpu + 2 * bank, host * probe["tp"]
 

@@ -94,7 +94,9 @@ class Probes:
             return {}
 
     def get(self, model: str, tp: int) -> dict | None:
-        return self.load().get(self.key(model, tp))
+        """The stored measurement of model on tp GPUs in the current format (memory.PROBE_VERSION), else None."""
+        got = self.load().get(self.key(model, tp))
+        return got if got and got.get("version") == memory.PROBE_VERSION else None
 
     def status(self, model: str, tp: int) -> str:
         """"measured", "running", "failed: why" or "none"."""

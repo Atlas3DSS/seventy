@@ -180,13 +180,15 @@ def load_config(path: str | Path, yarn_factor: float | None = None) -> ModelConf
     """Read config.json (and generation_config.json, if present) from a checkpoint folder. yarn_factor: extend the
     context with YaRN by this factor over the checkpoint's original length (see parse_config). In a GGUF folder
     (GGUF files and no safetensors) the config.json comes from the Hugging Face model, so its quantization_config
-    (of that model's files) does not apply, and the GGUF metadata sets the expert counts (gguf.config_overrides)."""
+    (of that model's files) does not apply, the GGUF metadata sets the expert counts (gguf.config_overrides), and the
+    model has no vision tower (GGUF files hold the language model only)."""
     path = Path(path)
     raw = json.loads((path / "config.json").read_text())
     if is_gguf_folder(path):
         from .gguf import config_overrides
 
         raw.pop("quantization_config", None)
+        raw["language_model_only"] = True
         (raw.get("text_config") or raw).update(config_overrides(path))
     generation = None
     if (path / "generation_config.json").is_file():

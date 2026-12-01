@@ -521,8 +521,10 @@ def test_probes_run_in_the_background_and_feed_the_plan(model_path, tmp_path, mo
     import subprocess
 
     calls = []
-    result = {"tp": 4, "vision": 0, "base": 1 << 30, "mtp": 0, "layer": {"x": 1 << 28}, "experts": {"x": 0},
-              "experts_per_rank": 0, "count": {"x": 64}}
+    from seventy import memory
+
+    result = {"version": memory.PROBE_VERSION, "tp": 4, "vision": 0, "base": 1 << 30, "mtp": 0, "layer": {"x": 1 << 28},
+              "experts": {"x": 0}, "experts_per_rank": 0, "count": {"x": 64}}
 
     def fake_run(cmd, env, **kw):
         calls.append((cmd, env["CUDA_VISIBLE_DEVICES"]))
@@ -540,6 +542,9 @@ def test_probes_run_in_the_background_and_feed_the_plan(model_path, tmp_path, mo
     assert probes.status(s.model, 4) == "measured" and calls[0][1] == "2" and "seventy.probe" in calls[0][0]
     p = planner.plan(s, fake_inventory(), None, probes)
     assert p["weights_source"] == "probe" and p["weights"] == (1 << 30) + 64 * (1 << 28)
+    stored = json.loads((tmp_path / "probes.json").read_text())
+    (tmp_path / "probes.json").write_text(json.dumps({k: {**v, "version": 1} for k, v in stored.items()}))
+    assert probes.get(s.model, 4) is None and probes.status(s.model, 4) == "none"
     monkeypatch.setattr(planner.subprocess, "run",
                         lambda cmd, env, **kw: subprocess.CompletedProcess(cmd, 1, "", "CUDA out of memory\n"))
     probes.run(s.model, 2, 0)

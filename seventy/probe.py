@@ -22,6 +22,8 @@ from pathlib import Path
 
 import torch
 
+from .memory import PROBE_VERSION
+
 
 def _cuda_bytes(obj, seen: set) -> int:
     """Bytes of the GPU storages reachable from obj (attributes, lists, tuples, dicts), each storage counted once."""
@@ -94,8 +96,10 @@ def probe(model_path: str, tp: int, vision: bool = True, mtp: bool = False, devi
     allocator gives for it, which is more than its tensors (a large block whose rest is under 1 MiB is not split):
     a second build of 2k layers gives the allocated bytes of k layers, which the tensors of each kind divide. Returns
     base (embeddings, head and the other model parts), vision, mtp (the MTP layer as a drafter, when asked and
-    present; for GGUF models also mtp_q2_0, with its experts in Q2_0 as --mtp-experts q2_0 stores them), per layer kind its bytes, its routed experts' bytes and the routed experts per rank, and the count of
-    each kind in the model."""
+    present; for GGUF models also mtp_q2_0, with its experts in Q2_0 as --mtp-experts q2_0 stores them), per layer
+    kind its bytes, its routed experts' bytes and the routed experts per rank, and the count of each kind in the
+    model. For a GGUF model also the kind of each layer and, from the file headers, each layer's other tensors and
+    routed experts in bytes over those of the measured layer of its kind (other_scale, expert_scale)."""
     from .config import has_mtp, is_gguf_folder, load_config
     from .engine.engine import make_drafter
 
@@ -125,12 +129,15 @@ def probe(model_path: str, tp: int, vision: bool = True, mtp: bool = False, devi
     for k, i in first.items():
         mlp = getattr(model.layers[i], "mlp", None)
         stacks = 0
-        if mlp is not None and getattr(mlp, "gate_up", None) is not None and getattr(mlp, "e1", None) is not None:
+        if mlp is not None and getattr(mlp, "gguf", None) and getattr(mlp, "e1", None) is not None:
+            stacks = _cuda_bytes([w for w, *_ in mlp.gguf.values()], set())
+            per_rank = mlp.e1 - mlp.e0
+        elif mlp is not None and getattr(mlp, "gate_up", None) is not None and getattr(mlp, "e1", None) is not None:
             stacks = _cuda_bytes((mlp.gate_up, mlp.down), set())
             per_rank = mlp.e1 - mlp.e0
         experts[k] = stacks
         alpha[k] = sum(s.gemm.alpha.nbytes for s in (mlp.gate_up, mlp.down) if getattr(s, "gemm", None) is not None) \
-            if stacks else 0
+            if stacks and not getattr(mlp, "gguf", None) else 0
     if total_more is not None and sum(walked[layers:]):
         scale = (total_more - total) / sum(walked[layers:])
         per_kind = {k: int(v * scale) for k, v in per_kind.items()}
@@ -158,10 +165,36 @@ def probe(model_path: str, tp: int, vision: bool = True, mtp: bool = False, devi
                 del drafter
             finally:
                 moe.MTP_EXPERTS = kept
-    return {"tp": tp, "vision": vision_bytes, "base": base, "mtp": mtp_bytes, "mtp_q2_0": mtp_q2_0,
-            "layer": per_kind, "experts": experts,
-            "alpha": alpha, "experts_per_rank": per_rank, "count": {k: kinds.count(k) for k in first},
-            "layers_built": layers}
+    out = {"version": PROBE_VERSION, "tp": tp, "vision": vision_bytes, "base": base, "mtp": mtp_bytes,
+           "mtp_q2_0": mtp_q2_0, "layer": per_kind, "experts": experts, "alpha": alpha, "experts_per_rank": per_rank,
+           "count": {k: kinds.count(k) for k in first}, "layers_built": layers}
+    sizes = gguf_layer_bytes(model_path, count)
+    if sizes is not None:
+        ratio = lambda v, i: v[i] / v[first[kinds[i]]] if v[first[kinds[i]]] else 1.0
+        other = [t - e for t, e in zip(*sizes)]
+        out.update(kinds=kinds, other_scale=[ratio(other, i) for i in range(count)],
+                   expert_scale=[ratio(sizes[1], i) for i in range(count)])
+    return out
+
+
+def gguf_layer_bytes(model_path: str, count: int) -> tuple[list[int], list[int]] | None:
+    """(bytes of all tensors, bytes of the routed experts) of each layer (blk.N.*) in the model files of a GGUF
+    folder, else None: GGUF models can store each layer in other formats (mixed precision), so that the probe's first
+    layer of a kind does not give the size of the others."""
+    from .config import is_gguf_folder
+    from .gguf import header, model_files
+
+    if not is_gguf_folder(Path(model_path)):
+        return None
+    total, experts = [0] * count, [0] * count
+    for f in model_files(model_path)[0]:
+        for name, _, _, nbytes in header(f).tensors:
+            parts = name.split(".")
+            if parts[0] == "blk" and parts[1].isdigit() and int(parts[1]) < count:
+                total[int(parts[1])] += nbytes
+                if "_exps" in name:
+                    experts[int(parts[1])] += nbytes
+    return total, experts
 
 
 def main(argv: list[str] | None = None) -> int:
