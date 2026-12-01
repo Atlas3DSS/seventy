@@ -536,6 +536,24 @@ class ExpAttention:
 
         a, e = self.attn, self.cfg.exp
         t = x.shape[0]
+
+        def index():
+            iq, raw = self.indexer.prep(x, cos, sin)
+            kernels.qsa_pool(cache.pooled[layer], raw, cache.idx_ring[layer], step.state_slots_t, cache.positions,
+                             step.block_tables, step.query_start_t, step.context_lens_t, t, self.indexer.k_norm,
+                             a.inv_freq, a.section, self.cfg.rotary_dim, e.indexer_compress, cache.block_size,
+                             self.indexer.eps, rope_scale=a.rope_scale)
+            return iq
+
+        side = None
+        if INDEXER_SIDE and t <= PREFILL_ROWS:
+            from .layers import side_stream
+
+            cur = torch.cuda.current_stream(x.device)
+            side = side_stream(x.device, 4)
+            side.wait_stream(cur)
+            with torch.cuda.stream(side):
+                iq16 = index()
         qkv = a.qkv(x)
         ks, vs = cache.k_scale.get(layer), cache.v_scale.get(layer)
         g, part = cache.kv_split, cache.kv_part
@@ -543,11 +561,12 @@ class ExpAttention:
         q = kernels.attn_prep(qkv, a.q_norm, a.k_norm, step.positions, a.inv_freq, a.section, step.kv_slots_t,
                               cache.k[layer], cache.v[layer], a.heads, a.kv_heads, a.eps, ks, vs, rope_scale=a.rope_scale,
                               kv_split=g, kv_part=part)
-        iq16, raw = self.indexer.prep(x, cos, sin)
-        kernels.qsa_pool(cache.pooled[layer], raw, cache.idx_ring[layer], step.state_slots_t, cache.positions,
-                         step.block_tables, step.query_start_t, step.context_lens_t, t, self.indexer.k_norm,
-                         a.inv_freq, a.section, self.cfg.rotary_dim, e.indexer_compress, cache.block_size,
-                         self.indexer.eps, rope_scale=a.rope_scale)
+        if side is not None:
+            cur.wait_stream(side)
+            if not torch.cuda.is_current_stream_capturing():
+                iq16.record_stream(cur)
+        else:
+            iq16 = index()
         top = e.indexer_budget // e.indexer_compress
         ld = cache.num_blocks * cache.block_size // e.indexer_compress
         parts = []
@@ -649,6 +668,9 @@ off (SEVENTY_SP_ROWS)."""
 QUERY_CHUNK = 64
 SELECT_ROWS = 256
 PREFILL_ROWS = 64
+INDEXER_SIDE = os.environ.get("SEVENTY_INDEXER_SIDE", "1") == "1"
+"""Steps of up to PREFILL_ROWS rows run each attention layer's indexer (its queries and pooled keys) on a side stream
+of the device, beside the QKV product (SEVENTY_INDEXER_SIDE)."""
 
 
 def _read_cache(c: torch.Tensor, scale: torch.Tensor | None, flat: torch.Tensor) -> torch.Tensor:
