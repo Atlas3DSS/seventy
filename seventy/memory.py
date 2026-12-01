@@ -240,14 +240,17 @@ def activation_estimate(cfg: ModelConfig, tp: int, prefill_budget: int = 8192, m
                         vision: bool = True, dflash2: bool = False, graphs: bool = True) -> int:
     """An estimate, before a first start, of the memory the engine keeps free on each GPU (the engine measures it
     when it starts: Engine._measure_reserve). Fitted to measured starts with a margin: the prompt step holds the
-    logits of PROMPT_LOGPROBS_CHUNK rows over the whole vocabulary (FP32, twice, on rank 0), the hidden states of the
+    logits of LOGIT_ROWS rows over the whole vocabulary (FP32, twice, on rank 0; prompt logprobs take them
+    LOGIT_ROWS at a time), the hidden states of the
     step (12 bytes a value; Qwen4-Exp models also their hc_count residual streams in FP32, 3 copies) and, with
     DFlash2, the captured features of 5 layers; the vision tower holds about 0.19
     GiB per megapixel at a width of 1152 (16.8 MP: 3.1 GiB on one GPU), and its attention splits over the GPUs, its
     other parts do not; the CUDA graphs take up to a quarter GiB; and a tenth (at least 256 MiB) is kept for the
     allocator."""
     t = cfg.text
-    prompt = 512 * t.vocab_size * 8 + prefill_budget * t.hidden_size * 12
+    from .model.qwen3_5 import LOGIT_ROWS
+
+    prompt = LOGIT_ROWS * t.vocab_size * 8 + prefill_budget * t.hidden_size * 12
     if t.exp is not None:
         prompt += prefill_budget * t.hidden_size * t.exp.hc_count * 12
     if dflash2:

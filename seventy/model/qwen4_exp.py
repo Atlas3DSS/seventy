@@ -802,7 +802,7 @@ class Qwen4ExpTextModel(Qwen35TextModel):
             captured[FINAL] = x
         if top:
             return self.head_top(x[step.logit_rows], top), captured
-        return self.logits(x[step.logit_rows]), captured
+        return self.logits(x[step.logit_rows], host=step.all_logits), captured
 
     def _forward_sp(self, step: StepInput, cache: ModelCache, capture: tuple[int, ...], top: int, x0: torch.Tensor,
                     rope, slots):
@@ -854,7 +854,7 @@ class Qwen4ExpTextModel(Qwen35TextModel):
             captured[FINAL] = x
         if top:
             return self.head_top(x[step.logit_rows], top), captured
-        return self.logits(x[step.logit_rows]), captured
+        return self.logits(x[step.logit_rows], host=step.all_logits), captured
 
     @torch.inference_mode()
     def commit(self, step: StepInput, cache: ModelCache, stash: dict, commit_lens: torch.Tensor) -> None:

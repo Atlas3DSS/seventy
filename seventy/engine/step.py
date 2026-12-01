@@ -30,7 +30,8 @@ class StepInput:
     """Tensors and host lists for one step.
 
     Sequence b owns token rows [query_start[b], query_start[b + 1]). logit_rows are the token rows whose logits
-    the step returns, in order.
+    the step returns, in order. all_logits: some sequence asked for the logits of all its rows (prompt logprobs);
+    the model then returns them in host memory (Model.logits with host).
     """
 
     token_ids: torch.Tensor
@@ -47,6 +48,7 @@ class StepInput:
     state_slots_t: torch.Tensor | None = None
     kv_slots_t: torch.Tensor | None = None
     max_blocks: int = 0
+    all_logits: bool = False
 
     @property
     def max_query_len(self) -> int:
@@ -98,4 +100,5 @@ class StepInput:
             state_slots_t=torch.tensor([c.state_slot for c in chunks], dtype=torch.int32, device=device),
             kv_slots_t=torch.tensor(slots, dtype=torch.int32, device=device),
             max_blocks=max_blocks,
+            all_logits=any(c.logits == "all" for c in chunks),
         )

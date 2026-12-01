@@ -495,7 +495,7 @@ class Engine:
                 targets = r.token_range(w.start + 1, w.start + w.count + 1)
                 k = len(targets)
                 if k:
-                    lps = logprobs_of(logits[row : row + k], torch.tensor(targets, device=logits.device),
+                    lps = logprobs_of(logits[row : row + k], torch.tensor(targets, device=self.device),
                                       r.params.prompt_logprobs)
                     if not r.prompt_logprobs:
                         r.prompt_logprobs = [None]
@@ -508,7 +508,7 @@ class Engine:
         if not owners:
             return
         states = [RowState(r.params, r.prompt, r.output, r.generator) for r in owners]
-        tokens, lps = sample(logits[rows], states, self.eos)
+        tokens, lps = sample(logits[rows].to(self.device), states, self.eos)
         for r, t, lp in zip(owners, tokens, lps):
             r.output.append(t)
             if lp is not None:

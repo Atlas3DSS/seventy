@@ -93,12 +93,12 @@ def _filter(logits: torch.Tensor, p: SamplingParams) -> torch.Tensor:
     return logits
 
 
-def logprobs_of(logits: torch.Tensor, tokens: torch.Tensor, n: int, rows: int = 128) -> list[TokenLogprobs]:
+def logprobs_of(logits: torch.Tensor, tokens: torch.Tensor, n: int, rows: int = 64) -> list[TokenLogprobs]:
     """Raw log probabilities of `tokens` (one per row) and the top-n of each row, `rows` rows at a time (the
-    temporaries are rows x vocabulary)."""
+    temporaries are rows x vocabulary), on the device of tokens (logits may be in host memory)."""
     out = []
     for r0 in range(0, logits.shape[0], rows):
-        lp = torch.log_softmax(logits[r0 : r0 + rows].float(), dim=-1)
+        lp = torch.log_softmax(logits[r0 : r0 + rows].to(tokens.device, non_blocking=True).float(), dim=-1)
         tok = tokens[r0 : r0 + rows]
         chosen = lp.gather(1, tok[:, None])[:, 0]
         rank = (lp > chosen[:, None]).sum(-1) + 1

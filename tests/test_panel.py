@@ -277,8 +277,8 @@ def test_classify_targets_and_drafters():
     assert (small.details["fits"], big.details["fits"], two.details["fits"]) == ([1, 2, 3, 4], [2, 3, 4], [2])
     huge = models.classify(hub_config(), "r", "r", 66 << 30, True, gpu_bytes=32 << 30, gpu_count=2)
     assert huge.details["fits"] == []
-    untied = models.classify(hub_config(vocab_size=1 << 20), "r", "r", 26 << 30, True, gpu_bytes=32 << 30, gpu_count=4)
-    tied = models.classify(hub_config(vocab_size=1 << 20, tie_word_embeddings=True), "r", "r", 26 << 30, True,
+    untied = models.classify(hub_config(vocab_size=1 << 20), "r", "r", 29 << 30, True, gpu_bytes=32 << 30, gpu_count=4)
+    tied = models.classify(hub_config(vocab_size=1 << 20, tie_word_embeddings=True), "r", "r", 29 << 30, True,
                            gpu_bytes=32 << 30, gpu_count=4)
     assert (untied.details["fits"], tied.details["fits"]) == ([1, 2, 3, 4], [2, 3, 4])
     drafter = models.classify({"architectures": ["DFlash2DraftModel"], "dflash_config": {"block_size": 8}}, "d", "d", 5, False)

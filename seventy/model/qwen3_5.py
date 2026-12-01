@@ -51,6 +51,10 @@ def _norm_weight(ckpt: Checkpoint, name: str, device, offset: float) -> torch.Te
     return (ckpt.tensor(name).float() + offset).to(device)
 
 
+LOGIT_ROWS = 64
+"""Model.logits with host (prompt logprobs) computes the logits of this many rows at a time on the GPU."""
+
+
 class AttentionLayer:
     def __init__(self, cfg: TextConfig, ckpt: Checkpoint, p: str, par: Parallel, dtype, device, keep_dense,
                  quantize: bool = False):
@@ -383,8 +387,30 @@ class Qwen35TextModel:
             out[:, s : s + 32768] = xf @ self.lm_head[s : s + 32768].float().T
         return out
 
-    def logits(self, x: torch.Tensor) -> torch.Tensor:
-        """FP32 logits [rows, vocab] of final hidden states (FP16 products, FP32 accumulation and output)."""
+    def logits(self, x: torch.Tensor, host: bool = False) -> torch.Tensor:
+        """FP32 logits [rows, vocab] of final hidden states (FP16 products, FP32 accumulation and output). host (the
+        logits of whole prompts, for prompt logprobs): more than LOGIT_ROWS rows on the GPU go LOGIT_ROWS at a time
+        into pinned host memory (rank 0; the other ranks return None), so the GPU holds the logits of LOGIT_ROWS rows
+        at most."""
+        if host and x.is_cuda and x.shape[0] > LOGIT_ROWS:
+            from .. import pinned
+
+            out = None
+            for r0 in range(0, x.shape[0], LOGIT_ROWS):
+                part = self._gathered_logits(x[r0 : r0 + LOGIT_ROWS])
+                if self.par.rank == 0:
+                    if out is None:
+                        need = x.shape[0] * part.shape[1]
+                        buf = getattr(self, "_host_logits", None)
+                        if buf is None or buf.numel() < need:
+                            buf = self._host_logits = pinned.empty(need, dtype=torch.float32)
+                        out = buf[:need].view(x.shape[0], part.shape[1])
+                    out[r0 : r0 + part.shape[0]].copy_(part, non_blocking=True)
+            torch.cuda.current_stream(x.device).synchronize()
+            return out
+        return self._gathered_logits(x)
+
+    def _gathered_logits(self, x: torch.Tensor) -> torch.Tensor:
         out = self.local_logits(x)
         if self.par.size == 1:
             return out
@@ -486,7 +512,7 @@ class Qwen35TextModel:
             captured[FINAL] = x
         if top:
             return self.head_top(x[step.logit_rows], top), captured
-        return self.logits(x[step.logit_rows]), captured
+        return self.logits(x[step.logit_rows], host=step.all_logits), captured
 
     @torch.inference_mode()
     def commit(self, step: StepInput, cache: ModelCache, stash: dict, commit_lens: torch.Tensor) -> None:
