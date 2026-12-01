@@ -172,7 +172,8 @@ struct GQ4_K {
  * Q6_K: 256 values in 210 bytes (128 bytes of the low 4 bits, 64 of the high 2 bits, 16 int8 scales of 16 values, d).
  * Unit p: ql bytes 32 p .. 32 p + 31 and qh bytes 32 (p >> 1) .. + 31; run 0 = values 128 (p >> 1) + 32 (p & 1) + l
  * (low halves, qh bits 2 (p & 1)), run 1 = the same + 64 (high halves, qh bits 2 (p & 1) + 4). The block is 2-byte
- * aligned.
+ * aligned. A word of ql and qh gives 4 values at once: the 4 bits and the 2 high bits of each byte (masks keep each
+ * byte's own bits) as 4 six-bit bytes, then FP16 as 1024 + byte less 1056.
  */
 struct GQ6_K {
   static constexpr int kValues = 256, kBytes = 210, kSubs = 2;
@@ -216,15 +217,11 @@ struct GQ6_K {
     const uint32_t bias = 0x64206420u;
 #pragma unroll
     for (int w = 0; w < 8; ++w) {
-      const uint32_t l01 = __byte_perm(raw.ql[w], 0, 0x4140), l23 = __byte_perm(raw.ql[w], 0, 0x4342);
-      const uint32_t h01 = __byte_perm(raw.qh[w], 0, 0x4140) >> l.sh, h23 = __byte_perm(raw.qh[w], 0, 0x4342) >> l.sh;
-      if (r == 0) {
-        a[2 * w] = hsub2_bits((l01 & 0x000F000Fu) | ((h01 << 4) & 0x00300030u) | kMagic, bias);
-        a[2 * w + 1] = hsub2_bits((l23 & 0x000F000Fu) | ((h23 << 4) & 0x00300030u) | kMagic, bias);
-      } else {
-        a[2 * w] = hsub2_bits(((l01 >> 4) & 0x000F000Fu) | (h01 & 0x00300030u) | kMagic, bias);
-        a[2 * w + 1] = hsub2_bits(((l23 >> 4) & 0x000F000Fu) | (h23 & 0x00300030u) | kMagic, bias);
-      }
+      const uint32_t lo = r == 0 ? raw.ql[w] : raw.ql[w] >> 4;
+      const uint32_t hi = r == 0 ? raw.qh[w] << (4 - l.sh) : raw.qh[w] >> l.sh;
+      const uint32_t v = (lo & 0x0F0F0F0Fu) | (hi & 0x30303030u);
+      a[2 * w] = hsub2_bits(__byte_perm(v, 0x64646464u, 0x5140), bias);
+      a[2 * w + 1] = hsub2_bits(__byte_perm(v, 0x64646464u, 0x5342), bias);
     }
   }
 };
