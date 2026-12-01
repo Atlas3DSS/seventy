@@ -79,26 +79,40 @@ __device__ __forceinline__ uint32_t signed_bytes(uint32_t g, uint32_t s4) {
 /* The 8 sign bits of IQ3_XXS sign index v (7 bits; bit 7 makes the parity even), as ggml's ksigns table. */
 __device__ __forceinline__ uint32_t ksigns(uint32_t v) { return v | ((__popc(v) & 1u) << 7); }
 
-/*
- * The int8 values of the 8 4-bit indices of q4 in the 16-byte table t (4 words): .x the low halves of the 4 bytes,
- * .y the high halves. From llama.cpp's get_int_from_table_16 (ggml/src/ggml-cuda/vecdotq.cuh, MIT License), with the
- * table in registers.
- */
-__device__ __forceinline__ uint2 table16(uint32_t q4, const uint32_t (&t)[4]) {
-  uint32_t tmp[2];
-  const uint32_t sel = 0x32103210u | ((q4 & 0x88888888u) >> 1);
-#pragma unroll
-  for (int i = 0; i < 2; ++i) {
-    const uint32_t sh = 16 * i;
-    const uint32_t lo = __byte_perm(t[0], t[1], q4 >> sh), hi = __byte_perm(t[2], t[3], q4 >> sh);
-    tmp[i] = __byte_perm(lo, hi, sel >> sh);
-  }
-  return make_uint2(__byte_perm(tmp[0], tmp[1], 0x6420), __byte_perm(tmp[0], tmp[1], 0x7531));
+/* PTX prmt.b32: bytes of a (0 .. 3) and b (4 .. 7) by the 4 selectors of s[15:0]; a selector with bit 3 set copies
+   the sign of its byte (unlike __byte_perm, which masks bit 3 off). */
+__device__ __forceinline__ uint32_t prmt(uint32_t a, uint32_t b, uint32_t s) {
+  uint32_t d;
+  asm("prmt.b32 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(b), "r"(s));
+  return d;
 }
 
+/*
+ * The table values of the 8 4-bit indices of q4 (bytes j .. j + 3 of an IQ4_NL body: values j .. j + 3 in the low
+ * halves, j + 16 .. j + 19 in the high halves) as exact FP16 pairs: lo = (j, j + 1), (j + 2, j + 3), hi = (j + 16,
+ * j + 17), (j + 18, j + 19). t: the table as unsigned bytes value + 128 (iq4_table). The lookup is table16's; the
+ * bytes go to FP16 as 1024 + byte (high byte 0x64) less 1152, without the int8 step.
+ */
+__device__ __forceinline__ void table16_h2(uint32_t q4, const uint32_t (&t)[4], uint32_t (&lo)[2], uint32_t (&hi)[2]) {
+  const uint32_t qm = q4 & 0x77777777u;
+  const uint32_t sel = 0x32103210u | ((q4 & 0x88888888u) >> 1);
+  uint32_t tmp[2];
+#pragma unroll
+  for (int i = 0; i < 2; ++i) {
+    const uint32_t q = qm >> (16 * i);
+    tmp[i] = prmt(prmt(t[0], t[1], q), prmt(t[2], t[3], q), sel >> (16 * i));
+  }
+#pragma unroll
+  for (int i = 0; i < 2; ++i) {
+    lo[i] = hsub2_bits(prmt(tmp[i], 0x64646464u, 0x5240u), 0x64806480u);
+    hi[i] = hsub2_bits(prmt(tmp[i], 0x64646464u, 0x5341u), 0x64806480u);
+  }
+}
+
+/* The IQ4_NL table (kvalues_iq4nl) as unsigned bytes value + 128, for table16_h2. */
 __device__ __forceinline__ void iq4_table(uint32_t (&t)[4]) {
 #pragma unroll
-  for (int i = 0; i < 4; ++i) t[i] = __ldg(reinterpret_cast<const uint32_t *>(gguf::kValuesIq4nl) + i);
+  for (int i = 0; i < 4; ++i) t[i] = __ldg(reinterpret_cast<const uint32_t *>(gguf::kValuesIq4nl) + i) ^ 0x80808080u;
 }
 
 
@@ -388,9 +402,12 @@ struct GIQ4_NL {
                                                 const uint32_t *grid) {
 #pragma unroll
     for (int w = 0; w < 4; ++w) {
-      const uint2 v = table16(raw.q[r][w], l.t);
-      i8x4_h2(v.x, a[2 * w], a[2 * w + 1]);
-      i8x4_h2(v.y, a[8 + 2 * w], a[8 + 2 * w + 1]);
+      uint32_t lo[2], hi[2];
+      table16_h2(raw.q[r][w], l.t, lo, hi);
+      a[2 * w] = lo[0];
+      a[2 * w + 1] = lo[1];
+      a[8 + 2 * w] = hi[0];
+      a[8 + 2 * w + 1] = hi[1];
     }
   }
 };
@@ -441,9 +458,12 @@ struct GIQ4_XS {
     const uint32_t q[4] = {raw.q[2 * r].x, raw.q[2 * r].y, raw.q[2 * r + 1].x, raw.q[2 * r + 1].y};
 #pragma unroll
     for (int w = 0; w < 4; ++w) {
-      const uint2 v = table16(q[w], l.t);
-      i8x4_h2(v.x, a[2 * w], a[2 * w + 1]);
-      i8x4_h2(v.y, a[8 + 2 * w], a[8 + 2 * w + 1]);
+      uint32_t lo[2], hi[2];
+      table16_h2(q[w], l.t, lo, hi);
+      a[2 * w] = lo[0];
+      a[2 * w + 1] = lo[1];
+      a[8 + 2 * w] = hi[0];
+      a[8 + 2 * w + 1] = hi[1];
     }
   }
 };
@@ -779,12 +799,13 @@ __device__ __forceinline__ void mma_run(float (&c)[8], const uint32_t *a, const 
   for (int q = 1; q < Q; ++q) mma_m8n8k4(c, a[2 * q], a[2 * q + 1], b[2 * q], b[2 * q + 1]);
 }
 
+/* The body of gguf_gemv_kernel and gguf_gemv_short_kernel. */
 template <class F, int NT, int R, bool kStage, bool kTail, int W, bool kPre, int G = 1, bool kDual = false>
-__global__ void __launch_bounds__(W * G * 32) gguf_gemv_kernel(
+__device__ __forceinline__ void gguf_gemv_body(
     void *out, int out_ld, const half *x, int row_div, int k, int n, int cols, const uint8_t *const *wptrs,
     const uint8_t *wbase, int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
     const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots, const float *pair_weight,
-    int compact, int load_only, const uint8_t *const *wptrs2 = nullptr, const uint8_t *wbase2 = nullptr) {
+    int compact, int load_only, const uint8_t *const *wptrs2, const uint8_t *wbase2) {
   constexpr int S = F::kSubs, kQ = 8 / S;
   __shared__ float part[G][W > 1 ? W - 1 : 1][8][R * NT * 8];
   const int live = order != nullptr ? *num_slots : 1;
@@ -853,8 +874,9 @@ __global__ void __launch_bounds__(W * G * 32) gguf_gemv_kernel(
       for (int j = 0; j < 8; ++j) tot[g][t][j] = 0.0f;
   typename F::Raw ahead[R];
   if (kPre && warp < steps) {
+    const int b = !kTail || 256 * warp + 64 * p < k ? warp : 0;
 #pragma unroll
-    for (int g = 0; g < R; ++g) ahead[g] = format_load<F>(rows[g], warp, L, k);
+    for (int g = 0; g < R; ++g) ahead[g] = format_load<F>(rows[g], b, L, k);
   }
   for (int bs = warp; bs < steps; bs += W) {
     const bool ok = !kTail || 256 * bs + 64 * p < k;
@@ -865,8 +887,9 @@ __global__ void __launch_bounds__(W * G * 32) gguf_gemv_kernel(
 #pragma unroll
       for (int g = 0; g < R; ++g) raw[g] = ahead[g];
       if (bs + W < steps) {
+        const int bn = !kTail || 256 * (bs + W) + 64 * p < k ? bs + W : 0;
 #pragma unroll
-        for (int g = 0; g < R; ++g) ahead[g] = format_load<F>(rows[g], bs + W, L, k);
+        for (int g = 0; g < R; ++g) ahead[g] = format_load<F>(rows[g], bn, L, k);
       }
     } else {
 #pragma unroll
@@ -1018,6 +1041,27 @@ __global__ void __launch_bounds__(W * G * 32) gguf_gemv_kernel(
   }
   __syncthreads();
   }
+}
+
+template <class F, int NT, int R, bool kStage, bool kTail, int W, bool kPre, int G = 1, bool kDual = false>
+__global__ void __launch_bounds__(W * G * 32) gguf_gemv_kernel(
+    void *out, int out_ld, const half *x, int row_div, int k, int n, int cols, const uint8_t *const *wptrs,
+    const uint8_t *wbase, int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
+    const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots, const float *pair_weight,
+    int compact, int load_only, const uint8_t *const *wptrs2 = nullptr, const uint8_t *wbase2 = nullptr) {
+  gguf_gemv_body<F, NT, R, kStage, kTail, W, kPre, G, kDual>(out, out_ld, x, row_div, k, n, cols, wptrs, wbase, w_stride, order, slot_expert, slot_start, slot_count, num_slots, pair_weight, compact, load_only, wptrs2, wbase2);
+}
+
+/* Short rows of 32-value blocks with a partial last step (the expert down of k 640), at most 8 activation rows:
+   gguf_gemv_kernel<F, 1, 1, false, true, 1, true, 4> held to 128 registers (16 warps per SM), so the prefetch of
+   the next step does not cost occupancy. */
+template <class F>
+__global__ void __launch_bounds__(128, 4) gguf_gemv_short_kernel(
+    void *out, int out_ld, const half *x, int row_div, int k, int n, int cols, const uint8_t *const *wptrs,
+    const uint8_t *wbase, int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
+    const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots, const float *pair_weight,
+    int compact, int load_only, const uint8_t *const *wptrs2 = nullptr, const uint8_t *wbase2 = nullptr) {
+  gguf_gemv_body<F, 1, 1, false, true, 1, true, 4>(out, out_ld, x, row_div, k, n, cols, wptrs, wbase, w_stride, order, slot_expert, slot_start, slot_count, num_slots, pair_weight, compact, load_only, wptrs2, wbase2);
 }
 
 
@@ -1283,7 +1327,11 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
     const dim3 grid(((n + 7) / 8 + groups - 1) / groups, planned ? min(max_slots, slot_blocks) : 1);
 #define SEVENTY_LAUNCH(NT, ST, PRE)                                                                                 \
   do {                                                                                                              \
-    if (short_rows && F::kValues < 256 && k % 256)                                                                  \
+    if (short_rows && F::kValues < 256 && k % 256 && NT == 1 && g_tune[1] != 2)                                     \
+      gguf_gemv_short_kernel<F><<<grid, 128, 0, stream>>>(                                                          \
+          out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
+          num_slots, pair_weight, compact, g_tune[4]);                                                               \
+    else if (short_rows && F::kValues < 256 && k % 256)                                                             \
       gguf_gemv_kernel<F, NT, 1, false, F::kValues < 256, 1, false, 4><<<grid, 128, 0, stream>>>(                     \
           out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
           num_slots, pair_weight, compact, g_tune[4]);                                                               \
