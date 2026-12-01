@@ -70,7 +70,7 @@ class Linear:
         self.gguf: list[tuple[torch.Tensor, str, int]] | None = None
         on_gpu = torch.device(device).type == "cuda" and dtype == torch.float16 and not keep_dense and not quantize
         if on_gpu and hasattr(ckpt, "gguf_part") and self._gguf(ckpt, sources, device, cols):
-            self.out_features = sum(w.shape[0] for w, _, _ in self.gguf)
+            self.out_features = sum(w.n if isinstance(w, kernels.DenseWeight) else w.shape[0] for w, _, _ in self.gguf)
             return
         if (not quantized[0] and on_gpu and FP8_LINEAR and self._fp8(ckpt, sources, device, cols)):
             self.out_features = self.fp8.n + (self.fp8_tail.n if self.fp8_tail is not None else 0)
@@ -129,7 +129,9 @@ class Linear:
         for d, kind, k in merged:
             if kind == "F16":
                 w = to_device(_to_dtype(torch.cat(d), torch.float16), device)
-                self.gguf.append((w, kind, w.shape[1]))
+                if w.is_cuda and w.shape[1] % 64 == 0:
+                    w = kernels.DenseWeight(w)
+                self.gguf.append((w, kind, w.k if isinstance(w, kernels.DenseWeight) else w.shape[1]))
             else:
                 self.gguf.append((to_device(torch.from_numpy(np.concatenate(d) if len(d) > 1 else d[0]), device),
                                   kind, k))
@@ -145,7 +147,11 @@ class Linear:
         col, xq = 0, None
         for (w, kind, k), exact in zip(self.gguf, self.gguf_exact):
             if kind == "F16":
-                y[:, col : col + w.shape[0]] = x @ w.T
+                rows = w.n if isinstance(w, kernels.DenseWeight) else w.shape[0]
+                y[:, col : col + rows] = (kernels.dense_gemm(x, w, out_fp32=False) if isinstance(w, kernels.DenseWeight)
+                                          else x @ w.T)
+                col += rows
+                continue
             elif exact:
                 kernels.gguf_gemv(x, w, kind, k, y[:, col : col + w.shape[0]])
             else:
@@ -170,12 +176,14 @@ class Linear:
         for r in range(0, x.shape[0], GGUF_ROWS):
             col = 0
             for w, kind, k in self.gguf:
-                part = y[r : r + GGUF_ROWS, col : col + w.shape[0]]
+                rows = w.n if isinstance(w, kernels.DenseWeight) else w.shape[0]
+                part = y[r : r + GGUF_ROWS, col : col + rows]
                 if kind == "F16":
-                    part.copy_(x[r : r + GGUF_ROWS].float() @ w.float().T)
+                    dense = kernels.dense_unpack(w) if isinstance(w, kernels.DenseWeight) else w
+                    part.copy_(x[r : r + GGUF_ROWS].float() @ dense.float().T)
                 else:
                     kernels.gguf_gemv(x[r : r + GGUF_ROWS], w, kind, k, part)
-                col += w.shape[0]
+                col += rows
         return y
 
     def _fp8(self, ckpt: Checkpoint, sources: list[Source], device, cols) -> bool:
@@ -219,7 +227,8 @@ class Linear:
         if self.dense is not None:
             return self.dense
         if self.gguf is not None:
-            return torch.cat([w if kind == "F16" else kernels.gguf_dequant(w, kind, k) for w, kind, k in self.gguf])
+            return torch.cat([(kernels.dense_unpack(w) if isinstance(w, kernels.DenseWeight) else w) if kind == "F16"
+                              else kernels.gguf_dequant(w, kind, k) for w, kind, k in self.gguf])
         if self.packed is not None:
             return kernels.dense_unpack(self.packed)
         if self.fp8 is not None:

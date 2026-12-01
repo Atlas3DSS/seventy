@@ -1123,9 +1123,12 @@ def gguf_gemv_fits(kind: str, k: int) -> bool:
 
 def gguf_gemv(x: torch.Tensor, weight: torch.Tensor, kind: str, k: int, out: torch.Tensor, plan: tuple | None = None,
               row_div: int = 1, pair_weight: torch.Tensor | None = None, compact: int = 0,
-              ptrs: torch.Tensor | None = None) -> torch.Tensor:
+              ptrs: torch.Tensor | None = None, rows: int = 8) -> torch.Tensor:
     """GGUF weights times FP16 activation rows x [*, k], exact (seventy_gguf_gemv): the arguments and the output of
-    gguf_mmvq, with x itself instead of its Q8_1 blocks; without a plan, out may also be FP32 (logits)."""
+    gguf_mmvq, with x itself instead of its Q8_1 blocks; without a plan, out may also be FP32 (logits). rows: pairs per
+    slot of the plan, 8 or 32 (prefill, moe_plan_large)."""
+    if rows > 8:
+        compact |= 8
     _expect(x, "x", torch.float16)
     x = x.contiguous()
     n = weight.shape[-2] if plan is not None else weight.shape[0]
@@ -1231,6 +1234,36 @@ def hc_combine(u: torch.Tensor, n: torch.Tensor, hc: int) -> torch.Tensor:
     x = torch.empty(rows, width // hc, dtype=torch.float16, device=n.device)
     check("hc_combine", lib().seventy_hc_combine(x.data_ptr(), u.contiguous().data_ptr(), n.contiguous().data_ptr(),
                                                  rows, hc, width // hc, _stream(n)))
+    return x
+
+
+def hc_down(n: torch.Tensor, first: "DenseWeight", c_used: int, rank: int, hc: int, counter: torch.Tensor,
+            chunks: int = 0) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """hc_act of n FP16 [rows, k] (1 or 2 rows) times the first c_used rows of first, in one launch
+    (seventy_hc_down; counter: an int32 [1] tensor of zero that the call leaves at zero)."""
+    _expect(n, "n", torch.float16)
+    n = n.contiguous()
+    rows, k = n.shape
+    cp = first.n_padded
+    chunks = chunks or k // 512
+    part = torch.empty(chunks, rows, cp, dtype=torch.float32, device=n.device)
+    out = torch.empty(rows, rank, dtype=torch.float16, device=n.device)
+    w = torch.empty(rows, hc, dtype=torch.float32, device=n.device) if c_used > rank else None
+    check("hc_down", lib().seventy_hc_down(part.data_ptr(), out.data_ptr(), w.data_ptr() if w is not None else None,
+                                           counter.data_ptr(), n.data_ptr(), first.wpk.data_ptr(), rows, k, chunks, cp,
+                                           c_used, rank, hc, _stream(n)))
+    return out, w
+
+
+def hc_up_combine(s: torch.Tensor, up: "DenseWeight", n: torch.Tensor, hc: int) -> torch.Tensor:
+    """hc_combine of up (DenseWeight [hc * hidden, rank]) times s FP16 [rows, rank] (1 or 2 rows) with n, in one
+    launch (seventy_hc_up_combine): FP16 [rows, hidden]."""
+    _expect(s, "s", torch.float16)
+    rows, rank = s.shape
+    hidden = up.n // hc
+    x = torch.empty(rows, hidden, dtype=torch.float16, device=s.device)
+    check("hc_up_combine", lib().seventy_hc_up_combine(x.data_ptr(), s.contiguous().data_ptr(), up.wpk.data_ptr(),
+                                                       n.contiguous().data_ptr(), rows, rank, hc, hidden, _stream(s)))
     return x
 
 

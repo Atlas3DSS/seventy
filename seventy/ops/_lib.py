@@ -97,6 +97,8 @@ SIGNATURES = {
     "seventy_ple_conv": (_I32, [_P, _P, _P, _P, _P, _P, _P, _P, _I32, _I32, _I32, _I32, _I32, _P]),
     "seventy_ple_state": (_I32, [_P, _P, _P, _P, _P, _P, _P, _P, _I32, _I32, _I32, _I32, _I64, _P]),
     "seventy_hc_norm": (_I32, [_P, _P, _P, _I32, _I32, _I32, _F32, _P]),
+    "seventy_hc_down": (_I32, [_P, _P, _P, _P, _P, _P, _I32, _I32, _I32, _I32, _I32, _I32, _I32, _P]),
+    "seventy_hc_up_combine": (_I32, [_P, _P, _P, _P, _I32, _I32, _I32, _I32, _P]),
     "seventy_hc_act": (_I32, [_P, _P, _P, _I32, _I32, _I32, _I32, _P]),
     "seventy_hc_combine": (_I32, [_P, _P, _P, _I32, _I32, _I32, _P]),
     "seventy_hc_inject": (_I32, [_P, _P, _P, _I32, _I32, _I32, _P]),

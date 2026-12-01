@@ -584,7 +584,7 @@ __global__ void __launch_bounds__(W * 32) gguf_gemv_kernel(
     if (slot >= *num_slots) return;
     e = slot_expert[slot];
     start = slot_start[slot];
-    m = min(slot_count[slot], 8);
+    m = min(slot_count[slot], 8 * NT);
   }
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
   const int p = (lane >> 2) & 3, i = (lane & 3) + 4 * (lane >> 4);
@@ -830,7 +830,7 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
     const auto *wp = static_cast<const uint8_t *const *>(wptrs);
     const auto *wb = static_cast<const uint8_t *>(wbase);
     const auto *xh = static_cast<const half *>(x);
-    const int c = planned ? 8 : cols;
+    const int c = planned ? ((compact & 8) ? 32 : 8) : cols;
     const size_t stage_bytes = static_cast<size_t>(cols) * (k + 8) * 2;
     const bool stage = g_tune[2] ? g_tune[2] > 0 && !planned && stage_bytes <= 40 * 1024
                                  : !planned && cols >= 2 && cols <= 4 && stage_bytes <= 24 * 1024;

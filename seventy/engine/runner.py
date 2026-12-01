@@ -54,7 +54,8 @@ class ModelRunner:
 
     def capture_spec(self, max_blocks_per_seq: int, buckets: tuple[int, ...]) -> None:
         self._send(("capture_spec", max_blocks_per_seq, list(buckets)))
-        self.spec_graphs = SpecGraphs(self.model, self.drafter, self.cache, self.device, max_blocks_per_seq, buckets)
+        self.spec_graphs = SpecGraphs(self.model, self.drafter, self.cache, self.device, max_blocks_per_seq, buckets,
+                                      conf=not self.peers)
         self.spec_graphs.capture()
         for p in self.peers:
             if not p.poll(900):

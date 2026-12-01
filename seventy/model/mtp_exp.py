@@ -53,6 +53,7 @@ class ExpMtpDrafter(MtpDrafter):
         self.attn = attn
         self.head = None
         if (self.device.type == "cuda" and dtype == torch.float16 and target.lm_head_packed is not None
+                and not isinstance(target.lm_head_packed, Linear)
                 and os.environ.get("SEVENTY_MTP_HEAD", "nvfp4") != "fp16"):
             from ..nvfp4 import GemmWeight
 
@@ -96,3 +97,8 @@ class ExpMtpDrafter(MtpDrafter):
         """The greedy token of each row of MTP output streams h: the final mix, then the draft head."""
         x, _ = self.mixer(h)
         return self.target.head_top(x.to(self.dtype), 1, self.head)[0].long()
+
+    def argmax_conf(self, h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """(argmax, its probability under the draft head) of each row of MTP output streams h."""
+        x, _ = self.mixer(h)
+        return self.target.head_top_conf(x.to(self.dtype), self.head)

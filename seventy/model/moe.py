@@ -43,6 +43,10 @@ GGUF_INT8 = os.environ.get("SEVENTY_GGUF_INT8", "0") == "1"
 """GGUF experts of a decode step: by default on the exact tensor-core kernel (csrc/gguf_gemv.cu); with
 SEVENTY_GGUF_INT8=1 (engine option --gguf-int8) on llama.cpp's int8 products (csrc/gguf_mmvq.cu: gate, up, SwiGLU
 and the Q8_1 blocks of its output in one launch, then down); types neither has on the FP32 kernel of csrc/gguf.cu."""
+MTP_EXPERTS = os.environ.get("SEVENTY_MTP_EXPERTS", "model")
+"""GGUF MTP drafter's routed experts: "model" keeps the checkpoint's type; "q2_0" (engine option --mtp-experts q2_0)
+requantizes them to Q2_0 at load (requantize_q2_0): about a quarter of Q8_0's memory. The drafter only proposes
+tokens that the model verifies, so this changes how many drafts are accepted, never the output."""
 EXPERT_POOL = 8
 """GPU slots per layer and rank for copies of offloaded experts (ExpertCache), taken from the GPU share
 (memory.expert_pool)."""
@@ -350,6 +354,40 @@ def link_prefill_stage(mlps: list) -> PrefillStage | None:
     return PrefillStage(staged) if staged else None
 
 
+def requantize_q2_0(w: torch.Tensor, kind: str, k: int, chunk: int = 32) -> torch.Tensor:
+    """GGUF expert blocks w (uint8 [experts, rows, bytes per row] on the GPU, type kind, rows of k values) as Q2_0
+    blocks (uint8 [experts, rows, k / 64 * 18]): each block of 64 values gets the FP16 scale d with the least squared
+    error over the grid {-1, 0, 1, 2} * d among 17 scales from max|x| / 2 to max|x|, and codes q + 1 four to a byte, as
+    Strata quantizes its MTP drafter (github.com/Niko1221/Strata, MIT License, terminal/tools/mtp_pack.py q2_0)."""
+    from ..ops import kernels
+
+    experts, rows = w.shape[0], w.shape[1]
+    out = torch.empty(experts, rows, k // 64 * 18, dtype=torch.uint8, device=w.device)
+    factors = torch.linspace(0.5, 1.0, 17, device=w.device)
+    for e0 in range(0, experts, chunk):
+        e1 = min(experts, e0 + chunk)
+        x = kernels.gguf_dequant(w[e0:e1].reshape(-1, w.shape[2]), kind, k).float().reshape(-1, 64)
+        amax = x.abs().amax(dim=1, keepdim=True)
+        best_err = torch.full_like(amax, float("inf"))
+        best_d = torch.zeros_like(amax)
+        for f in factors:
+            d = amax * f
+            inv = torch.where(d > 0, 1.0 / torch.where(d > 0, d, torch.ones_like(d)), torch.zeros_like(d))
+            q = torch.clamp(torch.round(x * inv), -1, 2)
+            err = ((q * d - x) ** 2).sum(dim=1, keepdim=True)
+            better = err < best_err
+            best_err = torch.where(better, err, best_err)
+            best_d = torch.where(better, d, best_d)
+        d16 = best_d.half()
+        d = d16.float()
+        inv = torch.where(d > 0, 1.0 / torch.where(d > 0, d, torch.ones_like(d)), torch.zeros_like(d))
+        codes = (torch.clamp(torch.round(x * inv), -1, 2) + 1).to(torch.uint8).reshape(-1, 16, 4)
+        packed = codes[:, :, 0] | (codes[:, :, 1] << 2) | (codes[:, :, 2] << 4) | (codes[:, :, 3] << 6)
+        blocks = torch.cat((d16.view(torch.uint8).reshape(-1, 2), packed), dim=1)
+        out[e0:e1] = blocks.reshape(e1 - e0, rows, -1)
+    return out
+
+
 class MoE:
     stage = None
     stage_index = -1
@@ -430,7 +468,14 @@ class MoE:
         for name, t in experts.items():
             k, n, total = t.dims
             rows = t.data.reshape(total, n, -1)[self.e0 : self.e1]
-            self.gguf[name] = (to_device(torch.from_numpy(np.ascontiguousarray(rows)), device), t.type, k)
+            w = to_device(torch.from_numpy(np.ascontiguousarray(rows)), device)
+            if (MTP_EXPERTS == "q2_0" and self.prefix.startswith("mtp.") and t.type != "Q2_0" and k % 64 == 0
+                    and w.is_cuda):
+                self.gguf[name] = (requantize_q2_0(w, t.type, k), "Q2_0", k)
+                del w
+                torch.cuda.empty_cache()
+            else:
+                self.gguf[name] = (w, t.type, k)
         self.gate_up = self.down = ExpertStack()
         from ..ops import kernels
 
@@ -443,8 +488,9 @@ class MoE:
 
     def _gguf_call(self, x: torch.Tensor) -> torch.Tensor:
         """The MoE output with GGUF experts: up to SMALL_TOKENS tokens on the grouped GGUF kernels (GGUF_INT8): gate
-        and up into the two halves of one row, SwiGLU, down with the pair weights, moe_finish; prefill one expert
-        at a time, dequantized to FP16, on cuBLAS."""
+        and up into the two halves of one row, SwiGLU, down with the pair weights, moe_finish; prefill on the exact
+        kernel with slots of 32 pairs in plan order (moe_plan_large, as _large), or (other types) one expert at a
+        time, dequantized to FP16, on cuBLAS."""
         from ..ops import kernels
 
         t, k, n = x.shape[0], self.top_k, self.cfg.num_experts
@@ -470,6 +516,22 @@ class MoE:
                 kernels.gguf_moe(x, k, uw, ukind, hidden, plan, h[:, gw.shape[1] :])
                 kernels.gguf_moe(ops.silu_mul(h), 1, dw, dkind, width, plan, y, pair_weight=weights.reshape(-1))
             return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate)
+        if self.gguf_exact:
+            logits, gate = self._logits(x)
+            ids, weights = kernels.moe_route(logits, k, self.cfg.norm_topk_prob, experts=n)
+            shared = self.shared_down(ops.silu_mul(self.shared_gate_up(x)))
+            ids = ids.reshape(-1)
+            plan, rows, local = kernels.moe_plan_large(ids, self.e0, self.e1, 32)
+            if self.cache is not None:
+                self.cache.count_prefill(ids, self.e0)
+            m = max(1, int(local))
+            h = torch.empty(m, 2 * gw.shape[1], dtype=torch.float16, device=x.device)
+            kernels.gguf_gemv(x, gw, gkind, hidden, h[:, : gw.shape[1]], plan, row_div=k, compact=2, rows=32)
+            kernels.gguf_gemv(x, uw, ukind, hidden, h[:, gw.shape[1] :], plan, row_div=k, compact=2, rows=32)
+            y = torch.empty(m, dw.shape[1], dtype=torch.float32, device=x.device)
+            kernels.gguf_gemv(ops.silu_mul(h), dw, dkind, width, y, plan, pair_weight=weights.reshape(-1), compact=3,
+                              rows=32)
+            return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate, rows=rows)
         out = self._shared(x)
         ids, weights = self.route(x)
         ids, weights = ids.reshape(-1).long(), weights.reshape(-1)

@@ -154,6 +154,10 @@ class MtpDrafter:
         """The greedy token of each row of MTP outputs h, from the draft head (the NVFP4 copy of the LM head)."""
         return self.target.head_top(h, 1, self.head)[0].long()
 
+    def argmax_conf(self, h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """(argmax, its probability under the draft head) of each row of MTP outputs h."""
+        return self.target.head_top_conf(h, self.head)
+
     @staticmethod
     def one_row_step(tables: torch.Tensor, positions: torch.Tensor, delta: torch.Tensor, cache,
                      slots: torch.Tensor) -> StepInput:

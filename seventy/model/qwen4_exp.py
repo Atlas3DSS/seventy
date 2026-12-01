@@ -55,6 +55,9 @@ def grouped_rms_norm(x: torch.Tensor, weight: torch.Tensor, group: int, eps: flo
     return f.view(x.shape[0], -1) * weight
 
 
+HC_FUSED_ROWS = int(os.environ.get("SEVENTY_HC_FUSED_ROWS", "2"))
+
+
 class HyperConnection:
     def __init__(self, cfg: TextConfig, ckpt: Checkpoint, p: str, dtype, device, combine: bool = True):
         e = cfg.exp
@@ -70,10 +73,12 @@ class HyperConnection:
             from ..ops.kernels import DenseWeight
 
             first = torch.cat([self.down.dense] + ([self.inject.dense] if combine else []))
+            self.used = first.shape[0]
             pad = -first.shape[0] % 8
             if pad:
                 first = torch.cat((first, first.new_zeros(pad, first.shape[1])))
             self.packed = (DenseWeight(first.half()), DenseWeight(self.up.dense.half()))
+            self.counter = torch.zeros(1, dtype=torch.int32, device=device)
             self.down.dense = self.up.dense = None
             if self.inject is not None:
                 self.inject.dense = None
@@ -81,9 +86,18 @@ class HyperConnection:
 
     def __call__(self, h: torch.Tensor):
         """(block input [T, hidden] (FP16 on the GPU, FP32 on the CPU), injection weights [T, hc] FP32 or None) of the
-        streams h [T, hc x hidden] FP32. On the GPU: seventy_hc_* kernels around two products with FP16 weights and
-        FP32 sums (the dense GEMM kernel up to 64 rows, else cuBLAS tensor cores); the first product's weight (the
-        mix and injection rows) has zero rows up to a multiple of 8, so that cuBLAS takes its aligned kernels."""
+        streams h [T, hc x hidden] FP32. On the GPU: seventy_hc_norm, then for 1 or 2 rows the two products with the
+        act and combine steps in two launches (seventy_hc_down, seventy_hc_up_combine); up to 64 rows the dense GEMM
+        kernel, else cuBLAS tensor cores, between seventy_hc_act and seventy_hc_combine; FP16 weights and FP32 sums.
+        The first product's weight (the mix and injection rows) has zero rows up to a multiple of 8, so that cuBLAS
+        takes its aligned kernels."""
+        if self.packed is not None and 0 < h.shape[0] <= HC_FUSED_ROWS:
+            from ..ops import kernels
+
+            first, up = self.packed
+            n = kernels.hc_norm(h, self.norm, self.hc, self.eps)
+            s, inject = kernels.hc_down(n, first, self.used, self.rank, self.hc, self.counter)
+            return kernels.hc_up_combine(s, up, n, self.hc), inject
         if self.packed is not None and 0 < h.shape[0] <= 64:
             from ..ops import kernels
 
