@@ -1033,7 +1033,38 @@ def moe_mma(x: torch.Tensor, row_div: int, stack, plan: tuple, out: torch.Tensor
 
 GGUF_TYPE_IDS = {"Q4_0": 2, "Q4_1": 3, "Q5_0": 6, "Q5_1": 7, "Q8_0": 8, "Q2_K": 10, "Q3_K": 11, "Q4_K": 12,
                  "Q5_K": 13, "Q6_K": 14, "IQ2_XXS": 16, "IQ2_XS": 17, "IQ3_XXS": 18, "IQ1_S": 19, "IQ4_NL": 20,
-                 "IQ3_S": 21, "IQ2_S": 22, "IQ4_XS": 23, "IQ1_M": 29, "Q2_0": 42, "Q6_KP": 114}
+                 "IQ3_S": 21, "IQ2_S": 22, "IQ4_XS": 23, "IQ1_M": 29, "Q2_0": 42, "Q6_KP": 114,
+                 "Q8_0P": 108, "IQ4_NLP": 120, "Q2_0P": 142}
+
+
+def gguf_planar(rows: torch.Tensor, kind: str) -> torch.Tensor:
+    """GGUF rows (uint8 [..., rows, bytes per row]) of a type in GGUF_PLANAR repacked for the exact kernel (type
+    GGUF_PLANAR[kind]): Q6_K as gguf_q6k_planar; Q8_0, IQ4_NL and Q2_0 with the bodies of a row's blocks (the bytes
+    after d) first, then the d of each block, the row padded to a multiple of 16 bytes."""
+    lead = rows.shape[:-1]
+    flat = rows.reshape(-1, rows.shape[-1])
+    if kind == "Q6_K":
+        out = gguf_q6k_planar(flat)
+    else:
+        size = {"Q8_0": 34, "IQ4_NL": 18, "Q2_0": 18}[kind]
+        n, width = flat.shape
+        b = flat.view(n, width // size, size)
+        out = torch.cat((b[:, :, 2:].reshape(n, -1), b[:, :, :2].reshape(n, -1)), dim=1)
+        pad = -out.shape[1] % 16
+        out = torch.nn.functional.pad(out, (0, pad)) if pad else out.contiguous()
+    return out.reshape(*lead, out.shape[-1])
+
+
+def gguf_unplanar(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
+    """The GGUF rows of rows repacked by gguf_planar (kind: the repacked type), and the original type."""
+    base = next(b for b, p in GGUF_PLANAR.items() if p == kind)
+    if base == "Q6_K":
+        return gguf_q6k_blocks(rows, k), base
+    values, size = {"Q8_0": (32, 34), "IQ4_NL": (32, 18), "Q2_0": (64, 18)}[base]
+    n, nb = rows.shape[0], k // values
+    body = rows[:, : nb * (size - 2)].reshape(n, nb, size - 2)
+    d = rows[:, nb * (size - 2) : nb * size].reshape(n, nb, 2)
+    return torch.cat((d, body), dim=2).reshape(n, nb * size), base
 
 
 def gguf_q6k_planar(rows: torch.Tensor) -> torch.Tensor:
@@ -1058,15 +1089,17 @@ def gguf_q6k_blocks(planar: torch.Tensor, k: int) -> torch.Tensor:
 def gguf_dequant(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
     """FP16 [rows, k] of GGUF blocks rows (uint8 [rows, bytes per row] on the GPU, type kind) (seventy_gguf_dequant;
     Q6_KP rows go back to Q6_K first)."""
-    if kind == "Q6_KP":
-        rows, kind = gguf_q6k_blocks(rows, k), "Q6_K"
+    if kind in GGUF_PLANAR.values():
+        rows, kind = gguf_unplanar(rows, kind, k)
     out = torch.empty(rows.shape[0], k, dtype=torch.float16, device=rows.device)
     check("gguf_dequant", lib().seventy_gguf_dequant(out.data_ptr(), rows.data_ptr(), rows.shape[0], k,
                                                      GGUF_TYPE_IDS[kind], _stream(rows)))
     return out
 
 
-GGUF_MMVQ_TYPE_IDS = {k: v for k, v in GGUF_TYPE_IDS.items() if k != "Q6_KP"}
+GGUF_PLANAR = {"Q6_K": "Q6_KP", "Q8_0": "Q8_0P", "IQ4_NL": "IQ4_NLP", "Q2_0": "Q2_0P"}
+"""GGUF types that the exact kernel reads faster repacked into planes (gguf_planar), and the repacked type names."""
+GGUF_MMVQ_TYPE_IDS = {k: v for k, v in GGUF_TYPE_IDS.items() if k not in GGUF_PLANAR.values()}
 
 
 def gguf_q8_1(x: torch.Tensor) -> torch.Tensor:

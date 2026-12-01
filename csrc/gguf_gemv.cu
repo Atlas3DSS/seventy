@@ -228,7 +228,8 @@ struct GQ6_KP {
   static __host__ __device__ __forceinline__ int64_t row_bytes(int k) { return (k / 256 * 210 + 15) / 16 * 16; }
   static __device__ __forceinline__ Lane lane(int p) { return GQ6_K::lane(p); }
   static __device__ __forceinline__ int koff(int b, int r, const Lane &l) { return GQ6_K::koff(b, r, l); }
-  static __device__ __forceinline__ Raw load(const uint8_t *row, int b, const Lane &l, int nb) {
+  static __device__ __forceinline__ Raw load(const uint8_t *row, int b, const Lane &l, int k) {
+    const int nb = k / 256;
     Raw raw;
     const uint4 *ql = reinterpret_cast<const uint4 *>(row + b * 128 + 32 * l.p);
     const uint4 *qh = reinterpret_cast<const uint4 *>(row + nb * 128 + b * 64 + 32 * (l.p >> 1));
@@ -646,6 +647,86 @@ struct GQ2_0 {
 };
 
 
+/*
+ * Q8_0P, IQ4_NLP, Q2_0P: Q8_0, IQ4_NL and Q2_0 rows repacked at load (seventy.ops.kernels.gguf_planar): the bodies of
+ * the row's blocks (the bytes after d) first, then the d of each block, the row padded to 16 bytes. Same values; a
+ * unit's bodies come in 16-byte loads. Decoded as the original type.
+ */
+template <class B, int kBody>
+struct GPlanarHeadD {
+  static constexpr int kValues = B::kValues, kBytes = B::kBytes, kSubs = B::kSubs;
+  static constexpr bool kMin = false;
+  static constexpr int kGrid = 0;
+  static constexpr bool kMid = B::kMid;
+  static constexpr bool kPlanar = true;
+  using Lane = typename B::Lane;
+  using Raw = typename B::Raw;
+  static __host__ __device__ __forceinline__ int64_t row_bytes(int k) {
+    return (static_cast<int64_t>(k / kValues) * (kBody + 2) + 15) / 16 * 16;
+  }
+  static __device__ __forceinline__ Lane lane(int p) { return B::lane(p); }
+  static __device__ __forceinline__ int koff(int b, int r, const Lane &l) { return B::koff(b, r, l); }
+  static __device__ __forceinline__ const uint16_t *dptr(const uint8_t *row, int k, int bi) {
+    return reinterpret_cast<const uint16_t *>(row + static_cast<int64_t>(k / kValues) * kBody) + bi;
+  }
+  static __device__ __forceinline__ void scales(const Raw &raw, const Lane &l, float (&s)[2][kSubs],
+                                                float (&mn)[2][kSubs]) {
+    B::scales(raw, l, s, mn);
+  }
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
+    B::decode(raw, l, r, a, grid);
+  }
+};
+
+struct GQ8_0P : GPlanarHeadD<GQ8_0, 32> {
+  static __device__ __forceinline__ Raw load(const uint8_t *row, int b, const Lane &l, int k) {
+    Raw raw;
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+      const int bi = 8 * b + 2 * l.p + r;
+      const uint4 *body = reinterpret_cast<const uint4 *>(row + bi * 32);
+      const uint4 q0 = __ldg(body), q1 = __ldg(body + 1);
+      const uint32_t w[8] = {q0.x, q0.y, q0.z, q0.w, q1.x, q1.y, q1.z, q1.w};
+#pragma unroll
+      for (int i = 0; i < 8; ++i) raw.q[r][i] = w[i];
+      raw.d[r] = __ldg(dptr(row, k, bi));
+    }
+    return raw;
+  }
+};
+
+struct GIQ4_NLP : GPlanarHeadD<GIQ4_NL, 16> {
+  static __device__ __forceinline__ Raw load(const uint8_t *row, int b, const Lane &l, int k) {
+    Raw raw;
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+      const int bi = 8 * b + 2 * l.p + r;
+      const uint4 q = __ldg(reinterpret_cast<const uint4 *>(row + bi * 16));
+      raw.q[r][0] = q.x;
+      raw.q[r][1] = q.y;
+      raw.q[r][2] = q.z;
+      raw.q[r][3] = q.w;
+      raw.d[r] = __ldg(dptr(row, k, bi));
+    }
+    return raw;
+  }
+};
+
+struct GQ2_0P : GPlanarHeadD<GQ2_0, 16> {
+  static __device__ __forceinline__ Raw load(const uint8_t *row, int b, const Lane &l, int k) {
+    Raw raw;
+    const int bi = 4 * b + l.p;
+    const uint4 q = __ldg(reinterpret_cast<const uint4 *>(row + bi * 16));
+    raw.q[0] = q.x;
+    raw.q[1] = q.y;
+    raw.q[2] = q.z;
+    raw.q[3] = q.w;
+    raw.d = __ldg(dptr(row, k, bi));
+    return raw;
+  }
+};
+
 template <class F>
 __host__ __device__ __forceinline__ int64_t format_row_bytes(int k) {
   if constexpr (F::kPlanar) {
@@ -658,7 +739,7 @@ __host__ __device__ __forceinline__ int64_t format_row_bytes(int k) {
 template <class F>
 __device__ __forceinline__ typename F::Raw format_load(const uint8_t *row, int b, const typename F::Lane &l, int k) {
   if constexpr (F::kPlanar) {
-    return F::load(row, b, l, k / 256);
+    return F::load(row, b, l, k);
   } else {
     return F::load(row, b, l);
   }
@@ -935,6 +1016,9 @@ int gemv_dispatch(int type, Fn &&f) {
     case 13: f(GQ5_K{}); return SEVENTY_OK;
     case 14: f(GQ6_K{}); return SEVENTY_OK;
     case 114: f(GQ6_KP{}); return SEVENTY_OK;
+    case 108: f(GQ8_0P{}); return SEVENTY_OK;
+    case 120: f(GIQ4_NLP{}); return SEVENTY_OK;
+    case 142: f(GQ2_0P{}); return SEVENTY_OK;
     case 18: f(GIQ3_XXS{}); return SEVENTY_OK;
     case 20: f(GIQ4_NL{}); return SEVENTY_OK;
     case 21: f(GIQ3_S{}); return SEVENTY_OK;

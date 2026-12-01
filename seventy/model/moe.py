@@ -485,6 +485,12 @@ class MoE:
             for _, kind, k in self.gguf.values())
         self.gguf_exact = not self.gguf_int8 and torch.device(device).type == "cuda" and all(
             kernels.gguf_gemv_fits(kind, k) for _, kind, k in self.gguf.values())
+        if self.gguf_exact:
+            for name, (w, kind, k) in list(self.gguf.items()):
+                if kind in kernels.GGUF_PLANAR:
+                    self.gguf[name] = (kernels.gguf_planar(w, kind), kernels.GGUF_PLANAR[kind], k)
+                    del w
+            torch.cuda.empty_cache()
 
     def _gguf_call(self, x: torch.Tensor) -> torch.Tensor:
         """The MoE output with GGUF experts: up to SMALL_TOKENS tokens on the grouped GGUF kernels (GGUF_INT8): gate

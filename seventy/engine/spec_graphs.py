@@ -184,7 +184,7 @@ class SpecGraphs:
         self.model.commit(step, self.cache, stash, (n + 1).int())
         out = self.drafter.run(new.reshape(-1), cap[self.layers[0]], step, self.cache)
         h = out[torch.arange(b, device=dev) * v + n]
-        tok, conf = self.drafter.argmax_conf(h)
+        tok, conf = self.drafter.argmax_conf(h, full=True)
         st = self.chain_state.get(b)
         if st is None:
             st = self.chain_state[b] = {"h": torch.zeros_like(h), "pos": torch.zeros(b, dtype=torch.long, device=dev),

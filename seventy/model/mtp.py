@@ -77,11 +77,13 @@ def _nvfp4_head(w, rows: int = 1024):
     return nvfp4.pack_for_gemm(parts)
 
 
-DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "subset")
-"""The MTP draft head of a GGUF model: "subset" (default) computes the draft logits over the 106,299 tokens of the
-draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset Strata ships: English, code and whole scripts such as
-the CJK ones; github.com/Niko1221/Strata, MIT License) on those rows of the LM head; "full" over the whole vocabulary.
-A token outside the subset is never drafted; the output does not change."""
+DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "full")
+"""The MTP draft head of a GGUF model: "full" (default) over the whole vocabulary; "subset" computes the later drafts
+of a step over the 106,299 tokens of the draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset Strata ships:
+English, code and whole scripts such as the CJK ones; github.com/Niko1221/Strata, MIT License) on those rows of the LM
+head (the first draft stays on the whole vocabulary). A token outside the subset is never drafted; the output does not
+change. On the Flash-Next Coder (one V100) subset was 3 % faster on repetitive text and 4 % slower on open-ended
+text: the subset's probabilities read high, so drafting goes on longer."""
 
 
 def draft_vocab_head(target):
@@ -187,8 +189,11 @@ class MtpDrafter:
             return self.target.head_top_conf(h, self.head, self.vocab_ids)[0]
         return self.target.head_top(h, 1, self.head)[0].long()
 
-    def argmax_conf(self, h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """(argmax, its probability under the draft head) of each row of MTP outputs h."""
+    def argmax_conf(self, h: torch.Tensor, full: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
+        """(argmax, its probability under the draft head) of each row of MTP outputs h; full: over the whole
+        vocabulary on the target's LM head (the first draft of a step, the one most often accepted)."""
+        if full and self.vocab_ids is not None:
+            return self.target.head_top_conf(h)
         return self.target.head_top_conf(h, self.head, self.vocab_ids)
 
     @staticmethod
