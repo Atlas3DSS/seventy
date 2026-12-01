@@ -606,14 +606,15 @@ def test_a_folder_with_missing_weight_files_is_not_ready(tmp_path):
 
 
 def test_gguf_gpu_bytes_counts_the_blocks_that_stay_on_the_gpu():
-    """Experts, projections (the Gated DeltaNet output projection too), the embedding table and the output head as
-    stored; norms at FP16; the PLE table in host memory; a tied head as a second copy of the embedding table."""
+    """Experts, projections (the Gated DeltaNet output projection too) and the output head as stored; norms at FP16;
+    the PLE table and a block-quantized embedding table in host memory; a tied head as a GPU copy of the embedding
+    table."""
     q = memory.gguf_gpu_bytes
     gpu, host = q([("blk.0.ffn_up_exps.weight", (256, 8, 4), "Q4_K"), ("blk.0.attn_qkv.weight", (256, 64), "Q8_0"),
                    ("blk.0.ssm_out.weight", (256, 64), "Q8_0"), ("blk.0.attn_norm.weight", (256,), "F32"),
                    ("token_embd.weight", (256, 100), "Q8_0"), ("output.weight", (256, 100), "Q6_K"),
                    ("per_layer_token_embd.weight", (256, 10), "Q8_0")])
-    assert host == 10 * 8 * 34
-    assert gpu == 32 * 144 + 64 * 8 * 34 + 64 * 8 * 34 + 2 * 256 + 100 * 8 * 34 + 100 * 210
-    tied, _ = q([("token_embd.weight", (256, 100), "Q8_0")])
-    assert tied == 2 * 100 * 8 * 34
+    assert host == 10 * 8 * 34 + 100 * 8 * 34
+    assert gpu == 32 * 144 + 64 * 8 * 34 + 64 * 8 * 34 + 2 * 256 + 100 * 210
+    tied, tied_host = q([("token_embd.weight", (256, 100), "Q8_0")])
+    assert (tied, tied_host) == (100 * 8 * 34, 100 * 8 * 34)

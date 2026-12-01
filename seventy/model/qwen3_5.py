@@ -247,15 +247,27 @@ class Layer:
         self.post_norm = _norm_weight(ckpt, f"{p}.post_attention_layernorm.weight", device, 1.0)
 
 
+EMBED_HOST = os.environ.get("SEVENTY_EMBED_HOST", "1") == "1"
+"""A GGUF model's block-quantized embedding table stays in page-locked host memory (SEVENTY_EMBED_HOST): a step
+reads only its tokens' rows, through the same pointer, and the GPU memory goes to the KV cache."""
+
+
 def load_embedding(ckpt, module: str, v0: int, v1: int, dtype: torch.dtype, device) -> tuple:
     """(embed, embed_gguf): this rank's rows v0 .. v1 - 1 of the embedding table in dtype, or, for a GGUF checkpoint
-    whose table is block-quantized and a GPU in FP16, (None, (its rows in GGUF blocks on the GPU, type, hidden size))
-    for kernels.gguf_gather, which dequantizes the rows of the tokens of each step."""
+    whose table is block-quantized and a GPU in FP16, (None, (its rows in GGUF blocks, type, hidden size)) for
+    kernels.gguf_gather, which dequantizes the rows of the tokens of each step: in page-locked host memory with
+    EMBED_HOST, else on the GPU."""
     part = None
     if hasattr(ckpt, "gguf_part") and torch.device(device).type == "cuda" and dtype == torch.float16:
         part = ckpt.gguf_part(module, rows=(v0, v1))
     if part is not None and part[2] % 8 == 0 and part[2] // 8 <= 1024:
         data, kind, dim = part
+        if EMBED_HOST:
+            from .. import pinned
+
+            rows = pinned.empty(data.shape)
+            rows.numpy()[:] = data
+            return None, (rows, kind, dim)
         return None, (to_device(torch.from_numpy(data), device), kind, dim)
     return to_device(_to_dtype(ckpt.rows(f"{module}.weight", v0, v1), dtype), device), None
 

@@ -347,8 +347,8 @@ def routed_expert_bytes(path: str | Path) -> int:
 
 def gguf_gpu_bytes(tensors) -> tuple[int, int]:
     """(GPU bytes, host bytes) of GGUF tensors (name, dims, type) as the engine keeps them: routed experts, the
-    embedding table, the output head and the block-quantized projections in their blocks (as stored), the PLE table
-    in host memory, and the rest at FP16 (norms and F32, F16 or BF16 tensors). Without an output head (tied
+    output head and the block-quantized projections in their blocks (as stored), the PLE table and a block-quantized
+    embedding table in host memory, and the rest at FP16 (norms and F32, F16 or BF16 tensors). Without an output head (tied
     embeddings) the head is a second copy of the embedding table."""
     from .gguf import BLOCKS
 
@@ -361,7 +361,8 @@ def gguf_gpu_bytes(tensors) -> tuple[int, int]:
             values *= d
         per, size = BLOCKS.get(kind, (1, 2))
         stored = values // per * size
-        if name.startswith("per_layer_token_embd"):
+        if name.startswith("per_layer_token_embd") or (name == "token_embd.weight" and kind not in ("F32", "F16", "BF16")
+                                                        and dims[0] % 8 == 0 and dims[0] <= 8192):
             host += stored
         elif "_exps" in name or (kind not in ("F32", "F16", "BF16") and len(dims) == 2):
             gpu += stored
