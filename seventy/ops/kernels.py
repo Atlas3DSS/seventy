@@ -1556,6 +1556,11 @@ def qsa_select(q: torch.Tensor, pooled: torch.Tensor, block_tables: torch.Tensor
 
 QSA_SPLIT_POSITIONS = 32
 QSA_BLOCKS = 160
+QSA_STEP_ROWS = 8
+QSA_STEP_POSITIONS = 64
+"""Steps of up to QSA_STEP_ROWS rows (decode, verify, MTP) split each row's selection into parts of
+QSA_STEP_POSITIONS entries whatever the number of rows, so that a row's attention sums are the same in any such step
+(a speculative verify then gives the tokens of plain greedy decoding)."""
 
 
 def qsa_attention(q: torch.Tensor, qkv: torch.Tensor, k_cache, v_cache, k_scale, v_scale, sel: torch.Tensor,
@@ -1564,7 +1569,8 @@ def qsa_attention(q: torch.Tensor, qkv: torch.Tensor, k_cache, v_cache, k_scale,
                   merge=None) -> torch.Tensor:
     """Attention of each query row of q FP16 [rows, hq, 256] over its selected positions sel, times sigmoid of the
     gate in qkv: FP16 [rows, hq * 256] (seventy_qsa_attention, then seventy_attention_combine). By default a row's
-    selection splits into parts of QSA_SPLIT_POSITIONS entries while the launch has fewer than QSA_BLOCKS blocks.
+    selection splits into parts of QSA_STEP_POSITIONS entries in steps of up to QSA_STEP_ROWS rows, else of
+    QSA_SPLIT_POSITIONS entries while the launch has fewer than QSA_BLOCKS blocks.
     With a split KV cache (kv_split > 1): attention over the rank's share of the positions only, and the result is
     merge(workspace, qkv, rows, hq, splits), which merges the shares of the group's ranks."""
     _expect(q, "q", torch.float16)
@@ -1572,7 +1578,10 @@ def qsa_attention(q: torch.Tensor, qkv: torch.Tensor, k_cache, v_cache, k_scale,
     hkv = k_cache.shape[2]
     if splits is None:
         entries = -(-sel.shape[1] // kv_split)
-        splits = max(1, min(-(-entries // QSA_SPLIT_POSITIONS), -(-QSA_BLOCKS // (rows * hkv))))
+        if rows <= QSA_STEP_ROWS:
+            splits = max(1, -(-entries // QSA_STEP_POSITIONS))
+        else:
+            splits = max(1, min(-(-entries // QSA_SPLIT_POSITIONS), -(-QSA_BLOCKS // (rows * hkv))))
     ws = torch.empty(rows * hq * splits * (d + 2), dtype=torch.float32, device=q.device)
     po = ws[: rows * hq * splits * d]
     pml = ws[rows * hq * splits * d :]
@@ -1632,6 +1641,28 @@ def ple_gather(ids: torch.Tensor, h0: int, h1: int, packed: torch.Tensor, scales
                                                  packed.data_ptr(), scales.data_ptr(), row_base, dim, global_scale,
                                                  _stream(ids)))
     return out
+
+
+def ple_gate(key: torch.Tensor, value: torch.Tensor, h: torch.Tensor, norm_key: torch.Tensor,
+             norm_query: torch.Tensor, norm_conv: torch.Tensor, hc: int, eps: float
+             ) -> tuple[torch.Tensor, torch.Tensor]:
+    """(gated, normed) FP32 [rows, hc * hidden] of the PLE block (seventy_ple_gate): key FP16 [rows, hc * hidden],
+    value FP16 [rows, hidden], streams h FP32 [rows, hc * hidden], the norm weights FP32 [hc * hidden] (1 + w)."""
+    _expect(key, "key", torch.float16)
+    _expect(value, "value", torch.float16)
+    _expect(h, "h", torch.float32)
+    rows, width = h.shape
+    hidden = width // hc
+    if key.shape != (rows, width) or value.shape != (rows, hidden) or any(
+            n.numel() != width for n in (norm_key, norm_query, norm_conv)):
+        raise ValueError("ple_gate: key [rows, hc * hidden], value [rows, hidden], norms [hc * hidden]")
+    gated = torch.empty(rows, width, dtype=torch.float32, device=h.device)
+    normed = torch.empty_like(gated)
+    check("ple_gate", lib().seventy_ple_gate(gated.data_ptr(), normed.data_ptr(), key.contiguous().data_ptr(),
+                                             value.contiguous().data_ptr(), h.contiguous().data_ptr(),
+                                             norm_key.contiguous().data_ptr(), norm_query.contiguous().data_ptr(),
+                                             norm_conv.contiguous().data_ptr(), rows, hc, hidden, eps, _stream(h)))
+    return gated, normed
 
 
 def ple_conv(x: torch.Tensor, xn: torch.Tensor, state: torch.Tensor, w: torch.Tensor, slots_t: torch.Tensor,

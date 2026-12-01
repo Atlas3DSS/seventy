@@ -302,22 +302,27 @@ class PLE:
             emb = par.all_reduce(emb)
         else:
             emb = part
-        key = grouped_rms_norm(g["key"](emb).float(), self.norm_key, self.hidden, self.eps)
-        value = g["value"](emb).float()
-        query = grouped_rms_norm(h, self.norm_query, self.hidden, self.eps)
-        rows = emb.shape[0]
-        if shard is not None:
-            r0, r1, gather = shard
-            k = torch.zeros(h.shape[0], key.shape[1], dtype=key.dtype, device=key.device)
-            k[: r1 - r0] = key[r0:r1]
-            key = k
-        gate = (key.view(-1, self.hc, self.hidden) * query.view(-1, self.hc, self.hidden)).sum(-1)
-        if shard is not None:
-            gate = gather(gate)
-        gate = gate[:, :, None] / math.sqrt(self.hidden)
-        gate = gate.abs().clamp_min(1e-6).sqrt() * gate.sign()
-        gated = (torch.sigmoid(gate) * value[:, None, :]).reshape(rows, -1).contiguous()
-        normed = grouped_rms_norm(gated, self.norm_conv, self.hidden, self.eps).contiguous()
+        key16, value16 = g["key"](emb), g["value"](emb)
+        if shard is None and key16.dtype == torch.float16 and value16.dtype == torch.float16:
+            gated, normed = kernels.ple_gate(key16, value16, h, self.norm_key, self.norm_query, self.norm_conv,
+                                             self.hc, self.eps)
+        else:
+            key = grouped_rms_norm(key16.float(), self.norm_key, self.hidden, self.eps)
+            value = value16.float()
+            query = grouped_rms_norm(h, self.norm_query, self.hidden, self.eps)
+            rows = emb.shape[0]
+            if shard is not None:
+                r0, r1, gather = shard
+                k = torch.zeros(h.shape[0], key.shape[1], dtype=key.dtype, device=key.device)
+                k[: r1 - r0] = key[r0:r1]
+                key = k
+            gate = (key.view(-1, self.hc, self.hidden) * query.view(-1, self.hc, self.hidden)).sum(-1)
+            if shard is not None:
+                gate = gather(gate)
+            gate = gate[:, :, None] / math.sqrt(self.hidden)
+            gate = gate.abs().clamp_min(1e-6).sqrt() * gate.sign()
+            gated = (torch.sigmoid(gate) * value[:, None, :]).reshape(rows, -1).contiguous()
+            normed = grouped_rms_norm(gated, self.norm_conv, self.hidden, self.eps).contiguous()
         out = kernels.ple_conv(gated, normed, cache.ple_conv[index], self.conv, step.state_slots_t,
                                step.query_start_t, step.context_lens_t, self.taps, self.dilation)
         if stash is not None:

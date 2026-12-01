@@ -118,3 +118,31 @@ def test_dense_gemm_fp8_wk_splits_agree(m, warps, splits):
     half_out = kernels.dense_gemm(x, q, out_fp32=False, fp8_config=(warps, splits))
     assert torch.equal(half_out, got.half())
     assert not kernels._tile_counters(x.device, 1).any()
+
+
+@pytest.mark.parametrize("rows", [1, 5, 300])
+def test_ple_gate_matches_fp64(rows):
+    """kernels.ple_gate (one block per row) against the PLE block's PyTorch expression in FP64."""
+    import math
+
+    from seventy.ops import kernels
+
+    hc, hidden, eps = 4, 2560, 1e-6
+    g = torch.Generator().manual_seed(rows)
+    key = (torch.randn(rows, hc * hidden, generator=g) * 2).half()
+    value = torch.randn(rows, hidden, generator=g).half()
+    h = torch.randn(rows, hc * hidden, generator=g) * 3
+    nk, nq, nc = (1 + torch.randn(hc * hidden, generator=g) * 0.1 for _ in range(3))
+    gated, normed = kernels.ple_gate(key.cuda(), value.cuda(), h.cuda(), nk.cuda(), nq.cuda(), nc.cuda(), hc, eps)
+
+    def rms(x, w):
+        f = x.view(rows, hc, hidden)
+        return (f * torch.rsqrt(f.pow(2).mean(-1, keepdim=True) + eps)).reshape(rows, -1) * w
+
+    k64, q64 = rms(key.double(), nk.double()), rms(h.double(), nq.double())
+    gate = (k64.view(rows, hc, hidden) * q64.view(rows, hc, hidden)).sum(-1)[:, :, None] / math.sqrt(hidden)
+    gate = gate.abs().clamp_min(1e-6).sqrt() * gate.sign()
+    want_g = (torch.sigmoid(gate) * value.double()[:, None, :]).reshape(rows, -1)
+    want_n = rms(want_g, nc.double())
+    torch.testing.assert_close(gated.double().cpu(), want_g, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(normed.double().cpu(), want_n, rtol=1e-5, atol=1e-5)

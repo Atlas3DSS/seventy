@@ -355,3 +355,36 @@ def test_rope_cos_sin_matches_torch_bitwise():
     cos, sin = kernels.rope_cos_sin(wide, axis, inv, 1.0)
     angles = wide.to(torch.float32)[axis].T * inv
     assert torch.equal(cos, torch.cos(angles)) and torch.equal(sin, torch.sin(angles))
+
+
+@pytest.mark.parametrize("int8", [False, True])
+def test_qsa_attention_rows_do_not_depend_on_the_step(int8):
+    """In steps of up to QSA_STEP_ROWS rows, each row's attention is the same bit for bit whether it runs alone or
+    with other rows (its selection splits the same way): a speculative verify gives the plain greedy tokens."""
+    from seventy.ops import kernels
+
+    g = torch.Generator().manual_seed(int(int8))
+    dev = "cuda"
+    rows, width, total, hq, hkv = 6, 2051, 2400, 24, 2
+    blocks = -(-total // BS)
+    table = torch.randperm(blocks + 5, generator=g)[:blocks].int().to(dev)
+    nblk = blocks + 6
+    sel = torch.stack([torch.randperm(total, generator=g)[:width].sort().values.int() for _ in range(rows)]).to(dev)
+    if int8:
+        k_cache = torch.randint(-127, 128, (nblk, BS, hkv, D), generator=g, dtype=torch.int8).to(dev)
+        v_cache = torch.randint(-127, 128, (nblk, BS, hkv, D), generator=g, dtype=torch.int8).to(dev)
+        k_scale = (torch.rand(nblk, BS, hkv, generator=g) * 0.02 + 0.005).to(dev)
+        v_scale = (torch.rand(nblk, BS, hkv, generator=g) * 0.02 + 0.005).to(dev)
+    else:
+        k_cache = torch.randn(nblk, BS, hkv, D, generator=g).half().to(dev)
+        v_cache = torch.randn(nblk, BS, hkv, D, generator=g).half().to(dev)
+        k_scale = v_scale = None
+    qa = torch.randn(rows, hq, D, generator=g).half().to(dev)
+    qkv = torch.randn(rows, hq * 2 * D, generator=g).half().to(dev)
+    qs_all = torch.tensor([0, rows], dtype=torch.int32, device=dev)
+    qs_one = torch.tensor([0, 1], dtype=torch.int32, device=dev)
+    all_rows = kernels.qsa_attention(qa, qkv, k_cache, v_cache, k_scale, v_scale, sel, table[None], qs_all, 1 / 16)
+    for i in range(rows):
+        one = kernels.qsa_attention(qa[i : i + 1], qkv[i : i + 1], k_cache, v_cache, k_scale, v_scale, sel[i : i + 1],
+                                    table[None], qs_one, 1 / 16)
+        assert torch.equal(one[0], all_rows[i])

@@ -21,6 +21,12 @@
  * seventy_ple_state: after the step, the token state (last n - 1 tokens) and the convolution state of each
  * sequence with new tokens: of its first lens[b] new tokens when lens is given (after a speculative verify, the
  * accepted rows), else of all of them.
+ *
+ * seventy_ple_gate: the gate of the PLE block for each row t, one block per row (the same sums in the same order
+ * for any number of rows): per stream c of hc, the RMS-normed key (FP16 key [T, hc * hidden] times norm_key) and the
+ * RMS-normed streams h (FP32 [T, hc * hidden] times norm_query) give g = (their dot product) / sqrt(hidden), then
+ * gate = sign(g) sqrt(max(|g|, 1e-6)); gated[t, c, j] = sigmoid(gate) value[t, j] (value FP16 [T, hidden]) and normed
+ * = its RMS norm per stream times norm_conv, both FP32 [T, hc * hidden] (seventy.model.qwen4_exp.PLE).
  */
 
 namespace seventy {
@@ -154,8 +160,82 @@ __global__ void ple_state_kernel(int64_t *tok_state, float *conv_state, const in
   }
 }
 
+constexpr int kPleGateStreams = 8;
+
+__global__ void __launch_bounds__(256) ple_gate_kernel(float *gated, float *normed, const half *key, const half *value,
+                                                       const float *h, const float *norm_key, const float *norm_query,
+                                                       const float *norm_conv, int hc, int hidden, float eps) {
+  __shared__ float part[8][3 * kPleGateStreams + 1];
+  __shared__ float sg[kPleGateStreams], rn[kPleGateStreams];
+  const int t = blockIdx.x, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+  const int64_t base = static_cast<int64_t>(t) * hc * hidden;
+  float sums[3 * kPleGateStreams + 1];
+#pragma unroll
+  for (int i = 0; i < 3 * kPleGateStreams + 1; ++i) sums[i] = 0.0f;
+#pragma unroll
+  for (int c = 0; c < kPleGateStreams; ++c) {
+    if (c >= hc) break;
+    for (int j = tid; j < hidden; j += blockDim.x) {
+      const int at = c * hidden + j;
+      const float k = __half2float(key[base + at]), x = h[base + at];
+      sums[3 * c] = fmaf(k, k, sums[3 * c]);
+      sums[3 * c + 1] = fmaf(x, x, sums[3 * c + 1]);
+      sums[3 * c + 2] = fmaf(k * norm_key[at], x * norm_query[at], sums[3 * c + 2]);
+    }
+  }
+  for (int j = tid; j < hidden; j += blockDim.x) {
+    const float v = __half2float(value[static_cast<int64_t>(t) * hidden + j]);
+    sums[3 * kPleGateStreams] = fmaf(v, v, sums[3 * kPleGateStreams]);
+  }
+#pragma unroll
+  for (int i = 0; i < 3 * kPleGateStreams + 1; ++i) {
+    const float r = warp_sum(sums[i]);
+    if (lane == 0) part[warp][i] = r;
+  }
+  __syncthreads();
+  if (tid < hc) {
+    const int warps = blockDim.x >> 5;
+    float sk = 0.0f, sq = 0.0f, sd = 0.0f, sv = 0.0f;
+    for (int w = 0; w < warps; ++w) {
+      sk += part[w][3 * tid];
+      sq += part[w][3 * tid + 1];
+      sd += part[w][3 * tid + 2];
+      sv += part[w][3 * kPleGateStreams];
+    }
+    const float g = rsqrtf(sk / hidden + eps) * rsqrtf(sq / hidden + eps) * sd / sqrtf(static_cast<float>(hidden));
+    const float m = sqrtf(fmaxf(fabsf(g), 1e-6f));
+    const float gate = g > 0.0f ? m : g < 0.0f ? -m : 0.0f;
+    const float s = 1.0f / (1.0f + expf(-gate));
+    sg[tid] = s;
+    rn[tid] = rsqrtf(s * s * sv / hidden + eps);
+  }
+  __syncthreads();
+  for (int c = 0; c < hc; ++c)
+    for (int j = tid; j < hidden; j += blockDim.x) {
+      const int at = c * hidden + j;
+      const float v = sg[c] * __half2float(value[static_cast<int64_t>(t) * hidden + j]);
+      gated[base + at] = v;
+      normed[base + at] = v * rn[c] * norm_conv[at];
+    }
+}
+
 }  // namespace
 }  // namespace seventy
+
+SEVENTY_API int seventy_ple_gate(float *gated, float *normed, const void *key, const void *value, const float *h,
+                                 const float *norm_key, const float *norm_query, const float *norm_conv, int rows,
+                                 int hc, int hidden, float eps, cudaStream_t stream) {
+  using namespace seventy;
+  if (gated == nullptr || normed == nullptr || key == nullptr || value == nullptr || h == nullptr ||
+      norm_key == nullptr || norm_query == nullptr || norm_conv == nullptr || rows < 0 || hc < 1 ||
+      hc > kPleGateStreams || hidden < 1)
+    return SEVENTY_ERR_INVALID_ARGUMENT;
+  if (rows == 0) return SEVENTY_OK;
+  ple_gate_kernel<<<rows, 256, 0, stream>>>(gated, normed, static_cast<const half *>(key),
+                                            static_cast<const half *>(value), h, norm_key, norm_query, norm_conv, hc,
+                                            hidden, eps);
+  return launch_status();
+}
 
 SEVENTY_API int seventy_ple_ids(int64_t *ids, const int64_t *tokens, const int64_t *state, const int *slots,
                                 const int *query_start, const int *context_lens, int num_seqs, int tokens_n, int n,

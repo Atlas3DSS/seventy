@@ -21,7 +21,9 @@
  * memory (L1 cached); activation rows past the product's rows read row 0 and their columns are not written. Thread
  * (p, i) holds the sums of weight rows r = (i & 1) + 4 (i >> 2) and r + 2 of each tile for activation rows
  * (j & 1) + 2 ((i >> 1) & 1) + 4 (j >> 2), j = 0 .. 7; the scales of those rows come from the lanes that decoded them
- * (shuffles).
+ * (shuffles). The block shape (warps on the steps, groups of rows) follows the format and k only, never the number of
+ * activation rows up to 8, so each row's sums come out the same in any step (staging the activations in shared
+ * memory keeps the shape).
  *
  * The block formats are ggml's (ggml-common.h and ggml-quants.c of llama.cpp, MIT License, Copyright (c) 2023-2026
  * The ggml authors).
@@ -1310,13 +1312,14 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
     const auto *xh = static_cast<const half *>(x);
     const int c = planned ? ((compact & 8) ? 32 : 8) : cols;
     const size_t stage_bytes = static_cast<size_t>(cols) * (k + 8) * 2;
-    const bool stage = g_tune[2] ? g_tune[2] > 0 && !planned && stage_bytes <= 40 * 1024
-                                 : !planned && cols >= 2 && cols <= 4 && stage_bytes <= 24 * 1024;
     (void)g_tune[3];
     const int slot_blocks = g_tune[5] > 0 ? g_tune[5] : (compact & 8) ? max_slots : 8;
     const bool tail = F::kValues < 256 && k % 256;
-    const bool short_rows = g_tune[6] ? g_tune[6] == 1 : (k + 255) / 256 <= 4 && !stage;
-    const bool mid_rows = !short_rows && !stage && !tail && (g_tune[6] ? g_tune[6] == 2 : F::kMid);
+    const bool short_rows = g_tune[6] ? g_tune[6] == 1 : (k + 255) / 256 <= 4;
+    const bool mid_rows = !short_rows && !tail && (g_tune[6] ? g_tune[6] == 2 : F::kMid);
+    const bool stage = !short_rows && !mid_rows &&
+                       (g_tune[2] ? g_tune[2] > 0 && !planned && stage_bytes <= 40 * 1024
+                                  : !planned && cols >= 2 && cols <= 4 && stage_bytes <= 24 * 1024);
     const int groups = short_rows ? 4 : mid_rows ? 2 : 1;
     const dim3 grid(((n + 7) / 8 + groups - 1) / groups, planned ? min(max_slots, slot_blocks) : 1);
 #define SEVENTY_LAUNCH(NT, ST, PRE)                                                                                 \
