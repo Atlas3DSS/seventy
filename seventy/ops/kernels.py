@@ -1230,6 +1230,26 @@ def gguf_gemv(x: torch.Tensor, weight: torch.Tensor, kind: str, k: int, out: tor
     return out
 
 
+def row_top_conf(logits: torch.Tensor, counters: torch.Tensor, blocks: int = 32) -> tuple[torch.Tensor, torch.Tensor]:
+    """(argmax int32 [rows] (ties: the lower index), its softmax probability FP32 [rows]) of logits FP32 [rows, n]
+    (rows may be strided) in one launch (seventy_row_top_conf). counters: int32 [>= rows] zeros, made before any
+    graph capture, that the call leaves at zero."""
+    _expect(logits, "logits", torch.float32)
+    if logits.stride(1) != 1:
+        logits = logits.contiguous()
+    rows, n = logits.shape
+    if counters.numel() < rows:
+        raise ValueError(f"row_top_conf takes {counters.numel()} rows at most here, not {rows}")
+    dev = logits.device
+    idx = torch.empty(rows, dtype=torch.int32, device=dev)
+    conf = torch.empty(rows, dtype=torch.float32, device=dev)
+    part = torch.empty(rows, blocks, 3, dtype=torch.float32, device=dev)
+    check("row_top_conf", lib().seventy_row_top_conf(idx.data_ptr(), conf.data_ptr(), part.data_ptr(),
+                                                     counters.data_ptr(), logits.data_ptr(), logits.stride(0), rows,
+                                                     n, blocks, _stream(logits)))
+    return idx, conf
+
+
 def gguf_gather(ids: torch.Tensor, h0: int, h1: int, rows: torch.Tensor, row_base: int, dim: int,
                 kind: str) -> torch.Tensor:
     """FP16 [tokens, (h1 - h0) * dim] rows ids[:, h0:h1] - row_base of a GGUF table rows (uint8 [rows, bytes], for

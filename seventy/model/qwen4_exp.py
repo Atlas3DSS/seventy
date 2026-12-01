@@ -40,8 +40,8 @@ from ..upload import to_device
 from .layers import Linear, Source, _to_dtype
 from ..split import balanced, head_split, kv_groups
 from .moe import MoE, link_prefill_stage
-from .qwen3_5 import (FINAL, GDN_COMMIT_LAYERS, AttentionLayer, GatedDeltaNetLayer, Qwen35TextModel, gguf_head,
-                      load_embedding)
+from .qwen3_5 import (CONF_ROWS, FINAL, GDN_COMMIT_LAYERS, AttentionLayer, GatedDeltaNetLayer, Qwen35TextModel,
+                      gguf_head, load_embedding)
 
 
 def _grouped_norm_weight(ckpt: Checkpoint, name: str, device) -> torch.Tensor:
@@ -673,6 +673,8 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         p = ckpt.text_prefix
         v0, v1 = par.span(t.vocab_size, VOCAB_ALIGN)
         self.vocab_span = (v0, v1)
+        self._conf_counters = (torch.zeros(CONF_ROWS, dtype=torch.int32, device=device)
+                               if torch.device(device).type == "cuda" else None)
         self.vocab_parts = [Parallel(r, par.size).span(t.vocab_size, VOCAB_ALIGN) for r in range(par.size)]
         self.embed, self.embed_gguf = load_embedding(ckpt, f"{p}embed_tokens", v0, v1, dtype, device)
         eos = t.eos_token_ids[0] if t.eos_token_ids else 0

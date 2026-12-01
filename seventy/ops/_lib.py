@@ -46,6 +46,7 @@ SIGNATURES = {
     "seventy_prefill_attention": (_I32, [_P, _P, _P, _P, _P, _P, _P, _I32, _P, _I32, _P, _I32, _P, _P, _I32, _I32,
                                          _I32, _I32, _I32, _I32, _I32, _I32, _I32, _F32, _P, _I64, _P]),
     "seventy_topk_workspace": (_I64, [_I32, _I32, _I32]),
+    "seventy_row_top_conf": (_I32, [_P, _P, _P, _P, _P, _I64, _I32, _I32, _I32, _P]),
     "seventy_topk": (_I32, [_P, _P, _P, _I64, _P, _I64, _I32, _I32, _I32, _I32, _P, _I64, _P]),
     "seventy_spec_accept": (_I32, [_P, _P, _P, _P, _P, _P, _I64, _P, _P, _P, _P, _P, _P, _P, _P, _P, _I32, _P, _I32,
                                    _I32, _I32, _I32, _P]),

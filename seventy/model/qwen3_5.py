@@ -272,6 +272,10 @@ def load_embedding(ckpt, module: str, v0: int, v1: int, dtype: torch.dtype, devi
     return to_device(_to_dtype(ckpt.rows(f"{module}.weight", v0, v1), dtype), device), None
 
 
+CONF_ROWS = 64
+"""Most rows of head_top_conf's one-launch path."""
+
+
 class Qwen35TextModel:
     def __init__(
         self,
@@ -288,6 +292,8 @@ class Qwen35TextModel:
         p = ckpt.text_prefix
         v0, v1 = par.span(t.vocab_size, VOCAB_ALIGN)
         self.vocab_span = (v0, v1)
+        self._conf_counters = (torch.zeros(CONF_ROWS, dtype=torch.int32, device=device)
+                               if torch.device(device).type == "cuda" else None)
         self.vocab_parts = [Parallel(r, par.size).span(t.vocab_size, VOCAB_ALIGN) for r in range(par.size)]
         self.embed, self.embed_gguf = load_embedding(ckpt, f"{p}embed_tokens", v0, v1, dtype, device)
         count = t.num_layers if layers is None else layers
@@ -413,10 +419,19 @@ class Qwen35TextModel:
     def head_top_conf(self, x: torch.Tensor, weight=None, ids: torch.Tensor | None = None
                       ) -> tuple[torch.Tensor, torch.Tensor]:
         """(argmax token ids, their softmax probability FP32) of final hidden states x: each rank's vocabulary shard
-        gives its max logit, the sum of exp(logit - max) and its argmax; one all-gather of those combines them.
+        gives its max logit, the sum of exp(logit - max) and its argmax; one all-gather of those combines them. On one
+        GPU, up to CONF_ROWS rows in one launch (kernels.row_top_conf).
         weight: as head; with ids (the token ids of weight's rows, a draft vocabulary) the softmax is over those
         tokens."""
         local = self.local_logits(x) if weight is None else self.head(x, weight)
+        if self.par.size == 1 and local.is_cuda and local.shape[0] <= CONF_ROWS:
+            from ..ops import kernels
+
+            if getattr(self, "_conf_counters", None) is None or self._conf_counters.device != local.device:
+                raise RuntimeError("head_top_conf: the counters are made with the model (conf_counters)")
+            i, conf = kernels.row_top_conf(local, self._conf_counters)
+            i = i.long()
+            return (ids[i] if ids is not None else i + self.vocab_span[0]), conf
         m, i = local.max(dim=-1)
         z = torch.exp(local - m[:, None]).sum(dim=-1)
         i = (ids[i] if ids is not None else i + self.vocab_span[0]).float()

@@ -28,6 +28,10 @@ from .mtp import FIRST_FULL, MtpConfig, MtpDrafter, _nvfp4_head, draft_vocab_hea
 from .qwen4_exp import STREAMS, ExpLayer, HyperConnection, _grouped_norm_weight, grouped_rms_norm
 
 
+MTP_ROWS = 16384
+"""Most rows of one MTP pass on the GPU (the unit weights of the embedding add, made before any graph capture)."""
+
+
 class ExpMtpDrafter(MtpDrafter):
     def __init__(self, path, target, device, dtype=torch.float16, par: Parallel = SINGLE,
                  tokens: int = 4):
@@ -60,6 +64,7 @@ class ExpMtpDrafter(MtpDrafter):
             packed = target.lm_head_packed
             self.head = packed if isinstance(packed, GemmWeight) else _nvfp4_head(packed)
         self.vocab_ids = None
+        self._ones = torch.ones(MTP_ROWS, self.hc, dtype=torch.float32, device=self.device)
         sub = draft_vocab_head(target)
         if sub is not None:
             self.head, self.vocab_ids = sub
@@ -72,12 +77,23 @@ class ExpMtpDrafter(MtpDrafter):
         returns the streams after the layer (all rows)."""
         t, target = tokens.shape[0], self.target
         par = target.par
-        e = grouped_rms_norm(target.embed_tokens(tokens).float(), self.pre_e, self.hidden, self.eps)
-        e = self.fc_e(e.to(self.dtype)).float()
-        group = self.hc * self.hidden if self.full_norm else self.hidden
-        hn = grouped_rms_norm(hidden.float(), self.pre_h, group, self.eps).to(self.dtype)
-        hf = self.fc_h(hn.view(t * self.hc, self.hidden)).float().view(t, self.hc, self.hidden)
-        h = (hf + e[:, None, :]).reshape(t, -1)
+        if hidden.is_cuda and self.dtype == torch.float16:
+            from ..ops import kernels
+
+            en = kernels.hc_norm(target.embed_tokens(tokens).float(), self.pre_e, 1, self.eps)
+            e = self.fc_e(en)
+            hn = kernels.hc_norm(hidden.float(), self.pre_h, 1 if self.full_norm else self.hc, self.eps)
+            h = self.fc_h(hn.view(t * self.hc, self.hidden)).view(t, -1).float()
+            if self._ones.shape[0] < t:
+                raise ValueError(f"the MTP pass takes at most {self._ones.shape[0]} rows on the GPU, not {t}")
+            h = kernels.hc_inject(h, e, self._ones[:t], self.hc)
+        else:
+            e = grouped_rms_norm(target.embed_tokens(tokens).float(), self.pre_e, self.hidden, self.eps)
+            e = self.fc_e(e.to(self.dtype)).float()
+            group = self.hc * self.hidden if self.full_norm else self.hidden
+            hn = grouped_rms_norm(hidden.float(), self.pre_h, group, self.eps).to(self.dtype)
+            hf = self.fc_h(hn.view(t * self.hc, self.hidden)).float().view(t, self.hc, self.hidden)
+            h = (hf + e[:, None, :]).reshape(t, -1)
         if h.is_cuda:
             pos = step.positions.to(torch.float32)[target.rope_axis].T
             angles = pos * target.inv_freq
