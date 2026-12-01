@@ -34,7 +34,7 @@ from ..config import TextConfig
 from ..parallel import MLP_ALIGN, Parallel
 from ..split import balanced
 from ..upload import to_device
-from .layers import Linear, Source, _to_dtype
+from .layers import Linear, Source, _to_dtype, side_stream
 
 SMALL_TOKENS = 64
 LARGE_ROWS = 8
@@ -354,6 +354,8 @@ def link_prefill_stage(mlps: list) -> PrefillStage | None:
     return PrefillStage(staged) if staged else None
 
 
+SIDE_STREAM = os.environ.get("SEVENTY_SIDE_STREAM", "1") == "1"
+"""Decode steps run each MoE layer's shared expert on a side stream beside the routed experts (SEVENTY_SIDE_STREAM)."""
 def requantize_q2_0(w: torch.Tensor, kind: str, k: int, chunk: int = 32) -> torch.Tensor:
     """GGUF expert blocks w (uint8 [experts, rows, bytes per row] on the GPU, type kind, rows of k values) as Q2_0
     blocks (uint8 [experts, rows, k / 64 * 18]): each block of 64 values gets the FP16 scale d with the least squared
@@ -543,6 +545,26 @@ class MoE:
             self.cache = ExpertCache(self.gate_up, self.down, [e for e in prefer if e not in keep],
                                      count=EXPERT_COUNT)
 
+    def _shared_side(self, x: torch.Tensor):
+        """(the shared expert's output, join) for a decode step on the GPU: with SIDE_STREAM the shared expert runs on
+        the device's side stream, beside the router and the routed experts on the current stream (in a CUDA graph two
+        branches); join(shared) makes the current stream wait for it and returns it. Else both on the current stream."""
+        if not (SIDE_STREAM and x.is_cuda):
+            return self.shared_down(ops.silu_mul(self.shared_gate_up(x))), lambda v: v
+        cur = torch.cuda.current_stream(x.device)
+        side = side_stream(x.device, 3)
+        side.wait_stream(cur)
+        with torch.cuda.stream(side):
+            shared = self.shared_down(ops.silu_mul(self.shared_gate_up(x)))
+
+        def join(v):
+            cur.wait_stream(side)
+            if not torch.cuda.is_current_stream_capturing():
+                v.record_stream(cur)
+            return v
+
+        return shared, join
+
     def _gguf_call(self, x: torch.Tensor) -> torch.Tensor:
         """The MoE output with GGUF experts: up to SMALL_TOKENS tokens on the grouped GGUF kernels (GGUF_INT8): gate
         and up into the two halves of one row, SwiGLU, down with the pair weights, moe_finish; prefill on the exact tiled
@@ -553,23 +575,23 @@ class MoE:
         t, k, n = x.shape[0], self.top_k, self.cfg.num_experts
         (gw, gkind, hidden), (uw, ukind, _), (dw, dkind, width) = (self.gguf[m] for m in ("gate", "up", "down"))
         if t <= SMALL_TOKENS:
+            shared, join = self._shared_side(x)
             logits, gate = self._logits(x)
             ids, weights = kernels.moe_route(logits, k, self.cfg.norm_topk_prob, experts=n)
-            shared = self.shared_down(ops.silu_mul(self.shared_gate_up(x)))
             ids = ids.reshape(-1)
             plan = kernels.moe_plan(ids, self.e0, self.e1, 8, cache=self.cache)
             y = torch.empty(t * k, dw.shape[1], dtype=torch.float32, device=x.device)
             if self.gguf_int8:
                 aq = kernels.gguf_gate_up(kernels.gguf_q8_1(x), gw, uw, gkind, hidden, plan, t * k, k)
                 kernels.gguf_mmvq_rows(aq, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1))
-                return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate)
+                return kernels.moe_finish(y, ids, k, self.e0, self.e1, join(shared), gate)
             if self.gguf_exact and gkind == ukind:
                 gp = self.gguf_ptrs
                 a = torch.empty(t * k, gw.shape[1], dtype=torch.float16, device=x.device)
                 kernels.gguf_gemv_swiglu(x, gw, uw, gkind, hidden, a, plan, row_div=k, gate_ptrs=gp.get("gate"),
                                          up_ptrs=gp.get("up"))
                 kernels.gguf_gemv(a, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1), ptrs=gp.get("down"))
-                return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate)
+                return kernels.moe_finish(y, ids, k, self.e0, self.e1, join(shared), gate)
             h = torch.empty(t * k, 2 * gw.shape[1], dtype=torch.float16, device=x.device)
             if self.gguf_exact:
                 gp = self.gguf_ptrs
@@ -581,7 +603,7 @@ class MoE:
                 kernels.gguf_moe(x, k, gw, gkind, hidden, plan, h[:, : gw.shape[1]])
                 kernels.gguf_moe(x, k, uw, ukind, hidden, plan, h[:, gw.shape[1] :])
                 kernels.gguf_moe(ops.silu_mul(h), 1, dw, dkind, width, plan, y, pair_weight=weights.reshape(-1))
-            return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate)
+            return kernels.moe_finish(y, ids, k, self.e0, self.e1, join(shared), gate)
         if self.gguf_exact:
             logits, gate = self._logits(x)
             ids, weights = kernels.moe_route(logits, k, self.cfg.norm_topk_prob, experts=n)

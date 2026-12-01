@@ -27,6 +27,21 @@ FP8_LINEAR = os.environ.get("SEVENTY_FP8_LINEAR", "1") != "0"
 MXFP8_ROWS = os.environ.get("SEVENTY_MXFP8_ROWS", "1") != "0"
 
 
+PARALLEL_PARTS = os.environ.get("SEVENTY_PARALLEL_PARTS", "1") == "1"
+"""The parts of a GGUF Linear (as a Gated DeltaNet layer's in_proj) run side by side on side streams in decode steps
+(SEVENTY_PARALLEL_PARTS)."""
+PARALLEL_ROWS = 16
+_SIDE: dict = {}
+
+
+def side_stream(device, i: int = 0) -> "torch.cuda.Stream":
+    """Side stream i of a CUDA device (made on first use)."""
+    key = (torch.device(device).index, i)
+    if key not in _SIDE:
+        _SIDE[key] = torch.cuda.Stream(device=device)
+    return _SIDE[key]
+
+
 @dataclass(frozen=True)
 class Source:
     """Rows of one checkpoint module that go into a linear layer, in order. None means all rows."""
@@ -143,27 +158,42 @@ class Linear:
 
     def _gguf_call(self, x: torch.Tensor, out: torch.Tensor | None) -> torch.Tensor:
         """x W^T for up to GGUF_ROWS rows: each part on the exact kernel (one launch), on the int8 kernel (GGUF_COLS
-        rows per launch; GGUF_INT8, or a type the exact kernel does not have), or an FP16 part on cuBLAS."""
+        rows per launch; GGUF_INT8, or a type the exact kernel does not have), or an FP16 part on cuBLAS. With
+        several parts and up to PARALLEL_ROWS rows on the GPU, the parts after the first run on side streams beside it
+        (they write their own columns)."""
         x = x.contiguous()
         y = out if out is not None else torch.empty(x.shape[0], self.out_features, dtype=x.dtype, device=x.device)
-        col, xq = 0, None
-        for (w, kind, k), exact in zip(self.gguf, self.gguf_exact):
-            if kind == "F16":
-                rows = w.n if isinstance(w, kernels.DenseWeight) else w.shape[0]
-                y[:, col : col + rows] = (kernels.dense_gemm(x, w, out_fp32=False) if isinstance(w, kernels.DenseWeight)
-                                          else x @ w.T)
-                col += rows
-                continue
-            elif exact:
-                kernels.gguf_gemv(x, w, kind, k, y[:, col : col + w.shape[0]])
+        fork = PARALLEL_PARTS and x.is_cuda and len(self.gguf) > 1 and x.shape[0] <= PARALLEL_ROWS
+        cur = torch.cuda.current_stream(x.device) if fork else None
+        col, sides = 0, []
+        for i, ((w, kind, k), exact) in enumerate(zip(self.gguf, self.gguf_exact)):
+            if fork and i > 0:
+                side = side_stream(x.device, i - 1)
+                side.wait_stream(cur)
+                sides.append(side)
+                with torch.cuda.stream(side):
+                    col = self._gguf_part(x, y, w, kind, k, exact, col)
             else:
-                if xq is None:
-                    xq = [kernels.gguf_q8_1(x[r : r + GGUF_COLS]) for r in range(0, x.shape[0], GGUF_COLS)]
-                for j, q in enumerate(xq):
-                    r = j * GGUF_COLS
-                    kernels.gguf_mmvq(q, w, kind, k, y[r : r + q.shape[0], col : col + w.shape[0]])
-            col += w.shape[0]
+                col = self._gguf_part(x, y, w, kind, k, exact, col)
+        for side in sides:
+            cur.wait_stream(side)
         return y
+
+    @staticmethod
+    def _gguf_part(x: torch.Tensor, y: torch.Tensor, w, kind: str, k: int, exact: bool, col: int) -> int:
+        """One part of _gguf_call into its columns of y from col; returns the next part's first column."""
+        if kind == "F16":
+            rows = w.n if isinstance(w, kernels.DenseWeight) else w.shape[0]
+            y[:, col : col + rows] = (kernels.dense_gemm(x, w, out_fp32=False) if isinstance(w, kernels.DenseWeight)
+                                      else x @ w.T)
+            return col + rows
+        if exact:
+            kernels.gguf_gemv(x, w, kind, k, y[:, col : col + w.shape[0]])
+        else:
+            for r in range(0, x.shape[0], GGUF_COLS):
+                q = kernels.gguf_q8_1(x[r : r + GGUF_COLS])
+                kernels.gguf_mmvq(q, w, kind, k, y[r : r + q.shape[0], col : col + w.shape[0]])
+        return col + w.shape[0]
 
     @classmethod
     def from_gguf(cls, w: torch.Tensor, kind: str, k: int) -> "Linear":
