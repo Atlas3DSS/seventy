@@ -45,7 +45,7 @@ class EngineConfig:
     prefix_cache: bool = True
     cache_entries: int = 0
     draft_model: str | None = None
-    mtp_tokens: int = 4
+    mtp_tokens: int | None = None
     yarn_factor: float | None = None
     expert_offload: float = 0.0
     expert_profile: str | None = None
@@ -147,12 +147,21 @@ def _check_weights_fit(config: EngineConfig, devices: list[int], cfg) -> None:
                            f"smallest GPU has {total / 2**30:.1f} GiB; use more GPUs (--gpus)")
 
 
+def default_mtp_tokens(model: str) -> int:
+    """Drafts per step of the MTP drafter when --mtp-tokens is not given: 5 for Qwen4-Exp models (Flash-Next: on
+    the Coder IQ1_M, 6% more decode speed on repetitive output than 4 and the same on open-ended output), else 4."""
+    try:
+        return 5 if load_config(Path(model)).text.exp is not None else 4
+    except Exception:
+        return 4
+
+
 class Engine:
     @staticmethod
     def _draft_spec(config: EngineConfig) -> str | None:
         """What the ranks build the drafter from: "mtp:K" for the model's MTP layer, else the drafter folder."""
         if config.draft_model == "mtp":
-            return f"mtp:{config.mtp_tokens}"
+            return f"mtp:{config.mtp_tokens or default_mtp_tokens(config.model)}"
         return config.draft_model
 
     def __init__(self, config: EngineConfig):
