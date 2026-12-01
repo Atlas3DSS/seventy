@@ -70,10 +70,12 @@ __device__ __forceinline__ void i8x4_h2(uint32_t w, uint32_t &a, uint32_t &b) {
   b = hsub2_bits(__byte_perm(w, 0, 0x4342) ^ 0x64806480u, 0x64806480u);
 }
 
-/* Four unsigned nonzero bytes g with the signs of bits 0 .. 3 of s4 (as int8 bytes, -g where the bit is set). */
-__device__ __forceinline__ uint32_t signed_bytes(uint32_t g, uint32_t s4) {
-  const uint32_t mk = ((s4 & 15u) * 0x00204081u) & 0x01010101u;
-  return (g ^ (mk * 255u)) + mk;
+/* Four unsigned grid bytes g as two exact FP16 pairs (g0, g1), (g2, g3), negated where bits 0 .. 3 of s are set (the
+   bytes as 1024 + g less 1024; s * 0x40008000 puts bits 0 and 1 at bits 15 and 31, s * 0x10002000 bits 2 and 3, the
+   two products without overlap). */
+__device__ __forceinline__ void grid_h2(uint32_t g, uint32_t s, uint32_t &a, uint32_t &b) {
+  a = hsub2_bits(__byte_perm(g, 0x64646464u, 0x5140), 0x64006400u) ^ ((s * 0x40008000u) & 0x80008000u);
+  b = hsub2_bits(__byte_perm(g, 0x64646464u, 0x5342), 0x64006400u) ^ ((s * 0x10002000u) & 0x80008000u);
 }
 
 /* The 8 sign bits of IQ3_XXS sign index v (7 bits; bit 7 makes the parity even), as ggml's ksigns table. */
@@ -517,8 +519,8 @@ struct GIQ2_S {
       const uint32_t idx = ((raw.idx[r] >> (8 * g)) & 0xff) | (((qh >> (2 * g)) & 3) << 8);
       const uint2 gv = *reinterpret_cast<const uint2 *>(grid + 2 * idx);
       const uint32_t sg = (raw.sg[r] >> (8 * g)) & 0xff;
-      i8x4_h2(signed_bytes(gv.x, sg), a[4 * g], a[4 * g + 1]);
-      i8x4_h2(signed_bytes(gv.y, sg >> 4), a[4 * g + 2], a[4 * g + 3]);
+      grid_h2(gv.x, sg, a[4 * g], a[4 * g + 1]);
+      grid_h2(gv.y, sg >> 4, a[4 * g + 2], a[4 * g + 3]);
     }
   }
 };
@@ -566,8 +568,8 @@ struct GIQ3_XXS {
       const uint32_t sg = ksigns((raw.aux[r] >> (7 * g)) & 127);
       const uint32_t word = raw.q[2 * r + (g >> 1)] >> (16 * (g & 1));
       const uint32_t i0 = word & 0xff, i1 = (word >> 8) & 0xff;
-      i8x4_h2(signed_bytes(grid[i0], sg), a[4 * g], a[4 * g + 1]);
-      i8x4_h2(signed_bytes(grid[i1], sg >> 4), a[4 * g + 2], a[4 * g + 3]);
+      grid_h2(grid[i0], sg, a[4 * g], a[4 * g + 1]);
+      grid_h2(grid[i1], sg >> 4, a[4 * g + 2], a[4 * g + 3]);
     }
   }
 };
@@ -619,8 +621,8 @@ struct GIQ3_S {
       const uint32_t i0 = (word & 0xff) | (((qh >> (2 * g)) & 1) << 8);
       const uint32_t i1 = ((word >> 8) & 0xff) | (((qh >> (2 * g + 1)) & 1) << 8);
       const uint32_t sg = (raw.sg[r] >> (8 * g)) & 0xff;
-      i8x4_h2(signed_bytes(grid[i0], sg), a[4 * g], a[4 * g + 1]);
-      i8x4_h2(signed_bytes(grid[i1], sg >> 4), a[4 * g + 2], a[4 * g + 3]);
+      grid_h2(grid[i0], sg, a[4 * g], a[4 * g + 1]);
+      grid_h2(grid[i1], sg >> 4, a[4 * g + 2], a[4 * g + 3]);
     }
   }
 };
