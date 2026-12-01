@@ -201,10 +201,13 @@ def worker_main(rank: int, size: int, port: int, backend: str, device_name: str,
                 runner.release_local(msg[1])
             elif msg[0] == "spec":
                 runner.spec_graphs.run_packed(*msg[1])
+            elif msg[0] == "spec_conf":
+                runner.spec_graphs.run_conf_packed(*msg[1])
             elif msg[0] == "capture_spec":
                 from .spec_graphs import SpecGraphs
 
-                runner.spec_graphs = SpecGraphs(model, drafter, cache, device, msg[1], tuple(msg[2]))
+                runner.spec_graphs = SpecGraphs(model, drafter, cache, device, msg[1], tuple(msg[2]),
+                                                conf=bool(msg[3]) if len(msg) > 3 else False)
                 runner.spec_graphs.capture()
                 conn.send(("captured", None))
             elif msg[0] == "capture":

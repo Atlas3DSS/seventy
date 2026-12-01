@@ -8,6 +8,7 @@ holds from an earlier encode() until release()."""
 
 from __future__ import annotations
 
+import os
 import pickle
 
 import torch
@@ -35,6 +36,11 @@ def build_step(payload, block_size: int, device, images: dict | None = None) -> 
     return step
 
 
+SPEC_CONF_TP = os.environ.get("SEVENTY_SPEC_CONF_TP", "1") == "1"
+"""The confidence mode of MTP drafting (drafts while the last one is likely) also with tensor parallelism; 0: a
+fixed number of drafts there (SEVENTY_SPEC_CONF_TP)."""
+
+
 class ModelRunner:
     def __init__(self, model, cache: ModelCache, device: torch.device, peers=(), drafter=None):
         self.model = model
@@ -53,9 +59,10 @@ class ModelRunner:
         self.images: dict[str, torch.Tensor] = {}
 
     def capture_spec(self, max_blocks_per_seq: int, buckets: tuple[int, ...]) -> None:
-        self._send(("capture_spec", max_blocks_per_seq, list(buckets)))
+        conf = not self.peers or SPEC_CONF_TP
+        self._send(("capture_spec", max_blocks_per_seq, list(buckets), conf))
         self.spec_graphs = SpecGraphs(self.model, self.drafter, self.cache, self.device, max_blocks_per_seq, buckets,
-                                      conf=not self.peers)
+                                      conf=conf)
         self.spec_graphs.capture()
         for p in self.peers:
             if not p.poll(900):
@@ -63,6 +70,12 @@ class ModelRunner:
             reply = p.recv()
             if reply[0] != "captured":
                 raise RuntimeError(f"a worker failed to capture CUDA graphs: {reply}")
+
+    def spec_conf(self, rows: list[dict]) -> tuple[list[int], list[list[int]], list[list[int]]]:
+        """A step of the confidence mode on every rank (SpecGraphs.run_conf_packed)."""
+        packed = self.spec_graphs.pack_conf(rows)
+        self._send(("spec_conf", packed))
+        return self.spec_graphs.run_conf_packed(*packed)
 
     def spec_step(self, rows: list[dict]) -> dict:
         packed = self.spec_graphs.pack(rows)

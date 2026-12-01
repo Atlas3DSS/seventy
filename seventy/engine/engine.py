@@ -687,7 +687,7 @@ class Engine:
                     row["cand"] = torch.cat((row["cand"], torch.zeros(k - d, *row["cand"].shape[1:],
                                                                       dtype=row["cand"].dtype)))
             drafted = sum(len(row["tokens"]) - 1 for row in rows)
-            ns, news, drafts = self.runner.spec_graphs.run_conf(rows)
+            ns, news, drafts = self.runner.spec_conf(rows)
             self.stats["verify_steps"] += len(work)
             self.stats["drafted_tokens"] += drafted
             for i, w in enumerate(work):

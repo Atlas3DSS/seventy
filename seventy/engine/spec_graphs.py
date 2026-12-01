@@ -326,17 +326,27 @@ class SpecGraphs:
     def run(self, rows: list[dict]) -> dict[str, torch.Tensor]:
         return self.run_packed(*self.pack(rows))
 
-    def run_conf(self, rows: list[dict]) -> tuple[list[int], list[list[int]], list[list[int]]]:
-        """A step of the confidence mode (one GPU): rows as pack takes them, with tokens [anchor] + up to block - 1
-        drafts each. Verifies 1 + the longest draft rows (each sequence's limit stops at its own drafts), then
-        drafts from each sequence's last accepted row while the last draft's probability is at least MTP_MIN_P.
-        Returns (accepted drafts, new tokens, next drafts) per sequence."""
+    def pack_conf(self, rows: list[dict]) -> tuple:
+        """The packed step of the confidence mode for run_conf_packed: rows as pack takes them, with tokens [anchor] +
+        up to block - 1 drafts each; (b, n, data, updates, v) with v = 1 + the longest drafts."""
         v = 1 + max(len(r["tokens"]) - 1 for r in rows)
         for r in rows:
             d = len(r["tokens"]) - 1
             r["limit"] = min(r.get("limit", v), d + 1)
             r["tokens"] = list(r["tokens"]) + [r["tokens"][-1]] * (self.block - 1 - d)
-        b, n, data, updates = self.pack(rows)
+        return (*self.pack(rows), v)
+
+    def run_conf(self, rows: list[dict]) -> tuple[list[int], list[list[int]], list[list[int]]]:
+        """A step of the confidence mode on this rank alone (run_conf_packed of pack_conf)."""
+        return self.run_conf_packed(*self.pack_conf(rows))
+
+    def run_conf_packed(self, b: int, n: int, data: bytes, updates: list, v: int
+                        ) -> tuple[list[int], list[list[int]], list[list[int]]]:
+        """A step of the confidence mode: verifies the v rows of each sequence (each sequence's limit stops at its own
+        drafts), then drafts from each sequence's last accepted row while the last draft's probability is at least
+        MTP_MIN_P. Every rank of a tensor-parallel group runs it with the same packed step: the drafts' probabilities
+        come from the gathered head, so the ranks stop their drafts at the same chain steps. Returns (accepted
+        drafts, new tokens, next drafts) per sequence."""
         graph, out, x = self.conf_graphs[(b, v)]
         dev_buf, host_buf, views, _ = self.packed[b]
         host_buf.numpy()[:] = np.frombuffer(data, dtype=np.uint8)
