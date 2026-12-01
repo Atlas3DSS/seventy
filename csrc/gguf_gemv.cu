@@ -756,6 +756,22 @@ __device__ __forceinline__ void mma_zero(float (&c)[8], uint32_t a0, uint32_t a1
 }
 
 
+/*
+ * Copies an IQ codebook of n words (a multiple of 4, 16-byte aligned) to shared memory with all of a thread's 16-byte
+ * loads issued before its stores (THREADS threads).
+ */
+template <int THREADS, int N>
+__device__ __forceinline__ void stage_grid(uint32_t *dst, const uint32_t *src, int tid) {
+  constexpr int kV = N / 4, kPer = (kV + THREADS - 1) / THREADS;
+  uint4 v[kPer];
+#pragma unroll
+  for (int i = 0; i < kPer; ++i)
+    if (tid + THREADS * i < kV) v[i] = __ldg(reinterpret_cast<const uint4 *>(src) + tid + THREADS * i);
+#pragma unroll
+  for (int i = 0; i < kPer; ++i)
+    if (tid + THREADS * i < kV) reinterpret_cast<uint4 *>(dst)[tid + THREADS * i] = v[i];
+}
+
 template <int Q>
 __device__ __forceinline__ void mma_run(float (&c)[8], const uint32_t *a, const uint32_t *b) {
   mma_zero(c, a[0], a[1], b[0], b[1]);
@@ -777,10 +793,10 @@ __global__ void __launch_bounds__(W * G * 32) gguf_gemv_kernel(
   const int p = (lane >> 2) & 3, i = (lane & 3) + 4 * (lane >> 4);
   const int ra = (i & 1) + 4 * (i >> 2);
   const int src0 = (ra & 3) + 4 * p + 16 * (ra >> 2), src1 = ((ra + 2) & 3) + 4 * p + 16 * ((ra + 2) >> 2);
-  __shared__ uint32_t grid_s[F::kGrid > 0 ? F::kGrid : 1];
+  __shared__ __align__(16) uint32_t grid_s[F::kGrid > 0 ? F::kGrid : 1];
   if constexpr (F::kGrid > 0) {
     const uint32_t *src = F::grid_src();
-    for (int v = threadIdx.x; v < F::kGrid; v += blockDim.x) grid_s[v] = __ldg(src + v);
+    stage_grid<W * G * 32, (F::kGrid > 0 ? F::kGrid : 4)>(grid_s, src, threadIdx.x);
     __syncthreads();
   }
   const typename F::Lane L = F::lane(p);
@@ -1044,7 +1060,7 @@ __global__ void __launch_bounds__(32 * kGemmWarps, kGemmBlocks) gguf_moe_gemm_ke
   const int src0 = (ra & 3) + 4 * p + 16 * (ra >> 2), src1 = ((ra + 2) & 3) + 4 * p + 16 * ((ra + 2) >> 2);
   if constexpr (F::kGrid > 0) {
     const uint32_t *src = F::grid_src();
-    for (int v = tid; v < F::kGrid; v += 32 * kGemmWarps) grid_s[v] = __ldg(src + v);
+    stage_grid<32 * kGemmWarps, (F::kGrid > 0 ? F::kGrid : 4)>(grid_s, src, tid);
   }
   if (tid < kGemmPairs) {
     const int c = min(tid, m - 1);
