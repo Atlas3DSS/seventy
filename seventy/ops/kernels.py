@@ -606,7 +606,9 @@ def flash_attention(q: torch.Tensor, qkv: torch.Tensor, k_cache: torch.Tensor, v
 
 
 class DenseWeight:
-    """An FP16 weight [n, k] repacked for seventy_dense_gemm: [n_padded / 32, k / 64, 32 lanes, 64 halves]."""
+    """An FP16 weight [n, k] repacked for seventy_dense_gemm: [n_padded / 32, k / 64, 32 lanes, 64 halves], with its
+    own zeroed counters per 32-column tile for the k-split kernel (seventy_dense_gemm_wk: one call at a time per
+    weight, on any stream)."""
 
     def __init__(self, w: torch.Tensor):
         if w.dtype != torch.float16 or w.dim() != 2 or w.shape[1] % 64:
@@ -618,6 +620,7 @@ class DenseWeight:
         lanes = torch.tensor([8 * ((l >> 2) & 3) + (l & 3) + 4 * (l >= 16) for l in range(32)], device=w.device)
         tiles = padded.view(n_padded // 32, 32, k // 64, 64)[:, lanes].permute(0, 2, 1, 3).contiguous()
         self.wpk, self.n, self.k, self.n_padded = tiles, n, k, n_padded
+        self.counters = torch.zeros(n_padded // 32, dtype=torch.int32, device=w.device)
 
 
 _LANES = [8 * ((l >> 2) & 3) + (l & 3) + 4 * (l >= 16) for l in range(32)]
@@ -722,6 +725,13 @@ def _tile_counters(device: torch.device, tiles: int) -> torch.Tensor:
     return c
 
 
+DENSE_WK_SPLIT = os.environ.get("SEVENTY_DENSE_WK_SPLIT", "1") == "1"
+"""FP16 weights with at most 16 rows take seventy_dense_gemm_wk: 4 warps per 32-column tile and k split over about
+80 / tiles blocks (at most k / 256), the last block of a tile adding the partials, no reduce kernel (from sweeps of
+the Coder's router, alpha/beta, indexer and MTP shapes on V100: 1.3 to 2 times faster). 0: the older choice
+(SEVENTY_DENSE_WK_SPLIT)."""
+
+
 def fp8_wk_config(m: int, tiles: int, ksteps: int) -> tuple[int, int] | None:
     """(warps per block, k splits) for seventy_dense_gemm_fp8_wk, or None where the block-staged kernel
     (seventy_dense_gemm_fp8) is faster: from 32 rows up on wide weights, where the warp-split kernel reads the
@@ -746,6 +756,22 @@ def dense_gemm(x: torch.Tensor, w: "DenseWeight | DenseWeightFP8", out_fp32: boo
     if row_scale is not None:
         _expect(row_scale, "row_scale", torch.float32)
     tiles = w.n_padded // 32
+    counters = getattr(w, "counters", None)
+    if (DENSE_WK_SPLIT and not isinstance(w, DenseWeightFP8) and m <= 16 and k // 64 >= 4 and counters is not None
+            and counters.device == x.device):
+        splits = max(1, min(round(80 / tiles), (k // 64) // 4))
+        if out is not None and (out.stride(1) != 1 or tuple(out.shape) != (m, w.n)
+                                or out.dtype != (torch.float32 if out_fp32 else torch.float16)):
+            raise ValueError("dense_gemm: out must be [m, n] with unit column stride, in the output dtype")
+        out = out if out is not None else torch.empty(m, w.n, dtype=torch.float32 if out_fp32 else torch.float16,
+                                                      device=x.device)
+        need = lib().seventy_dense_gemm_wk_workspace(m, w.n_padded, splits)
+        ws = torch.empty(need // 4 + 1, dtype=torch.float32, device=x.device) if need else None
+        check("dense_gemm_wk", lib().seventy_dense_gemm_wk(
+            out.data_ptr(), 1 if out_fp32 else 0, x.data_ptr(), w.wpk.data_ptr(), m, w.n, w.n_padded, k, splits, 4,
+            ws.data_ptr() if ws is not None else None, need, counters.data_ptr(),
+            row_scale.data_ptr() if row_scale is not None else None, out.stride(0), _stream(x)))
+        return out
     small = m <= 16
     warps = 8 if small else 4
     splits = max(1, min(round((1088 if small else 900) / tiles), max(1, (k // 64) // (4 if small else 8))))

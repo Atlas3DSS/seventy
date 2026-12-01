@@ -97,3 +97,20 @@ def test_dense_gemm_writes_into_a_column_slice(m):
     want = kernels.dense_gemm(x, dw, out_fp32=False)
     assert torch.equal(y[:, 100:196], want)
     assert bool((y[:, :100] == -7).all()) and bool((y[:, 196:] == -7).all())
+
+
+@pytest.mark.parametrize("m", [1, 6, 16])
+def test_dense_gemm_k_split_adds_its_partials(m):
+    """FP16 weights with up to 16 rows take seventy_dense_gemm_wk with k split over blocks (9 splits for 257 columns
+    of 2560): twice in a row against FP64, the counters back to 0 after each call."""
+    from seventy.ops import kernels
+
+    g = torch.Generator().manual_seed(m)
+    w = (torch.randn(257, 2560, generator=g) * 0.02).half()
+    x = torch.randn(m, 2560, generator=g).half()
+    dw = kernels.DenseWeight(w.cuda())
+    want = x.double() @ w.double().T
+    for _ in range(2):
+        got = kernels.dense_gemm(x.cuda(), dw)
+        torch.testing.assert_close(got.double().cpu(), want, rtol=1e-5, atol=1e-5 * float(want.abs().max()))
+        assert int(dw.counters.abs().sum()) == 0
