@@ -70,12 +70,12 @@ def cmd_check_model(args: argparse.Namespace) -> int:
         from collections import Counter
         from pathlib import Path
 
-        from .gguf import GGUFFile
+        from .gguf import header
 
         kinds = Counter()
         for f in sorted(Path(args.path).glob("*.gguf")):
-            for tensor in GGUFFile(f).tensors.values():
-                kinds[tensor.type] += tensor.data.nbytes
+            for _, _, kind, nbytes in header(f).tensors:
+                kinds[kind] += nbytes
         weights = "GGUF (most bytes in " + ", ".join(k for k, _ in kinds.most_common(3)) + ")"
         vision = "no (GGUF files have no vision tower)"
     print(f"{cfg.architecture}: {t.num_layers} layers ({len(t.linear_layers)} Gated DeltaNet, "

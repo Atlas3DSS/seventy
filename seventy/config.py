@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -520,25 +521,36 @@ def has_mtp(path: str | Path) -> bool:
     GGUF file in it holds llama.cpp's nextn layer (ARCH.nextn_predict_layers)."""
     p = Path(path)
     if is_gguf_folder(p):
-        from .gguf import GGUFFile
+        from .gguf import header
 
         for f in p.glob("*.gguf"):
             try:
-                m = GGUFFile(f).metadata
+                m = header(f).metadata
                 if int(m.get(f"{m.get('general.architecture')}.nextn_predict_layers", 0) or 0) > 0:
                     return True
             except (OSError, ValueError):
                 continue
         return False
     try:
-        if (p / "model.safetensors.index.json").is_file():
-            names = json.loads((p / "model.safetensors.index.json").read_text())["weight_map"]
-        else:
-            with open(p / "model.safetensors", "rb") as f:
-                names = json.loads(f.read(int.from_bytes(f.read(8), "little")))
+        index = p / "model.safetensors.index.json"
+        if index.is_file():
+            st = index.stat()
+            return _index_has_mtp(str(index), st.st_size, st.st_mtime_ns)
+        with open(p / "model.safetensors", "rb") as f:
+            names = json.loads(f.read(int.from_bytes(f.read(8), "little")))
     except (OSError, ValueError, KeyError, TypeError):
         return False
-    mlp = ("mtp.layers.0.mlp.down_proj.weight", "mtp.layers.0.mlp.experts.down_proj", "mtp.layers.0.mlp.experts.0.down_proj.weight",
-           "mtp.layers.0.mlp.experts.0.down_proj.weight_packed")
+    return _names_have_mtp(names)
+
+
+@functools.lru_cache(maxsize=256)
+def _index_has_mtp(index: str, size: int, mtime: int) -> bool:
+    """has_mtp of a safetensors index; read once per version of the file (path, size and time of change)."""
+    return _names_have_mtp(json.loads(Path(index).read_text())["weight_map"])
+
+
+def _names_have_mtp(names) -> bool:
+    mlp = ("mtp.layers.0.mlp.down_proj.weight", "mtp.layers.0.mlp.experts.down_proj",
+           "mtp.layers.0.mlp.experts.0.down_proj.weight", "mtp.layers.0.mlp.experts.0.down_proj.weight_packed")
     fc = "mtp.fc.weight" in names or "mtp.fc_hidden.weight" in names
     return fc and any(m in names for m in mlp)

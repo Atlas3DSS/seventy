@@ -176,9 +176,14 @@ def drafter_bytes_per_slot(shape: DrafterShape, tp: int = 1) -> int:
 def _shard_files(path: Path) -> list[Path]:
     index = path / "model.safetensors.index.json"
     if index.is_file():
-        st = index.stat()
-        return [path / f for f in _index_files(str(index), st.st_size, st.st_mtime_ns)]
+        return [path / f for f in index_files(index)]
     return sorted(path.glob("*.safetensors"))
+
+
+def index_files(index: Path) -> tuple[str, ...]:
+    """The file names that a safetensors index names, read once per version of the index."""
+    st = index.stat()
+    return _index_files(str(index), st.st_size, st.st_mtime_ns)
 
 
 @functools.lru_cache(maxsize=256)
@@ -190,19 +195,19 @@ def _index_files(index: str, size: int, mtime: int) -> tuple[str, ...]:
 def _gguf_tensors(path: Path) -> list[tuple[str, int, int]]:
     """(checkpoint-like name, values, bytes) of the tensors of a folder's GGUF files: routed experts as
     *.mlp.experts.* (those of an MTP file as mtp.*), the PLE table as *.ngram_embedding.shard_0."""
-    from .gguf import GGUFFile, model_files
+    from .gguf import header, model_files
 
     out = []
     _, mtp = model_files(path)
     for f in sorted(path.glob("*.gguf")):
         prefix = "mtp." if f in mtp else ""
-        for name, t in GGUFFile(f).tensors.items():
+        for name, dims, _, nbytes in header(f).tensors:
             like = (f"{prefix}{name}.mlp.experts." if "_exps" in name
                     else "per_layer.ngram_embedding.shard_0" if name.startswith("per_layer_token_embd") else name)
             values = 1
-            for d in t.dims:
+            for d in dims:
                 values *= d
-            out.append((like, values, t.data.size))
+            out.append((like, values, nbytes))
     return out
 
 
@@ -388,10 +393,10 @@ def checkpoint_bytes(path: str | Path) -> int:
     for its model files (not a separate MTP file)."""
     files = _shard_files(Path(path))
     if not files and any(Path(path).glob("*.gguf")):
-        from .gguf import GGUFFile, model_files
+        from .gguf import header, model_files
 
         main, _ = model_files(path)
-        return gguf_gpu_bytes([(n, t.dims, t.type) for f in main for n, t in GGUFFile(f).tensors.items()])[0]
+        return gguf_gpu_bytes([(n, dims, kind) for f in main for n, dims, kind, _ in header(f).tensors])[0]
     total = sum(f.stat().st_size for f in files if f.is_file())
     return total - host_table_bytes(path) if total else total
 

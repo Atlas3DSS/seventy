@@ -18,7 +18,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from ..config import UnsupportedModel, has_mtp, is_gguf_folder, kernel_problems, load_config, parse_config
-from ..memory import can_offload, checkpoint_bytes, plan, prefix_entries, split_problems, tied_head_bytes, vision_bytes
+from ..memory import (can_offload, checkpoint_bytes, index_files, plan, prefix_entries, split_problems, tied_head_bytes,
+                      vision_bytes)
 
 
 def hub_cache() -> Path:
@@ -137,8 +138,8 @@ def missing_files(p: Path) -> list[str]:
     if not index.is_file():
         return []
     try:
-        names = sorted(set(json.loads(index.read_text()).get("weight_map", {}).values()))
-    except (OSError, ValueError):
+        names = index_files(index)
+    except (OSError, ValueError, KeyError, TypeError):
         return []
     return [n for n in names if not (p / n).is_file()]
 

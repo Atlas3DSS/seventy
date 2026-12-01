@@ -14,6 +14,7 @@ i-quants are in seventy/gguf_tables.py.
 
 from __future__ import annotations
 
+import functools
 import mmap
 import struct
 from dataclasses import dataclass
@@ -80,6 +81,18 @@ class _Header:
         self.pos += n
         return s
 
+    def strings(self, n: int) -> list[str]:
+        """n strings in a row (a string array: a tokenizer vocabulary has hundreds of thousands)."""
+        buf, pos, end, out = self.buf, self.pos, len(self.buf), []
+        for _ in range(n):
+            size = int.from_bytes(buf[pos : pos + 8], "little")
+            if pos + 8 + size > end:
+                raise TruncatedHeader("the GGUF header ends before its last field (a truncated or partial file)")
+            out.append(str(buf[pos + 8 : pos + 8 + size], "utf-8", "replace"))
+            pos += 8 + size
+        self.pos = pos
+        return out
+
     def value(self, t: int):
         if t in _VALUE_TYPES:
             return self.take(_VALUE_TYPES[t])
@@ -87,6 +100,8 @@ class _Header:
             return self.string()
         if t == 9:
             item, n = self.take("I"), self.take("Q")
+            if item == 8:
+                return self.strings(n)
             if item in _VALUE_TYPES and item != 7:
                 fmt = _VALUE_TYPES[item]
                 size = struct.calcsize("<" + fmt)
@@ -163,11 +178,36 @@ class GGUFFile:
             self.tensors[name] = Tensor(name, dims, kind, data.reshape(rows, per_row))
 
 
+@dataclass(frozen=True)
+class Header:
+    """A GGUF file's header without its data: metadata (numeric arrays copied, without the tokenizer's arrays) and
+    per tensor (name, dims, type name, bytes)."""
+
+    metadata: dict
+    tensors: tuple[tuple[str, tuple[int, ...], str, int], ...]
+
+
+def header(path: str | Path) -> Header:
+    """The Header of a GGUF file, read once per version of the file (path, size and time of change) and not kept
+    open, so that a deleted file frees its space: the panel checks its folders on each visit, and a header with a
+    tokenizer vocabulary takes about a second to read."""
+    st = Path(path).stat()
+    return _header(str(path), st.st_size, st.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize=64)
+def _header(path: str, size: int, mtime: int) -> Header:
+    g = GGUFFile(path)
+    meta = {k: np.array(v) if isinstance(v, np.ndarray) else v for k, v in g.metadata.items()
+            if not (k.startswith("tokenizer.ggml.") and isinstance(v, (list, np.ndarray)))}
+    return Header(meta, tuple((n, t.dims, t.type, t.data.nbytes) for n, t in g.tensors.items()))
+
+
 def model_files(path: str | Path) -> tuple[list[Path], list[Path]]:
     """(the model's GGUF files, the MTP files) in a GGUF folder (or a single GGUF file), the first file of a split
     model first. An MTP file is a single file with llama.cpp's nextn layer and few tensors."""
     files = sorted(Path(path).glob("*.gguf")) if Path(path).is_dir() else [Path(path)]
-    heads = {f: GGUFFile(f) for f in files}
+    heads = {f: header(f) for f in files}
     mtp = [f for f, g in heads.items() if int(g.metadata.get(f"{g.metadata.get('general.architecture')}"
                                                               ".nextn_predict_layers", 0) or 0) > 0
            and int(g.metadata.get("split.count", 1)) == 1 and len(g.tensors) < 100]
@@ -182,7 +222,7 @@ def config_overrides(path: str | Path) -> dict:
     Flash-Next with 256 of each layer's 512 experts, keeps the original model's config.json)."""
     try:
         main, _ = model_files(path)
-        m = GGUFFile(main[0]).metadata if main else {}
+        m = header(main[0]).metadata if main else {}
     except (OSError, ValueError):
         return {}
     arch = m.get("general.architecture", "")
