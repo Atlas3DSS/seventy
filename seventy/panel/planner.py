@@ -252,8 +252,8 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
                       f"keep fewer experts in host memory")
     if not out["ok"]:
         more = ", more experts in host memory" if memory.can_offload(cfg, s.model) else ""
-        errors.append(f"the GPUs have no room left for a KV cache with these settings; use fewer streams, no "
-                      f"prefix cache{more}, or more GPUs")
+        errors.append(f"the GPUs have no room left for a KV cache with these settings; use fewer streams, fewer "
+                      f"prompt tokens per step, no prefix cache{more}, or more GPUs")
     elif p.kv_tokens < max_len:
         warnings.append(f"the KV cache holds {p.kv_tokens:,} tokens, less than one request at the maximum context "
                         f"({max_len:,}); long requests will wait or be cut")
