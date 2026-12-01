@@ -1081,6 +1081,69 @@ def gguf_mmvq(xq: torch.Tensor, weight: torch.Tensor, kind: str, k: int, out: to
     return out
 
 
+def gguf_mmvq_rows(xq: torch.Tensor, weight: torch.Tensor, kind: str, k: int, out: torch.Tensor,
+                   plan: tuple | None = None, row_div: int = 1, pair_weight: torch.Tensor | None = None,
+                   compact: int = 0, ptrs: torch.Tensor | None = None) -> torch.Tensor:
+    """gguf_mmvq with whole warps per weight row (seventy_gguf_mmvq_rows): the same arguments and output."""
+    n = weight.shape[-2] if plan is not None else weight.shape[0]
+    if plan is None:
+        code = lib().seventy_gguf_mmvq_rows(out.data_ptr(), out.stride(0), xq.data_ptr(), 1, k, n, xq.shape[0],
+                                            GGUF_MMVQ_TYPE_IDS[kind], None, weight.data_ptr(), 0, None, None, None,
+                                            None, None, 1, None, 0, _stream(xq))
+    else:
+        order, slot_expert, slot_start, slot_count, num, max_slots = plan
+        code = lib().seventy_gguf_mmvq_rows(
+            out.data_ptr(), out.stride(0), xq.data_ptr(), row_div, k, n, 0, GGUF_MMVQ_TYPE_IDS[kind],
+            ptrs.data_ptr() if ptrs is not None else None, weight.data_ptr(), weight.stride(0), order.data_ptr(),
+            slot_expert.data_ptr(), slot_start.data_ptr(), slot_count.data_ptr(), num.data_ptr(), max_slots,
+            pair_weight.data_ptr() if pair_weight is not None else None, compact, _stream(xq))
+    check("gguf_mmvq_rows", code)
+    return out
+
+
+def gguf_gate_up(xq: torch.Tensor, gate: torch.Tensor, up: torch.Tensor, kind: str, k: int, plan: tuple, pairs: int,
+                 row_div: int, gate_ptrs: torch.Tensor | None = None, up_ptrs: torch.Tensor | None = None):
+    """The Q8_1 blocks [pairs, inter / 32 * 36] of silu(gate) * up of a plan's experts (seventy_gguf_gate_up): gate
+    and up uint8 [experts, inter, bytes per row] of one GGUF type, xq the Q8_1 rows of the tokens."""
+    order, slot_expert, slot_start, slot_count, num, max_slots = plan
+    inter = gate.shape[-2]
+    hq = torch.empty(pairs, inter // 32 * 36, dtype=torch.uint8, device=xq.device)
+    check("gguf_gate_up", lib().seventy_gguf_gate_up(
+        hq.data_ptr(), xq.data_ptr(), row_div, k, inter, GGUF_MMVQ_TYPE_IDS[kind],
+        gate_ptrs.data_ptr() if gate_ptrs is not None else None, gate.data_ptr(),
+        up_ptrs.data_ptr() if up_ptrs is not None else None, up.data_ptr(), gate.stride(0), order.data_ptr(),
+        slot_expert.data_ptr(), slot_start.data_ptr(), slot_count.data_ptr(), num.data_ptr(), max_slots, _stream(xq)))
+    return hq
+
+
+def gguf_gemv_fits(kind: str, k: int) -> bool:
+    """Whether the exact GGUF kernel (gguf_gemv) takes weights of kind with rows of k values."""
+    return kind in GGUF_TYPE_IDS and bool(lib().seventy_gguf_gemv_type(GGUF_TYPE_IDS[kind], k))
+
+
+def gguf_gemv(x: torch.Tensor, weight: torch.Tensor, kind: str, k: int, out: torch.Tensor, plan: tuple | None = None,
+              row_div: int = 1, pair_weight: torch.Tensor | None = None, compact: int = 0,
+              ptrs: torch.Tensor | None = None) -> torch.Tensor:
+    """GGUF weights times FP16 activation rows x [*, k], exact (seventy_gguf_gemv): the arguments and the output of
+    gguf_mmvq, with x itself instead of its Q8_1 blocks; without a plan, out may also be FP32 (logits)."""
+    _expect(x, "x", torch.float16)
+    x = x.contiguous()
+    n = weight.shape[-2] if plan is not None else weight.shape[0]
+    if plan is None:
+        code = lib().seventy_gguf_gemv(out.data_ptr(), out.stride(0), x.data_ptr(), 1, k, n, x.shape[0],
+                                       GGUF_TYPE_IDS[kind], None, weight.data_ptr(), 0, None, None, None, None, None,
+                                       1, None, 4 if out.dtype == torch.float32 else 0, _stream(x))
+    else:
+        order, slot_expert, slot_start, slot_count, num, max_slots = plan
+        code = lib().seventy_gguf_gemv(
+            out.data_ptr(), out.stride(0), x.data_ptr(), row_div, k, n, 0, GGUF_TYPE_IDS[kind],
+            ptrs.data_ptr() if ptrs is not None else None, weight.data_ptr(), weight.stride(0), order.data_ptr(),
+            slot_expert.data_ptr(), slot_start.data_ptr(), slot_count.data_ptr(), num.data_ptr(), max_slots,
+            pair_weight.data_ptr() if pair_weight is not None else None, compact, _stream(x))
+    check("gguf_gemv", code)
+    return out
+
+
 def gguf_gather(ids: torch.Tensor, h0: int, h1: int, rows: torch.Tensor, row_base: int, dim: int,
                 kind: str) -> torch.Tensor:
     """FP16 [tokens, (h1 - h0) * dim] rows ids[:, h0:h1] - row_base of a GGUF table rows (uint8 [rows, bytes], for

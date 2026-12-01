@@ -120,6 +120,8 @@ def cmd_engine(args: argparse.Namespace) -> int:
     os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     os.environ.setdefault("NCCL_GRAPH_REGISTER", "0")
+    if args.gguf_int8:
+        os.environ["SEVENTY_GGUF_INT8"] = "1"
     from . import memory
     from .api.server import ServerConfig, run
     from .config import UnsupportedModel, has_mtp, kernel_problems, load_config
@@ -227,6 +229,9 @@ def main(argv: list[str] | None = None) -> int:
                      help="expert use counts: with --expert-offload, the most used experts in FILE stay on the GPU "
                           "(else the built-in profile of the model, if there is one); the engine adds the counts of "
                           "this run to FILE when it stops")
+    eng.add_argument("--gguf-int8", action="store_true",
+                     help="GGUF models: multiply the weights with activations rounded to 8 bits, as llama.cpp does "
+                          "(faster on some shapes, slightly less exact); by default the products are exact")
     eng.add_argument("--gpu-memory-utilization", type=float, default=1.0,
                      help="share of each GPU's memory that seventy may use (default 1.0: all of it; the engine keeps "
                           "the activation memory it measured at start free). Lower it only to leave memory to other "

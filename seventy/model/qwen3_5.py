@@ -35,6 +35,18 @@ GDN_COMMIT_LAYERS = os.environ.get("SEVENTY_GDN_COMMIT", "layers") != "loop"
 from .layers import Linear, Source, _to_dtype
 
 
+def gguf_head(ckpt, module: str, v0: int, v1: int, dtype, device):
+    """The LM head rows v0 .. v1 kept in their GGUF blocks (a Linear for the exact GGUF kernel, see
+    Linear.gguf_logits), or None when the checkpoint is not GGUF, the head is not block-quantized or the kernel does
+    not take its type."""
+    kind = ckpt.gguf_type(module) if hasattr(ckpt, "gguf_type") else None
+    if (kind is None or kind not in kernels.GGUF_TYPE_IDS or torch.device(device).type != "cuda"
+            or dtype != torch.float16 or not kernels.gguf_gemv_fits(kind, ckpt.shape(f"{module}.weight")[1])):
+        return None
+    lin = Linear(ckpt, [Source(module, ((v0, v1),))], dtype, device)
+    return lin if lin.gguf is not None else None
+
+
 def _norm_weight(ckpt: Checkpoint, name: str, device, offset: float) -> torch.Tensor:
     return (ckpt.tensor(name).float() + offset).to(device)
 
@@ -134,6 +146,7 @@ class GatedDeltaNetLayer:
         )
         self.out_proj = Linear(ckpt, [Source(f"{p}.out_proj")], dtype, device, cols=(o0 * dv, o1 * dv),
                                keep_dense=keep_dense)
+        self.tiled_out = cfg.gdn_v_heads // cfg.gdn_k_heads if self.out_proj.gguf is not None else 0
         conv = ckpt.tensor(f"{p}.conv1d.weight").squeeze(1)
         self.conv_weight = torch.cat([conv[r0:r1] for r0, r1 in qkv_rows]).float().to(device)
         self.a_log = ckpt.tensor(f"{p}.A_log")[b0:b1].float().to(device)
@@ -189,11 +202,16 @@ class GatedDeltaNetLayer:
         return self.out_proj(self._owned(o.view(t, val)))
 
     def _owned(self, o: torch.Tensor) -> torch.Tensor:
-        """The output columns of this rank's own value heads (all computed heads when the heads split evenly)."""
-        if self.own is None:
-            return o
+        """The output columns of this rank's own value heads (all computed heads when the heads split evenly), in
+        the order of the output projection's input: with tiled_out (a GGUF output projection kept in its blocks, see
+        GGUFCheckpoint.gguf_part) value head r of key group g at r * groups + g."""
         dv = self.dv
-        return o.view(o.shape[0], -1)[:, self.own[0] * dv : self.own[1] * dv].contiguous()
+        if self.own is not None:
+            o = o.view(o.shape[0], -1)[:, self.own[0] * dv : self.own[1] * dv]
+        if self.tiled_out:
+            t = o.shape[0]
+            return o.reshape(t, -1, self.tiled_out, dv).transpose(1, 2).reshape(t, -1)
+        return o.contiguous() if self.own is not None else o
 
 
 class MLP:
@@ -283,8 +301,11 @@ class Qwen35TextModel:
             self.gdn_params = tuple(stacked)
         self.final_norm = _norm_weight(ckpt, f"{p}norm.weight", device, 1.0)
         head = "lm_head.weight" if not t.tie_word_embeddings else f"{p}embed_tokens.weight"
-        self.lm_head_packed = None
-        if not t.tie_word_embeddings and ckpt.is_nvfp4("lm_head"):
+        self.lm_head_packed = gguf_head(ckpt, head[: -len(".weight")], v0, v1, dtype, device)
+        self.lm_head = None
+        if self.lm_head_packed is not None:
+            pass
+        elif not t.tie_word_embeddings and ckpt.is_nvfp4("lm_head"):
             nv = Linear(ckpt, [Source("lm_head", ((v0, v1),))], dtype, device, keep_dense=self.device.type != "cuda")
             self.lm_head = nv.dense
             self.lm_head_packed = nv.gemm
@@ -317,7 +338,8 @@ class Qwen35TextModel:
 
     def head(self, x: torch.Tensor, weight=None) -> torch.Tensor:
         """This rank's FP32 logits [rows, vocab shard] of hidden states x (weight: another copy of the LM head shard,
-        a DenseWeight, DenseWeightFP8 or NVFP4 GemmWeight, such as the MTP drafter's NVFP4 copy)."""
+        a DenseWeight, DenseWeightFP8 or NVFP4 GemmWeight, such as the MTP drafter's NVFP4 copy; a GGUF head is a
+        Linear in its blocks, see gguf_head)."""
         from ..ops.kernels import dense_gemm
 
         from ..nvfp4 import GemmWeight
@@ -328,6 +350,8 @@ class Qwen35TextModel:
             return torch.empty(0, w.n, dtype=torch.float32, device=x.device)
         if isinstance(w, GemmWeight):
             return torch.cat([kernels.nvfp4_gemm(x[i : i + 64], w).float() for i in range(0, x.shape[0], 64)])
+        if isinstance(w, Linear):
+            return w.gguf_logits(x)
         return torch.cat([dense_gemm(x[i : i + 64], w) for i in range(0, x.shape[0], 64)])
 
     def local_logits(self, x: torch.Tensor) -> torch.Tensor:

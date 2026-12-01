@@ -18,8 +18,11 @@ from ..upload import to_device
 SMALL_BATCH = 64
 GGUF_COLS = 8
 GGUF_ROWS = 32
-"""GGUF weights: up to GGUF_ROWS rows of x on the int8 kernel (GGUF_COLS rows per launch, each launch reads the
-weight once); more rows (prefill) dequantize the weight to FP16 for cuBLAS."""
+GGUF_INT8 = os.environ.get("SEVENTY_GGUF_INT8", "0") == "1"
+"""GGUF weights: up to GGUF_ROWS rows of x in one launch of the exact tensor-core kernel (csrc/gguf_gemv.cu) per
+part; with SEVENTY_GGUF_INT8=1 (engine option --gguf-int8, and for types that kernel does not have) llama.cpp's int8
+product (csrc/gguf_mmvq.cu: the activations in Q8_1 blocks, GGUF_COLS rows per launch). More rows (prefill) dequantize
+the weight to FP16 for cuBLAS."""
 FP8_LINEAR = os.environ.get("SEVENTY_FP8_LINEAR", "1") != "0"
 MXFP8_ROWS = os.environ.get("SEVENTY_MXFP8_ROWS", "1") != "0"
 
@@ -99,8 +102,9 @@ class Linear:
                              else self.gemm.n if self.gemm is not None else sum(p.shape[0] for p in self.parts))
 
     def _gguf(self, ckpt, sources: list[Source], device, cols) -> bool:
-        """Keep the weight in its GGUF blocks (GGUFCheckpoint.gguf_part) for the int8 product of csrc/gguf_mmvq.cu:
-        one part per source row range of the same type and columns, else False and nothing kept."""
+        """Keep the weight in its GGUF blocks (GGUFCheckpoint.gguf_part): one part per run of source row ranges of the
+        same type; a row range that is not block-quantized (such as the BF16 gate rows a and b of the Flash-Next Gated
+        DeltaNet projection) is an FP16 part (type "F16"). False, and nothing kept, when no part is block-quantized."""
         from ..ops.kernels import GGUF_TYPE_IDS
 
         parts = []
@@ -109,8 +113,10 @@ class Linear:
             for r in s.rows or ((0, n),):
                 part = ckpt.gguf_part(s.module, rows=r, cols=cols)
                 if part is None or part[1] not in GGUF_TYPE_IDS or part[2] % 32:
-                    return False
+                    part = (ckpt.linear_part(s.module, rows=r, cols=cols), "F16", None)
                 parts.append(part)
+        if all(kind == "F16" for _, kind, _ in parts):
+            return False
         merged: list[list] = []
         for data, kind, k in parts:
             if merged and merged[-1][1] == kind:
@@ -119,20 +125,56 @@ class Linear:
                 merged.append([[data], kind, k])
         import numpy as np
 
-        self.gguf = [(to_device(torch.from_numpy(np.concatenate(d) if len(d) > 1 else d[0]), device), kind, k)
-                     for d, kind, k in merged]
+        self.gguf = []
+        for d, kind, k in merged:
+            if kind == "F16":
+                w = to_device(_to_dtype(torch.cat(d), torch.float16), device)
+                self.gguf.append((w, kind, w.shape[1]))
+            else:
+                self.gguf.append((to_device(torch.from_numpy(np.concatenate(d) if len(d) > 1 else d[0]), device),
+                                  kind, k))
+        self.gguf_exact = [kind != "F16" and not GGUF_INT8 and torch.device(device).type == "cuda"
+                           and kernels.gguf_gemv_fits(kind, k) for _, kind, k in self.gguf]
         return True
 
     def _gguf_call(self, x: torch.Tensor, out: torch.Tensor | None) -> torch.Tensor:
-        """x W^T for up to GGUF_ROWS rows on the int8 GGUF kernel, GGUF_COLS rows per launch."""
+        """x W^T for up to GGUF_ROWS rows: each part on the exact kernel (one launch), on the int8 kernel (GGUF_COLS
+        rows per launch; GGUF_INT8, or a type the exact kernel does not have), or an FP16 part on cuBLAS."""
         x = x.contiguous()
         y = out if out is not None else torch.empty(x.shape[0], self.out_features, dtype=x.dtype, device=x.device)
-        for r in range(0, x.shape[0], GGUF_COLS):
-            xr = x[r : r + GGUF_COLS]
-            xq = kernels.gguf_q8_1(xr)
+        col, xq = 0, None
+        for (w, kind, k), exact in zip(self.gguf, self.gguf_exact):
+            if kind == "F16":
+                y[:, col : col + w.shape[0]] = x @ w.T
+            elif exact:
+                kernels.gguf_gemv(x, w, kind, k, y[:, col : col + w.shape[0]])
+            else:
+                if xq is None:
+                    xq = [kernels.gguf_q8_1(x[r : r + GGUF_COLS]) for r in range(0, x.shape[0], GGUF_COLS)]
+                for j, q in enumerate(xq):
+                    r = j * GGUF_COLS
+                    kernels.gguf_mmvq(q, w, kind, k, y[r : r + q.shape[0], col : col + w.shape[0]])
+            col += w.shape[0]
+        return y
+
+    @property
+    def n(self) -> int:
+        """Output features (as DenseWeight.n and GemmWeight.n, for the LM head)."""
+        return self.out_features
+
+    def gguf_logits(self, x: torch.Tensor) -> torch.Tensor:
+        """FP32 x W^T of a GGUF weight on the exact kernel, GGUF_ROWS rows per launch (the LM head: its weight is
+        never dequantized)."""
+        x = x.contiguous()
+        y = torch.empty(x.shape[0], self.out_features, dtype=torch.float32, device=x.device)
+        for r in range(0, x.shape[0], GGUF_ROWS):
             col = 0
             for w, kind, k in self.gguf:
-                kernels.gguf_mmvq(xq, w, kind, k, y[r : r + xr.shape[0], col : col + w.shape[0]])
+                part = y[r : r + GGUF_ROWS, col : col + w.shape[0]]
+                if kind == "F16":
+                    part.copy_(x[r : r + GGUF_ROWS].float() @ w.float().T)
+                else:
+                    kernels.gguf_gemv(x[r : r + GGUF_ROWS], w, kind, k, part)
                 col += w.shape[0]
         return y
 
@@ -177,7 +219,7 @@ class Linear:
         if self.dense is not None:
             return self.dense
         if self.gguf is not None:
-            return torch.cat([kernels.gguf_dequant(w, kind, k) for w, kind, k in self.gguf])
+            return torch.cat([w if kind == "F16" else kernels.gguf_dequant(w, kind, k) for w, kind, k in self.gguf])
         if self.packed is not None:
             return kernels.dense_unpack(self.packed)
         if self.fp8 is not None:

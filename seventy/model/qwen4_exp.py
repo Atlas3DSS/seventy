@@ -40,7 +40,8 @@ from ..upload import to_device
 from .layers import Linear, Source, _to_dtype
 from ..split import balanced, head_split, kv_groups
 from .moe import MoE, link_prefill_stage
-from .qwen3_5 import FINAL, GDN_COMMIT_LAYERS, AttentionLayer, GatedDeltaNetLayer, Qwen35TextModel, load_embedding
+from .qwen3_5 import (FINAL, GDN_COMMIT_LAYERS, AttentionLayer, GatedDeltaNetLayer, Qwen35TextModel, gguf_head,
+                      load_embedding)
 
 
 def _grouped_norm_weight(ckpt: Checkpoint, name: str, device) -> torch.Tensor:
@@ -692,8 +693,11 @@ class Qwen4ExpTextModel(Qwen35TextModel):
                 stacked.append(both)
             self.gdn_params = tuple(stacked)
         self.mixer = HyperConnection(t, ckpt, f"{p}hyper_connection_mixer", dtype, device, combine=False)
-        self.lm_head_packed = None
-        if ckpt.is_nvfp4("lm_head"):
+        self.lm_head_packed = gguf_head(ckpt, "lm_head", v0, v1, dtype, device)
+        self.lm_head = None
+        if self.lm_head_packed is not None:
+            pass
+        elif ckpt.is_nvfp4("lm_head"):
             nv = Linear(ckpt, [Source("lm_head", ((v0, v1),))], dtype, device, keep_dense=self.device.type != "cuda")
             self.lm_head, self.lm_head_packed = nv.dense, nv.gemm
         else:

@@ -450,6 +450,35 @@ SEVENTY_API int seventy_gguf_mmvq(void *out, int out_ld, const void *xq, int row
                                   cudaStream_t stream);
 
 /*
+ * seventy_gguf_mmvq_rows: seventy_gguf_mmvq with whole warps per weight row (short rows keep every lane busy).
+ * seventy_gguf_gate_up: the gate and up products of a plan's experts (gate rows at gptrs[e] or gbase + e * w_stride,
+ * up rows likewise, both of type and k), SwiGLU and its Q8_1 blocks hq [pairs, inter / 32] (row = the pair) in one
+ * launch, from the Q8_1 rows xq[pair / row_div].
+ */
+SEVENTY_API int seventy_gguf_mmvq_rows(void *out, int out_ld, const void *xq, int row_div, int k, int n, int cols,
+                                       int type, const void *wptrs, const void *wbase, int64_t w_stride,
+                                       const int32_t *order, const int32_t *slot_expert, const int32_t *slot_start,
+                                       const int32_t *slot_count, const int32_t *num_slots, int max_slots,
+                                       const float *pair_weight, int compact, cudaStream_t stream);
+SEVENTY_API int seventy_gguf_gate_up(void *hq, const void *xq, int row_div, int k, int inter, int type,
+                                     const void *gptrs, const void *gbase, const void *uptrs, const void *ubase,
+                                     int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
+                                     const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots,
+                                     int max_slots, cudaStream_t stream);
+
+/*
+ * Exact GGUF products at memory speed (csrc/gguf_gemv.cu): the arguments of seventy_gguf_mmvq with FP16 activations x
+ * [*, k] instead of Q8_1 blocks (FP32 sums of the decoded weights). seventy_gguf_gemv_type: 1 when the kernel takes
+ * the type and k.
+ */
+SEVENTY_API int seventy_gguf_gemv_type(int type, int k);
+SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_div, int k, int n, int cols, int type,
+                                  const void *wptrs, const void *wbase, int64_t w_stride, const int32_t *order,
+                                  const int32_t *slot_expert, const int32_t *slot_start, const int32_t *slot_count,
+                                  const int32_t *num_slots, int max_slots, const float *pair_weight, int compact,
+                                  cudaStream_t stream);
+
+/*
  * seventy_gguf_gather: rows of a GGUF table (the PLE n-gram table): out FP16 [tokens, (h1 - h0) * dim] = the rows
  * ids[t][h] - row_base (ids int64 [tokens, ids_ld]) for heads h0 .. h1 - 1 of rows (dim values each, type), which
  * may be in mapped host memory.

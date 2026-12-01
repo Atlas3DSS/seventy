@@ -40,8 +40,9 @@ SMALL_TOKENS = 64
 LARGE_ROWS = 8
 EXPERT_OFFLOAD = 0.0
 GGUF_INT8 = os.environ.get("SEVENTY_GGUF_INT8", "0") == "1"
-"""GGUF experts of a decode step on the int8 kernel (csrc/gguf_mmvq.cu) when SEVENTY_GGUF_INT8=1; by default the
-FP32 kernel of csrc/gguf.cu, which is faster for experts of Flash-Next size (rows of 640 and 2560 values)."""
+"""GGUF experts of a decode step: by default on the exact tensor-core kernel (csrc/gguf_gemv.cu); with
+SEVENTY_GGUF_INT8=1 (engine option --gguf-int8) on llama.cpp's int8 products (csrc/gguf_mmvq.cu: gate, up, SwiGLU
+and the Q8_1 blocks of its output in one launch, then down); types neither has on the FP32 kernel of csrc/gguf.cu."""
 EXPERT_POOL = 8
 """GPU slots per layer and rank for copies of offloaded experts (ExpertCache), taken from the GPU share
 (memory.expert_pool)."""
@@ -433,13 +434,15 @@ class MoE:
         self.gate_up = self.down = ExpertStack()
         from ..ops import kernels
 
-        self.gguf_int8 = GGUF_INT8 and all(
+        (_, gkind, _), (_, ukind, _) = self.gguf["gate"], self.gguf["up"]
+        self.gguf_int8 = GGUF_INT8 and gkind == ukind and all(
             kind in kernels.GGUF_MMVQ_TYPE_IDS and k % (256 if gguf.BLOCKS[kind][0] == 256 else 32) == 0
             for _, kind, k in self.gguf.values())
+        self.gguf_exact = not self.gguf_int8 and torch.device(device).type == "cuda" and all(
+            kernels.gguf_gemv_fits(kind, k) for _, kind, k in self.gguf.values())
 
     def _gguf_call(self, x: torch.Tensor) -> torch.Tensor:
-        """The MoE output with GGUF experts: up to SMALL_TOKENS tokens on the grouped int8 GGUF kernel
-        (csrc/gguf_mmvq.cu, with the activations in Q8_1 blocks; GGUF_INT8 off: the FP32 kernel of csrc/gguf.cu): gate
+        """The MoE output with GGUF experts: up to SMALL_TOKENS tokens on the grouped GGUF kernels (GGUF_INT8): gate
         and up into the two halves of one row, SwiGLU, down with the pair weights, moe_finish; prefill one expert
         at a time, dequantized to FP16, on cuBLAS."""
         from ..ops import kernels
@@ -452,14 +455,16 @@ class MoE:
             shared = self.shared_down(ops.silu_mul(self.shared_gate_up(x)))
             ids = ids.reshape(-1)
             plan = kernels.moe_plan(ids, self.e0, self.e1, 8, cache=self.cache)
-            h = torch.empty(t * k, 2 * gw.shape[1], dtype=torch.float16, device=x.device)
             y = torch.empty(t * k, dw.shape[1], dtype=torch.float32, device=x.device)
             if self.gguf_int8:
-                xq = kernels.gguf_q8_1(x)
-                kernels.gguf_mmvq(xq, gw, gkind, hidden, h[:, : gw.shape[1]], plan, row_div=k)
-                kernels.gguf_mmvq(xq, uw, ukind, hidden, h[:, gw.shape[1] :], plan, row_div=k)
-                aq = kernels.gguf_q8_1(ops.silu_mul(h))
-                kernels.gguf_mmvq(aq, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1))
+                aq = kernels.gguf_gate_up(kernels.gguf_q8_1(x), gw, uw, gkind, hidden, plan, t * k, k)
+                kernels.gguf_mmvq_rows(aq, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1))
+                return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate)
+            h = torch.empty(t * k, 2 * gw.shape[1], dtype=torch.float16, device=x.device)
+            if self.gguf_exact:
+                kernels.gguf_gemv(x, gw, gkind, hidden, h[:, : gw.shape[1]], plan, row_div=k)
+                kernels.gguf_gemv(x, uw, ukind, hidden, h[:, gw.shape[1] :], plan, row_div=k)
+                kernels.gguf_gemv(ops.silu_mul(h), dw, dkind, width, y, plan, pair_weight=weights.reshape(-1))
             else:
                 kernels.gguf_moe(x, k, gw, gkind, hidden, plan, h[:, : gw.shape[1]])
                 kernels.gguf_moe(x, k, uw, ukind, hidden, plan, h[:, gw.shape[1] :])

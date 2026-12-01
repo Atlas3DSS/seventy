@@ -105,6 +105,7 @@ class MtpDrafter:
         self.attn.rope_scale = getattr(target, "rope_scale", 1.0)
         self.head = None
         if (self.device.type == "cuda" and dtype == torch.float16 and target.lm_head_packed is not None
+                and not isinstance(target.lm_head_packed, Linear)
                 and os.environ.get("SEVENTY_MTP_HEAD", "nvfp4") != "fp16"):
             from ..nvfp4 import GemmWeight
 

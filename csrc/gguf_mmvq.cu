@@ -201,6 +201,185 @@ void launch_mmvq(void *out, int out_ld, const block_q8_1 *xq, int row_div, int k
       num_slots, pair_weight, compact);
 }
 
+
+/*
+ * gguf_rows_kernel: the product of gguf_mmvq_kernel with whole warps per row: a block of kRowWarps warps takes
+ * kRowWarps * R weight rows, each warp R rows over all of k (lanes take the dot items in turn), so a short k (the down
+ * projection of an expert, 640 values) still keeps every lane busy. With stage, the Q8_1 rows of the product are
+ * copied to shared memory first (every warp reads them there).
+ */
+constexpr int kRowWarps = 8;
+
+template <class M, int R>
+__global__ void __launch_bounds__(kRowWarps * 32) gguf_rows_kernel(
+    void *out, int out_ld, const block_q8_1 *xq, int row_div, int k, int n, int cols, const uint8_t *const *wptrs,
+    const uint8_t *wbase, int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
+    const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots, const float *pair_weight,
+    int compact, int stage) {
+  extern __shared__ int4 staged_raw[];
+  __shared__ int pair_of[kMmvqCols];
+  __shared__ int64_t x_row[kMmvqCols];
+  const int slot = blockIdx.y;
+  int e = 0, start = 0, m = cols;
+  if (order != nullptr) {
+    if (slot >= *num_slots) return;
+    e = slot_expert[slot];
+    start = slot_start[slot];
+    m = min(slot_count[slot], kMmvqCols);
+  }
+  const int blocks_x = k / QK8_1;
+  const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+  if (tid < kMmvqCols) {
+    int p = tid, xr = tid;
+    if (order != nullptr) {
+      p = tid < m ? order[start + tid] : 0;
+      xr = (compact & 1) ? start + tid : p / row_div;
+    }
+    pair_of[tid] = p;
+    x_row[tid] = static_cast<int64_t>(tid < m ? xr : 0) * blocks_x;
+  }
+  __syncthreads();
+  const block_q8_1 *ys = xq;
+  if (stage) {
+    block_q8_1 *st = reinterpret_cast<block_q8_1 *>(staged_raw);
+    const int words = blocks_x * static_cast<int>(sizeof(block_q8_1)) / 4;
+    for (int c = 0; c < m; ++c) {
+      const int *src = reinterpret_cast<const int *>(xq + x_row[c]);
+      int *dst = reinterpret_cast<int *>(st + c * blocks_x);
+      for (int i = tid; i < words; i += kRowWarps * 32) dst[i] = src[i];
+    }
+    __syncthreads();
+    ys = st;
+  }
+  const int64_t row_bytes = static_cast<int64_t>(k / M::kQk) * M::kBytes;
+  const uint8_t *w = order == nullptr      ? wbase
+                     : wptrs != nullptr ? wptrs[e]
+                                        : wbase + static_cast<int64_t>(e) * w_stride;
+  const int row0 = (blockIdx.x * kRowWarps + warp) * R;
+  if (row0 >= n) return;
+  constexpr int kPer = M::kQi / M::kVdr;
+  const int items = (k / M::kQk) * kPer;
+  float acc[kMmvqCols][R];
+#pragma unroll
+  for (int c = 0; c < kMmvqCols; ++c)
+#pragma unroll
+    for (int i = 0; i < R; ++i) acc[c][i] = 0.0f;
+  const uint8_t *rows[R];
+#pragma unroll
+  for (int i = 0; i < R; ++i) rows[i] = w + static_cast<int64_t>(min(row0 + i, n - 1)) * row_bytes;
+  for (int it = lane; it < items; it += 32) {
+    const int kbx = it / kPer, kqs = M::kVdr * (it % kPer), kby = kbx * (M::kQk / QK8_1);
+#pragma unroll
+    for (int c = 0; c < kMmvqCols; ++c) {
+      if (c >= m) break;
+      const block_q8_1 *y = ys + (stage ? c * blocks_x : x_row[c]) + kby;
+#pragma unroll
+      for (int i = 0; i < R; ++i) acc[c][i] += M::dot(rows[i], y, kbx, kqs);
+    }
+  }
+#pragma unroll
+  for (int c = 0; c < kMmvqCols; ++c) {
+    if (c >= m) break;
+#pragma unroll
+    for (int i = 0; i < R; ++i) {
+      const float s = warp_sum(acc[c][i]);
+      const int j = row0 + i;
+      if (lane == 0 && j < n) {
+        const int p = pair_of[c];
+        const int64_t orow = order == nullptr ? c : (compact & 2) ? start + c : p;
+        if (pair_weight != nullptr)
+          static_cast<float *>(out)[orow * n + j] = s * pair_weight[p];
+        else
+          static_cast<half *>(out)[orow * out_ld + j] = __float2half_rn(s);
+      }
+    }
+  }
+}
+
+/*
+ * gguf_gate_up_kernel: the gate and up products of the routed experts, SwiGLU and the Q8_1 blocks of its output in
+ * one launch (Strata's mode 8, src/kernels/cuda/iq_kernels.cu native_gu_fused_kernel, MIT License). Block
+ * (blockIdx.x, slot) takes the 32 SwiGLU outputs r0 .. r0 + 31 (r0 = 32 * blockIdx.x) of the slot's expert: its gate
+ * rows and up rows r0 .. r0 + 31, 64 weight rows, 8 per warp, for all pairs of the slot, whose Q8_1 rows are staged
+ * in shared memory. Then warp c takes pair c: silu(gate) * up of its 32 rows is one Q8_1 block of hq [pairs,
+ * inter / 32] (row = the pair), quantized as seventy_gguf_q8_1 does.
+ */
+template <class M>
+__global__ void __launch_bounds__(kRowWarps * 32) gguf_gate_up_kernel(
+    block_q8_1 *hq, const block_q8_1 *xq, int row_div, int k, int inter, const uint8_t *const *gptrs,
+    const uint8_t *gbase, const uint8_t *const *uptrs, const uint8_t *ubase, int64_t w_stride, const int32_t *order,
+    const int32_t *slot_expert, const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots) {
+  extern __shared__ int4 staged_raw[];
+  __shared__ float res[kMmvqCols][64];
+  __shared__ int pair_of[kMmvqCols];
+  const int slot = blockIdx.y;
+  if (slot >= *num_slots) return;
+  const int e = slot_expert[slot], start = slot_start[slot];
+  const int m = min(slot_count[slot], kMmvqCols);
+  const int blocks_x = k / QK8_1;
+  const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+  block_q8_1 *st = reinterpret_cast<block_q8_1 *>(staged_raw);
+  if (tid < kMmvqCols) pair_of[tid] = tid < m ? order[start + tid] : 0;
+  __syncthreads();
+  const int words = blocks_x * static_cast<int>(sizeof(block_q8_1)) / 4;
+  for (int c = 0; c < m; ++c) {
+    const int *src = reinterpret_cast<const int *>(xq + static_cast<int64_t>(pair_of[c] / row_div) * blocks_x);
+    int *dst = reinterpret_cast<int *>(st + c * blocks_x);
+    for (int i = tid; i < words; i += kRowWarps * 32) dst[i] = src[i];
+  }
+  __syncthreads();
+  const int64_t row_bytes = static_cast<int64_t>(k / M::kQk) * M::kBytes;
+  const uint8_t *g = gptrs != nullptr ? gptrs[e] : gbase + static_cast<int64_t>(e) * w_stride;
+  const uint8_t *u = uptrs != nullptr ? uptrs[e] : ubase + static_cast<int64_t>(e) * w_stride;
+  const int r0 = blockIdx.x * 32;
+  constexpr int kPer = M::kQi / M::kVdr;
+  const int items = (k / M::kQk) * kPer;
+#pragma unroll 1
+  for (int pass = 0; pass < 4; ++pass) {
+    const int i = pass * kRowWarps + warp;
+    const uint8_t *rg = g + static_cast<int64_t>(r0 + i) * row_bytes;
+    const uint8_t *ru = u + static_cast<int64_t>(r0 + i) * row_bytes;
+    float ag[kMmvqCols], au[kMmvqCols];
+#pragma unroll
+    for (int c = 0; c < kMmvqCols; ++c) ag[c] = au[c] = 0.0f;
+    for (int it = lane; it < items; it += 32) {
+      const int kbx = it / kPer, kqs = M::kVdr * (it % kPer), kby = kbx * (M::kQk / QK8_1);
+#pragma unroll
+      for (int c = 0; c < kMmvqCols; ++c) {
+        if (c >= m) break;
+        const block_q8_1 *y = st + c * blocks_x + kby;
+        ag[c] += M::dot(rg, y, kbx, kqs);
+        au[c] += M::dot(ru, y, kbx, kqs);
+      }
+    }
+#pragma unroll
+    for (int c = 0; c < kMmvqCols; ++c) {
+      if (c >= m) break;
+      const float sg = warp_sum(ag[c]), su = warp_sum(au[c]);
+      if (lane == 0) {
+        res[c][i] = sg;
+        res[c][32 + i] = su;
+      }
+    }
+  }
+  __syncthreads();
+  if (warp < m) {
+    const float gv = __half2float(__float2half_rn(res[warp][lane]));
+    const float uv = __half2float(__float2half_rn(res[warp][32 + lane]));
+    const float v = __half2float(__float2half_rn(gv / (1.0f + __expf(-gv)) * uv));
+    float amax = fabsf(v);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+    const float d = amax / 127.0f;
+    const int q = amax == 0.0f ? 0 : static_cast<int>(roundf(v / d));
+    int sum = q;
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
+    block_q8_1 *b = hq + static_cast<int64_t>(pair_of[warp]) * (inter / QK8_1) + blockIdx.x;
+    b->qs[lane] = static_cast<int8_t>(q);
+    if (lane == 0) b->ds = make_half2(__float2half_rn(d), __float2half_rn(d * sum));
+  }
+}
 }  // namespace
 }  // namespace seventy
 
@@ -242,6 +421,66 @@ SEVENTY_API int seventy_gguf_mmvq(void *out, int out_ld, const void *xq, int row
     else
       launch_mmvq<M, 4, 2>(out, out_ld, x, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start,
                            slot_count, num_slots, grid_y, pair_weight, compact, stream);
+  });
+  if (code != SEVENTY_OK || bad) return SEVENTY_ERR_INVALID_ARGUMENT;
+  return launch_status();
+}
+
+SEVENTY_API int seventy_gguf_mmvq_rows(void *out, int out_ld, const void *xq, int row_div, int k, int n, int cols,
+                                       int type, const void *wptrs, const void *wbase, int64_t w_stride,
+                                       const int32_t *order, const int32_t *slot_expert, const int32_t *slot_start,
+                                       const int32_t *slot_count, const int32_t *num_slots, int max_slots,
+                                       const float *pair_weight, int compact, cudaStream_t stream) {
+  using namespace seventy;
+  const bool planned = order != nullptr;
+  if (out == nullptr || xq == nullptr || (wptrs == nullptr && wbase == nullptr) || k <= 0 || k % QK8_1 || n <= 0 ||
+      row_div < 1 || (pair_weight == nullptr && out_ld < n) || (planned && max_slots < 1) ||
+      (!planned && (cols < 1 || cols > kMmvqCols || wbase == nullptr || pair_weight != nullptr)))
+    return SEVENTY_ERR_INVALID_ARGUMENT;
+  int bad = 0;
+  const int code = mmvq_dispatch(type, [&](auto mm) {
+    using M = decltype(mm);
+    if (k % M::kQk) {
+      bad = 1;
+      return;
+    }
+    const int rows = planned ? kMmvqCols : cols;
+    const size_t bytes = static_cast<size_t>(rows) * (k / QK8_1) * sizeof(block_q8_1);
+    const int stage = bytes <= 40960 ? 1 : 0;
+    const dim3 grid((n + kRowWarps * 2 - 1) / (kRowWarps * 2), planned ? max_slots : 1);
+    gguf_rows_kernel<M, 2><<<grid, kRowWarps * 32, stage ? bytes : 0, stream>>>(
+        out, out_ld, static_cast<const block_q8_1 *>(xq), row_div, k, n, cols,
+        static_cast<const uint8_t *const *>(wptrs), static_cast<const uint8_t *>(wbase), w_stride, order, slot_expert,
+        slot_start, slot_count, num_slots, pair_weight, compact, stage);
+  });
+  if (code != SEVENTY_OK || bad) return SEVENTY_ERR_INVALID_ARGUMENT;
+  return launch_status();
+}
+
+SEVENTY_API int seventy_gguf_gate_up(void *hq, const void *xq, int row_div, int k, int inter, int type,
+                                     const void *gptrs, const void *gbase, const void *uptrs, const void *ubase,
+                                     int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
+                                     const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots,
+                                     int max_slots, cudaStream_t stream) {
+  using namespace seventy;
+  if (hq == nullptr || xq == nullptr || order == nullptr || k <= 0 || k % QK8_1 || inter <= 0 || inter % 32 ||
+      row_div < 1 || max_slots < 1 || ((gptrs == nullptr) != (uptrs == nullptr)) ||
+      (gptrs == nullptr && (gbase == nullptr || ubase == nullptr)))
+    return SEVENTY_ERR_INVALID_ARGUMENT;
+  const size_t bytes = static_cast<size_t>(kMmvqCols) * (k / QK8_1) * sizeof(block_q8_1);
+  if (bytes > 48 * 1024) return SEVENTY_ERR_INVALID_ARGUMENT;
+  int bad = 0;
+  const int code = mmvq_dispatch(type, [&](auto mm) {
+    using M = decltype(mm);
+    if (k % M::kQk) {
+      bad = 1;
+      return;
+    }
+    gguf_gate_up_kernel<M><<<dim3(inter / 32, max_slots), kRowWarps * 32, bytes, stream>>>(
+        static_cast<block_q8_1 *>(hq), static_cast<const block_q8_1 *>(xq), row_div, k, inter,
+        static_cast<const uint8_t *const *>(gptrs), static_cast<const uint8_t *>(gbase),
+        static_cast<const uint8_t *const *>(uptrs), static_cast<const uint8_t *>(ubase), w_stride, order, slot_expert,
+        slot_start, slot_count, num_slots);
   });
   if (code != SEVENTY_OK || bad) return SEVENTY_ERR_INVALID_ARGUMENT;
   return launch_status();

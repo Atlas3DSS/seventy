@@ -338,10 +338,9 @@ def routed_expert_bytes(path: str | Path) -> int:
 
 def gguf_gpu_bytes(tensors) -> tuple[int, int]:
     """(GPU bytes, host bytes) of GGUF tensors (name, dims, type) as the engine keeps them: routed experts, the
-    embedding table and the block-quantized projections in their blocks (as stored), the PLE table in host memory,
-    and the rest at FP16 (norms and F32, F16 or BF16 tensors; the output head; the Gated DeltaNet output projection,
-    whose columns the converter reorders). Without an output head (tied embeddings) the head is an FP16 copy of the
-    embedding table."""
+    embedding table, the output head and the block-quantized projections in their blocks (as stored), the PLE table
+    in host memory, and the rest at FP16 (norms and F32, F16 or BF16 tensors). Without an output head (tied
+    embeddings) the head is a second copy of the embedding table."""
     from .gguf import BLOCKS
 
     gpu = host = 0
@@ -355,13 +354,15 @@ def gguf_gpu_bytes(tensors) -> tuple[int, int]:
         stored = values // per * size
         if name.startswith("per_layer_token_embd"):
             host += stored
-        elif "_exps" in name or (kind not in ("F32", "F16", "BF16") and len(dims) == 2 and "ssm_out" not in name
-                                 and not name.startswith("output.")):
+        elif "_exps" in name or (kind not in ("F32", "F16", "BF16") and len(dims) == 2):
             gpu += stored
         else:
             gpu += 2 * values
     if "output.weight" not in names:
-        gpu += 2 * next((v for n, d, _ in tensors if n == "token_embd.weight" for v in [d[0] * d[1]]), 0)
+        for n, d, kind in tensors:
+            if n == "token_embd.weight":
+                per, size = BLOCKS.get(kind, (1, 2))
+                gpu += d[0] * d[1] // per * size
     return gpu, host
 
 

@@ -718,13 +718,23 @@ class GGUFCheckpoint:
             return np.concatenate((idx[:qk], self._untile(idx[qk:], 0, self.value_dim)))
         return None
 
+    def gguf_type(self, module: str) -> str | None:
+        """The GGUF type of a linear module's weight when it is one block-quantized GGUF tensor, else None."""
+        raws = self.names_map.get(f"{module}.weight")
+        if raws is None or len(raws) != 1:
+            return None
+        t = self.raw[raws[0]]
+        return None if t.type in ("F32", "F16", "BF16") or len(t.dims) != 2 else t.type
+
     def gguf_part(self, module: str, rows: tuple[int, int] | None = None, cols: tuple[int, int] | None = None):
         """Rows and columns [start, stop) of a linear module's weight in its GGUF blocks: (uint8 [rows, bytes per
-        row], type, columns), or None when the weight is not block-quantized, is several GGUF tensors, has its
-        columns reordered (the Gated DeltaNet output projection) or the columns do not start and end on blocks."""
+        row], type, columns), or None when the weight is not block-quantized, is several GGUF tensors or the columns
+        do not start and end on blocks. The Gated DeltaNet output projection keeps the GGUF's order of its input
+        columns (value head r of key group g at r * groups + g): its columns must be whole key groups g0 .. g1, and the
+        part holds, for each r, the columns of groups g0 .. g1 (the caller orders the projection's input so)."""
         name = f"{module}.weight"
         raws = self.names_map.get(name)
-        if raws is None or len(raws) != 1 or (name.endswith("out_proj.weight") and ".linear_attn." in name):
+        if raws is None or len(raws) != 1:
             return None
         t = self.raw[raws[0]]
         if t.type in ("F32", "F16", "BF16") or len(t.dims) != 2:
@@ -732,9 +742,20 @@ class GGUFCheckpoint:
         values, size = BLOCKS[t.type]
         k, n = t.dims
         c0, c1 = cols or (0, k)
+        r0, r1 = rows or (0, n)
+        if name.endswith("out_proj.weight") and ".linear_attn." in name:
+            groups, per, dv = self.key_heads, self.value_heads // self.key_heads, self.value_dim
+            if c0 % (per * dv) or c1 % (per * dv):
+                return None
+            g0, g1 = c0 // (per * dv), c1 // (per * dv)
+            spans = [((r * groups + g0) * dv, (r * groups + g1) * dv) for r in range(per)]
+            if any(a % values or b % values for a, b in spans):
+                return None
+            data = t.data[r0:r1]
+            return (np.ascontiguousarray(np.concatenate([data[:, a // values * size : b // values * size]
+                                                         for a, b in spans], axis=1)), t.type, c1 - c0)
         if c0 % values or c1 % values:
             return None
-        r0, r1 = rows or (0, n)
         order = self._row_order(name, n)
         data = t.data[order[r0:r1]] if order is not None else t.data[r0:r1]
         return np.ascontiguousarray(data[:, c0 // values * size : c1 // values * size]), t.type, c1 - c0
