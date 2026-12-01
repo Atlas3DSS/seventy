@@ -273,7 +273,7 @@ struct GQ6_KP {
 /*
  * Q5_K: 256 values in 176 bytes (d, dmin, 12 bytes of scales and mins as Q4_K, 32 bytes of the fifth bits qh, 128 of
  * 4-bit values). Unit p: qs bytes 32 p .. 32 p + 31 and all of qh; run 0 = low halves + qh bit 2 p, run 1 = high
- * halves + qh bit 2 p + 1 (taken as 16 q, the scale divided by 16).
+ * halves + qh bit 2 p + 1. A word of qs and qh gives 4 five-bit values at once, then FP16 as 1024 + byte less 1024.
  */
 struct GQ5_K {
   static constexpr int kValues = 256, kBytes = 176, kSubs = 1;
@@ -296,6 +296,7 @@ struct GQ5_K {
   static __device__ __forceinline__ void scales(const Raw &raw, const Lane &l, float (&s)[2][1], float (&mn)[2][1]) {
     const GQ4_K::Raw r4{raw.hdr, raw.q0, raw.q1};
     GQ4_K::scales(r4, GQ4_K::Lane{l.p}, s, mn);
+    s[1][0] *= 16.0f;
   }
   static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16],
                                                 const uint32_t *grid) {
@@ -304,16 +305,10 @@ struct GQ5_K {
     const int sh = 2 * l.p + r;
 #pragma unroll
     for (int w = 0; w < 8; ++w) {
-      const uint32_t q01 = __byte_perm(q[w], 0, 0x4140), q23 = __byte_perm(q[w], 0, 0x4342);
-      const uint32_t h01 = (__byte_perm(h[w], 0, 0x4140) >> sh) & 0x00010001u;
-      const uint32_t h23 = (__byte_perm(h[w], 0, 0x4342) >> sh) & 0x00010001u;
-      if (r == 0) {
-        a[2 * w] = hsub2_bits((q01 & 0x000F000Fu) | (h01 << 4) | kMagic, kMagic);
-        a[2 * w + 1] = hsub2_bits((q23 & 0x000F000Fu) | (h23 << 4) | kMagic, kMagic);
-      } else {
-        a[2 * w] = hsub2_bits((q01 & 0x00F000F0u) | (h01 << 8) | kMagic, kMagic);
-        a[2 * w + 1] = hsub2_bits((q23 & 0x00F000F0u) | (h23 << 8) | kMagic, kMagic);
-      }
+      const uint32_t lo = r == 0 ? q[w] : q[w] >> 4;
+      const uint32_t v = (lo & 0x0F0F0F0Fu) | (((h[w] >> sh) & 0x01010101u) << 4);
+      a[2 * w] = hsub2_bits(__byte_perm(v, 0x64646464u, 0x5140), kMagic);
+      a[2 * w + 1] = hsub2_bits(__byte_perm(v, 0x64646464u, 0x5342), kMagic);
     }
   }
 };
