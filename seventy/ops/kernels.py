@@ -1041,19 +1041,16 @@ GGUF_TYPE_IDS = {"Q4_0": 2, "Q4_1": 3, "Q5_0": 6, "Q5_1": 7, "Q8_0": 8, "Q2_K": 
 
 def gguf_planar(rows: torch.Tensor, kind: str) -> torch.Tensor:
     """GGUF rows (uint8 [..., rows, bytes per row]) of a type in GGUF_PLANAR repacked for the exact kernel (type
-    GGUF_PLANAR[kind]): Q6_K as gguf_q6k_planar; Q8_0, IQ4_NL and Q2_0 with the bodies of a row's blocks (the bytes
-    after d) first, then the d of each block, the row padded to a multiple of 16 bytes."""
+    GGUF_PLANAR[kind]): the planes of GGUF_PLANES one after the other, the row padded to a multiple of 16 bytes.
+    Lossless (gguf_unplanar)."""
     lead = rows.shape[:-1]
     flat = rows.reshape(-1, rows.shape[-1])
-    if kind == "Q6_K":
-        out = gguf_q6k_planar(flat)
-    else:
-        size = {"Q8_0": 34, "IQ4_NL": 18, "Q2_0": 18}[kind]
-        n, width = flat.shape
-        b = flat.view(n, width // size, size)
-        out = torch.cat((b[:, :, 2:].reshape(n, -1), b[:, :, :2].reshape(n, -1)), dim=1)
-        pad = -out.shape[1] % 16
-        out = torch.nn.functional.pad(out, (0, pad)) if pad else out.contiguous()
+    size, planes = GGUF_PLANES[kind]
+    n, width = flat.shape
+    b = flat.view(n, width // size, size)
+    out = torch.cat([b[:, :, a:z].reshape(n, -1) for a, z in planes], dim=1)
+    pad = -out.shape[1] % 16
+    out = torch.nn.functional.pad(out, (0, pad)) if pad else out.contiguous()
     return out.reshape(*lead, out.shape[-1])
 
 
@@ -1061,36 +1058,20 @@ def gguf_unplanar(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
     """The GGUF rows of rows (uint8 [..., rows, bytes]) repacked by gguf_planar (kind: the repacked type), and the
     original type."""
     base = next(b for b, p in GGUF_PLANAR.items() if p == kind)
+    from .. import gguf
+
+    size, planes = GGUF_PLANES[base]
+    nb = k // gguf.BLOCKS[base][0]
     lead = rows.shape[:-1]
     flat = rows.reshape(-1, rows.shape[-1])
-    if base == "Q6_K":
-        out = gguf_q6k_blocks(flat, k)
-    else:
-        values, size = {"Q8_0": (32, 34), "IQ4_NL": (32, 18), "Q2_0": (64, 18)}[base]
-        n, nb = flat.shape[0], k // values
-        body = flat[:, : nb * (size - 2)].reshape(n, nb, size - 2)
-        d = flat[:, nb * (size - 2) : nb * size].reshape(n, nb, 2)
-        out = torch.cat((d, body), dim=2).reshape(n, nb * size)
+    n = flat.shape[0]
+    parts, off = [None] * len(planes), 0
+    for i, (a, z) in enumerate(planes):
+        parts[i] = flat[:, off : off + nb * (z - a)].reshape(n, nb, z - a)
+        off += nb * (z - a)
+    order = sorted(range(len(planes)), key=lambda i: planes[i][0])
+    out = torch.cat([parts[i] for i in order], dim=2).reshape(n, nb * size)
     return out.reshape(*lead, out.shape[-1]), base
-
-
-def gguf_q6k_planar(rows: torch.Tensor) -> torch.Tensor:
-    """Q6_K rows (uint8 [rows, k / 256 * 210]) as Q6_KP: per row the ql bytes of its blocks (128 each), then their qh
-    bytes (64), scales (16) and d (2), the row padded to a multiple of 16 bytes (16-byte loads in gguf_gemv)."""
-    n, width = rows.shape
-    nb = width // 210
-    b = rows.view(n, nb, 210)
-    planes = torch.cat([b[:, :, a:z].reshape(n, -1) for a, z in ((0, 128), (128, 192), (192, 208), (208, 210))], dim=1)
-    pad = -planes.shape[1] % 16
-    return torch.nn.functional.pad(planes, (0, pad)) if pad else planes.contiguous()
-
-
-def gguf_q6k_blocks(planar: torch.Tensor, k: int) -> torch.Tensor:
-    """The Q6_K rows of Q6_KP rows (gguf_q6k_planar) of k values."""
-    n, nb = planar.shape[0], k // 256
-    parts = [planar[:, o : o + nb * w].reshape(n, nb, w) for o, w in ((0, 128), (nb * 128, 64), (nb * 192, 16),
-                                                                       (nb * 208, 2))]
-    return torch.cat(parts, dim=2).reshape(n, nb * 210)
 
 
 def gguf_dequant(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
@@ -1106,6 +1087,11 @@ def gguf_dequant(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
 
 GGUF_PLANAR = {"Q6_K": "Q6_KP", "Q8_0": "Q8_0P", "IQ4_NL": "IQ4_NLP", "Q2_0": "Q2_0P"}
 """GGUF types that the exact kernel reads faster repacked into planes (gguf_planar), and the repacked type names."""
+GGUF_PLANES = {"Q6_K": (210, ((0, 128), (128, 192), (192, 208), (208, 210))),
+               "Q8_0": (34, ((2, 34), (0, 2))), "IQ4_NL": (18, ((2, 18), (0, 2))), "Q2_0": (18, ((2, 18), (0, 2)))}
+"""Per type of GGUF_PLANAR: (bytes per block, the byte ranges of a block in plane order). A repacked row holds plane
+by plane the ranges of all its blocks, padded to a multiple of 16 bytes (the kernel's GQ6_KP and GPlanarHeadD traits
+read them)."""
 GGUF_MMVQ_TYPE_IDS = {k: v for k, v in GGUF_TYPE_IDS.items() if k not in GGUF_PLANAR.values()}
 
 
