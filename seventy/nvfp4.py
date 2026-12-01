@@ -42,7 +42,8 @@ class Nvfp4Weight:
         return Nvfp4Weight(to_device(self.packed, device), to_device(self.scales, device), self.global_scale)
 
     def rows(self, start: int, stop: int) -> "Nvfp4Weight":
-        return Nvfp4Weight(self.packed[start:stop].contiguous(), self.scales[start:stop].contiguous(), self.global_scale)
+        return Nvfp4Weight(self.packed[start:stop].contiguous(), self.scales[start:stop].contiguous(),
+                           self.global_scale)
 
     def cols(self, start: int, stop: int) -> "Nvfp4Weight":
         if start % GROUP or stop % GROUP:

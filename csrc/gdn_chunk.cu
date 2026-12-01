@@ -170,7 +170,8 @@ __global__ void __launch_bounds__(kWarps * 32, 1) gdn_chunk_scan_kernel(
       for (int j = 0; j < 8; ++j) {
         const int row = 8 * warp + frag_row(j);
         const int col = 32 * n + frag_col(j);
-        if (row < valid) out[(static_cast<int64_t>(t0 + c * kL + row) * hv + h) * kD + col] = __float2half_rn(O[0][n][j]);
+        if (row < valid)
+          out[(static_cast<int64_t>(t0 + c * kL + row) * hv + h) * kD + col] = __float2half_rn(O[0][n][j]);
       }
     __syncthreads();
     load_tile(pk, kLdL, klt_g + ci * kD * kL, kD, kL);

@@ -189,6 +189,7 @@ def sample() -> list[GpuSample]:
         mem = read(nv.nvmlDeviceGetMemoryInfo, default=None)
         out.append(GpuSample(i, int(util.gpu) if util else 0, int(mem.used) if mem else 0,
                              int(read(nv.nvmlDeviceGetTemperature, nv.NVML_TEMPERATURE_GPU)),
-                             read(nv.nvmlDeviceGetPowerUsage) / 1000.0, read(nv.nvmlDeviceGetEnforcedPowerLimit) / 1000.0,
+                             read(nv.nvmlDeviceGetPowerUsage) / 1000.0,
+                             read(nv.nvmlDeviceGetEnforcedPowerLimit) / 1000.0,
                              int(read(nv.nvmlDeviceGetClockInfo, nv.NVML_CLOCK_SM))))
     return out

@@ -392,7 +392,8 @@ class PromptImages:
         return key
 
 
-def expand_prompt(ids: list[int], images: list[ImageInput], image_token: int, merge: int) -> tuple[list[int], PromptImages]:
+def expand_prompt(ids: list[int], images: list[ImageInput], image_token: int,
+                  merge: int) -> tuple[list[int], PromptImages]:
     """expand() for a prompt with images only."""
     return expand(ids, [Media("image", [img]) for img in images], MediaTokens(image_token, -1, -1, -1), merge)
 

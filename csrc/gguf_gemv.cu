@@ -1034,8 +1034,8 @@ __global__ void __launch_bounds__(W * G * 32) gguf_gemv_kernel(
     const uint8_t *wbase, int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
     const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots, const float *pair_weight,
     int compact, const uint8_t *const *wptrs2 = nullptr, const uint8_t *wbase2 = nullptr) {
-  gguf_gemv_body<F, NT, R, kStage, kTail, W, kPre, G, kDual>(out, out_ld, x, row_div, k, n, cols, wptrs, wbase, w_stride, order, slot_expert,
-      slot_start, slot_count, num_slots, pair_weight, compact, wptrs2, wbase2);
+  gguf_gemv_body<F, NT, R, kStage, kTail, W, kPre, G, kDual>(out, out_ld, x, row_div, k, n, cols, wptrs, wbase,
+      w_stride, order, slot_expert, slot_start, slot_count, num_slots, pair_weight, compact, wptrs2, wbase2);
 }
 
 /* Short rows of 32-value blocks with a partial last step (the expert down of k 640), at most 8 activation rows:
@@ -1047,8 +1047,8 @@ __global__ void __launch_bounds__(128, 4) gguf_gemv_short_kernel(
     const uint8_t *wbase, int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
     const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots, const float *pair_weight,
     int compact, const uint8_t *const *wptrs2 = nullptr, const uint8_t *wbase2 = nullptr) {
-  gguf_gemv_body<F, 1, 1, false, true, 1, true, 4>(out, out_ld, x, row_div, k, n, cols, wptrs, wbase, w_stride, order, slot_expert,
-      slot_start, slot_count, num_slots, pair_weight, compact, wptrs2, wbase2);
+  gguf_gemv_body<F, 1, 1, false, true, 1, true, 4>(out, out_ld, x, row_div, k, n, cols, wptrs, wbase, w_stride,
+      order, slot_expert, slot_start, slot_count, num_slots, pair_weight, compact, wptrs2, wbase2);
 }
 
 
@@ -1357,9 +1357,9 @@ SEVENTY_API int seventy_gguf_gemv_swiglu(void *out, int out_ld, const void *x, i
                                          int compact, cudaStream_t stream) {
   using namespace seventy;
   const bool planned = order != nullptr;
-  if (out == nullptr || x == nullptr || (gptrs == nullptr && gbase == nullptr) || (uptrs == nullptr && ubase == nullptr) ||
-      k <= 0 || n <= 0 || row_div < 1 || out_ld < n || (planned && max_slots < 1) ||
-      (!planned && (cols < 1 || cols > 8 || gbase == nullptr || ubase == nullptr)))
+  if (out == nullptr || x == nullptr || (gptrs == nullptr && gbase == nullptr) ||
+      (uptrs == nullptr && ubase == nullptr) || k <= 0 || n <= 0 || row_div < 1 || out_ld < n ||
+      (planned && max_slots < 1) || (!planned && (cols < 1 || cols > 8 || gbase == nullptr || ubase == nullptr)))
     return SEVENTY_ERR_INVALID_ARGUMENT;
   if (!aligned(x, 16) || (k % 8)) return SEVENTY_ERR_MISALIGNED;
   int bad = 0;

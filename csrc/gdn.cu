@@ -296,8 +296,8 @@ SEVENTY_API int seventy_gdn_recurrent(void *out, void *conv_state, float *state,
                                       int hk, int hv, int dk, int dv, int taps, float eps, int sigmoid_gate,
                                       int tiled, cudaStream_t stream) {
   using namespace seventy;
-  if ((out == nullptr && commit_lens == nullptr) || conv_state == nullptr || state == nullptr || y == nullptr || conv_w == nullptr ||
-      a_log == nullptr || dt_bias == nullptr || norm_w == nullptr || query_start == nullptr ||
+  if ((out == nullptr && commit_lens == nullptr) || conv_state == nullptr || state == nullptr || y == nullptr ||
+      conv_w == nullptr || a_log == nullptr || dt_bias == nullptr || norm_w == nullptr || query_start == nullptr ||
       context_lens == nullptr || state_slots == nullptr)
     return SEVENTY_ERR_INVALID_ARGUMENT;
   if (dk != kD || dv != kD || hk <= 0 || hv <= 0 || hv % hk || taps < 2 || taps > 4 || num_seqs < 0 || tiled < 0 ||

@@ -73,7 +73,8 @@ def accept(logits: torch.Tensor, drafts: list[int], q: torch.Tensor | None, cand
 KMAX = 64
 
 
-def merge_top(vals: list[torch.Tensor], ids: list[torch.Tensor], k: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def merge_top(vals: list[torch.Tensor], ids: list[torch.Tensor],
+              k: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """(argmax, top values, top ids) of a vocabulary from each shard's top values and ids [..., k] (descending).
     The argmax is the smallest id among the maximal values, as argmax over the full logits."""
     v = torch.cat(vals, dim=-1)

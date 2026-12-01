@@ -275,7 +275,8 @@ def check_gguf_remote(repo: str, info, files: dict, revision, endpoint, token, g
     elif base and any(v.get("arch") == "qwen4exp" for v in variants):
         guess = "ggml-org/" + base.split("/")[-1] + "-GGUF"
         try:
-            names = [x.rfilename for x in HfApi(endpoint=endpoint or None, token=token or None).model_info(guess).siblings]
+            api = HfApi(endpoint=endpoint or None, token=token or None)
+            names = [x.rfilename for x in api.model_info(guess).siblings]
             found = sorted(n for n in names if n.startswith("mtp-") and n.endswith(".gguf"))
             if found:
                 mtp = {"repo": guess, "file": next((n for n in found if "Q8_0" in n), found[0])}

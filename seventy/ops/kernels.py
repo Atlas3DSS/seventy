@@ -126,8 +126,8 @@ def nvfp4_gemm_dequantize(w: GemmWeight, out: torch.Tensor | None = None) -> tor
     return out
 
 
-def gdn_conv(y: torch.Tensor, channels: int, conv_w: torch.Tensor, conv_state: torch.Tensor, query_start_t: torch.Tensor,
-             context_lens_t: torch.Tensor, state_slots_t: torch.Tensor) -> torch.Tensor:
+def gdn_conv(y: torch.Tensor, channels: int, conv_w: torch.Tensor, conv_state: torch.Tensor,
+             query_start_t: torch.Tensor, context_lens_t: torch.Tensor, state_slots_t: torch.Tensor) -> torch.Tensor:
     """silu(causal depthwise convolution) of the first `channels` columns of y FP16 [T, ld], FP16 [T, channels],
     continuing each sequence from its history in conv_state (updated in place)."""
     _expect(y, "y", torch.float16)
@@ -282,9 +282,10 @@ def attn_prep(qkv: torch.Tensor, q_norm: torch.Tensor, k_norm: torch.Tensor, pos
     q = torch.empty(t, hq, 256, dtype=torch.float16, device=qkv.device)
     ks, vs, kind = _kv_args(k_cache, v_cache, k_scale, v_scale)
     code = lib().seventy_attn_prep_split(
-        q.data_ptr(), k_cache.data_ptr(), v_cache.data_ptr(), ks, vs, kind, qkv.data_ptr(), qkv.shape[1], q_norm.data_ptr(),
-        k_norm.data_ptr(), positions.data_ptr(), positions.shape[1], inv_freq.data_ptr(), rope_scale, section[1],
-        section[2], 2 * inv_freq.numel(), slots.data_ptr(), t, hq, hkv, 256, eps, kv_split, kv_part, _stream(qkv),
+        q.data_ptr(), k_cache.data_ptr(), v_cache.data_ptr(), ks, vs, kind, qkv.data_ptr(), qkv.shape[1],
+        q_norm.data_ptr(), k_norm.data_ptr(), positions.data_ptr(), positions.shape[1], inv_freq.data_ptr(), rope_scale,
+        section[1], section[2], 2 * inv_freq.numel(), slots.data_ptr(), t, hq, hkv, 256, eps, kv_split, kv_part,
+        _stream(qkv),
     )
     check("attn_prep", code)
     return q
@@ -929,7 +930,8 @@ def moe_max_slots(pairs: int, experts: int) -> int:
     return max(1, -(-pairs // MOE_ROWS_PER_SLOT) + min(experts, pairs))
 
 
-def moe_route(logits: torch.Tensor, k: int, renorm: bool, experts: int | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+def moe_route(logits: torch.Tensor, k: int, renorm: bool,
+              experts: int | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """(expert ids int32 [tokens, k], weights FP32 [tokens, k]) of router logits FP32 [tokens, >= experts] (the first
     experts columns, default all; rows may be strided): the top k (ties: the lower id), weighted by the softmax over
     the k picked logits (renorm) or over all logits."""
@@ -1295,7 +1297,8 @@ def gguf_gather(ids: torch.Tensor, h0: int, h1: int, rows: torch.Tensor, row_bas
 
 
 def gguf_moe(x: torch.Tensor, row_div: int, weight: torch.Tensor, kind: str, k: int, plan: tuple, out: torch.Tensor,
-             pair_weight: torch.Tensor | None = None, compact: int = 0, ptrs: torch.Tensor | None = None) -> torch.Tensor:
+             pair_weight: torch.Tensor | None = None, compact: int = 0,
+             ptrs: torch.Tensor | None = None) -> torch.Tensor:
     """moe_gemm for experts in a GGUF format (seventy_gguf_moe): weight uint8 [experts, n, bytes per row] (or the
     pointer table ptrs of each expert's rows), the plan of moe_plan with slots of up to 8 pairs; out FP16 [rows, >= n]
     (its row stride is kept), or FP32 [pairs, n] times pair_weight."""

@@ -234,9 +234,9 @@ class Linear:
 
     def _fp8(self, ckpt: Checkpoint, sources: list[Source], device, cols) -> bool:
         """Keep FP8 modules (one scale per tensor or per row; MXFP8 modules with one scale per row, see
-        Checkpoint.mxfp8_rows) as FP8 for the FP8 GEMM: the leading sources that are FP8 form one weight, and dense sources after them a small FP16 tail (in the Gated DeltaNet projection,
-        the gate rows b and a). False, and nothing kept, when no leading source is FP8 or k is not a multiple
-        of 64."""
+        Checkpoint.mxfp8_rows) as FP8 for the FP8 GEMM: the leading sources that are FP8 form one weight, and dense
+        sources after them a small FP16 tail (in the Gated DeltaNet projection, the gate rows b and a). False, and
+        nothing kept, when no leading source is FP8 or k is not a multiple of 64."""
         fp8 = ("fp8", "mxfp8") if MXFP8_ROWS else ("fp8",)
         kinds = [ckpt.kind(s.module) for s in sources]
         lead = 0

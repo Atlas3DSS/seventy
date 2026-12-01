@@ -213,7 +213,8 @@ def stub_engine(tmp_path, monkeypatch):
     script.write_text(STUB)
     mode = tmp_path / "mode"
     mode.write_text("serve")
-    monkeypatch.setattr(Settings, "command", lambda self: [sys.executable, str(script), "--port", str(self.port), str(mode)])
+    monkeypatch.setattr(Settings, "command",
+                        lambda self: [sys.executable, str(script), "--port", str(self.port), str(mode)])
     return mode
 
 
@@ -290,7 +291,8 @@ def test_classify_targets_and_drafters():
     tied = models.classify(hub_config(vocab_size=1 << 20, tie_word_embeddings=True), "r", "r", 29 << 30, True,
                            gpu_bytes=32 << 30, gpu_count=4)
     assert (untied.details["fits"], tied.details["fits"]) == ([1, 2, 3, 4], [2, 3, 4])
-    drafter = models.classify({"architectures": ["DFlash2DraftModel"], "dflash_config": {"block_size": 8}}, "d", "d", 5, False)
+    drafter = models.classify({"architectures": ["DFlash2DraftModel"], "dflash_config": {"block_size": 8}}, "d", "d", 5,
+                              False)
     assert drafter.ok and drafter.kind == "drafter"
 
 
@@ -357,7 +359,8 @@ def test_downloads_check_the_repository_first(tmp_path, monkeypatch):
     bad = models.ModelInfo("o/m", "o/m", "target", False, 1, ["architecture X is not supported"])
     monkeypatch.setattr(models, "check_remote", lambda *a, **k: bad)
     started = []
-    monkeypatch.setattr(models.Downloads, "start", lambda self, *a, **k: started.append(a) or models.Download("i", a[0], None, None))
+    monkeypatch.setattr(models.Downloads, "start",
+                        lambda self, *a, **k: started.append(a) or models.Download("i", a[0], None, None))
     with TestClient(panel.create_app("127.0.0.1", tmp_path / "home")) as c:
         r = c.post("/api/downloads", json={"repo": "o/m"})
         assert r.status_code == 422 and "architecture X" in r.json()["detail"] and not started

@@ -160,7 +160,8 @@ class CustomAllReduce:
         out = torch.empty_like(x)
         if residual is not None and x.dtype == torch.float16:
             code = lib().seventy_ar_norm_2shot(self.ctx, out.data_ptr(), residual.data_ptr(), x.data_ptr(),
-                                               weight.data_ptr(), x.shape[0], x.shape[1], eps, 1 if full_residual else 0,
+                                               weight.data_ptr(), x.shape[0], x.shape[1], eps,
+                                               1 if full_residual else 0,
                                                torch.cuda.current_stream(x.device).cuda_stream)
             check("ar_norm_2shot", code)
             return out, residual

@@ -58,7 +58,8 @@ def test_image_urls_and_transparency():
     im.save(buf, format="PNG")
     url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
     msgs = [{"role": "system", "content": "s"},
-            {"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "image_url", "image_url": {"url": url}}]},
+            {"role": "user", "content": [{"type": "text", "text": "a"},
+                                         {"type": "image_url", "image_url": {"url": url}}]},
             {"role": "user", "content": [{"type": "image_url", "image_url": url}]}]
     urls = mm.image_urls(msgs)
     assert urls == [url, url]
@@ -80,7 +81,8 @@ def test_rope_positions_match_reference():
     out, info = mm.expand_prompt(ids, images, pad, 2)
     assert len(out) == len(ids) - 2 + 15 + 8
     assert info.spans == [(4, 15), (4 + 15 + 4, 8)]
-    fake = types.SimpleNamespace(config=types.SimpleNamespace(vision_config=types.SimpleNamespace(spatial_merge_size=2)))
+    vision = types.SimpleNamespace(spatial_merge_size=2)
+    fake = types.SimpleNamespace(config=types.SimpleNamespace(vision_config=vision))
     fake.get_vision_position_ids = lambda *a, **k: hf.Qwen3_5Model.get_vision_position_ids(fake, *a, **k)
     ids_t = torch.tensor([out])
     types_t = (ids_t == pad).int()
@@ -194,7 +196,8 @@ def test_video_expansion_and_positions_match_reference():
     for (off, n), g in zip(info.spans, info.images):
         assert n == g.tokens(2)
         assert all(t in (tok.image, tok.video) for t in out[off : off + n])
-    fake = types.SimpleNamespace(config=types.SimpleNamespace(vision_config=types.SimpleNamespace(spatial_merge_size=2)))
+    vision = types.SimpleNamespace(spatial_merge_size=2)
+    fake = types.SimpleNamespace(config=types.SimpleNamespace(vision_config=vision))
     fake.get_vision_position_ids = lambda *a, **k: hf.Qwen3_5Model.get_vision_position_ids(fake, *a, **k)
     ids_t = torch.tensor([out])
     types_t = (ids_t == tok.image).int() + 2 * (ids_t == tok.video).int()

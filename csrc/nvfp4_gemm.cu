@@ -333,7 +333,8 @@ template <int MT, int W>
 void launch_wk_w(half *out, const half *x, const uint4 *wpk, const uint32_t *wsc, const float *alpha, int m, int n,
                  int k, int n_tiles, cudaStream_t stream) {
   constexpr int kBytes = W * MT * 8 * kRowStride * static_cast<int>(sizeof(uint4));
-  static_assert(kBytes >= (W - 1) * MT * 8 * 32 * static_cast<int>(sizeof(float)), "reduction must fit the staging area");
+  static_assert(kBytes >= (W - 1) * MT * 8 * 32 * static_cast<int>(sizeof(float)),
+                "reduction must fit the staging area");
   if constexpr (kBytes > 48 * 1024) {
     static bool configured = false;
     if (!configured) {
@@ -463,10 +464,10 @@ __global__ void __launch_bounds__(256) nvfp4_gemm_dequantize_kernel(half *out, c
  * moe_mma_kernel: the grouped expert product of csrc/moe.cu (seventy_moe_gemm's plan, slots and compact rows) on the
  * tensor cores, with each expert's weight repacked like a GemmWeight (wpk, wsc, alpha of expert e at e * w_stride
  * uint4, e * s_stride words, e * n_padded floats; or with the pointer tables wpk_ptrs and wsc_ptrs, device arrays
- * of each expert's wpk and wsc, which may point into mapped host memory for experts kept off the GPU). blockIdx.y is a slot (at most MT * 8 pairs of one expert);
- * blockIdx.x takes W adjacent 32-column tiles; the whole k range runs in one block, with the structure of
- * nvfp4_gemm_kernel (the slot's activation rows, gathered through the order, staged per 64-k step in shared
- * memory, double buffered). Output: FP16, or with pair_weight FP32 times pair_weight[pair].
+ * of each expert's wpk and wsc, which may point into mapped host memory for experts kept off the GPU). blockIdx.y is a
+ * slot (at most MT * 8 pairs of one expert); blockIdx.x takes W adjacent 32-column tiles; the whole k range runs in one
+ * block, with the structure of nvfp4_gemm_kernel (the slot's activation rows, gathered through the order, staged per
+ * 64-k step in shared memory, double buffered). Output: FP16, or with pair_weight FP32 times pair_weight[pair].
  */
 template <int MT, int W>
 __device__ __forceinline__ void load_rows(uint4 (&r)[Stage<MT, W>::kLoads], const half *x, const int *xrow, int m,

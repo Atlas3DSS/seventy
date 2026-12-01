@@ -394,15 +394,19 @@ SEVENTY_API int seventy_drafter_norm(void *out, float *residual_out, const void 
     return launch_status();
   }
   auto *o = static_cast<half *>(out);
+  auto go = [&](auto per_thread) {
+    drafter_norm_vec_kernel<decltype(per_thread)::value><<<rows, 256, 0, stream>>>(o, residual_out, x, x_fp32,
+                                                                                   residual_in, weight, dim, eps);
+  };
   switch (per) {
-    case 1: drafter_norm_vec_kernel<1><<<rows, 256, 0, stream>>>(o, residual_out, x, x_fp32, residual_in, weight, dim, eps); break;
-    case 2: drafter_norm_vec_kernel<2><<<rows, 256, 0, stream>>>(o, residual_out, x, x_fp32, residual_in, weight, dim, eps); break;
-    case 3: drafter_norm_vec_kernel<3><<<rows, 256, 0, stream>>>(o, residual_out, x, x_fp32, residual_in, weight, dim, eps); break;
-    case 4: drafter_norm_vec_kernel<4><<<rows, 256, 0, stream>>>(o, residual_out, x, x_fp32, residual_in, weight, dim, eps); break;
-    case 5: drafter_norm_vec_kernel<5><<<rows, 256, 0, stream>>>(o, residual_out, x, x_fp32, residual_in, weight, dim, eps); break;
-    case 6: drafter_norm_vec_kernel<6><<<rows, 256, 0, stream>>>(o, residual_out, x, x_fp32, residual_in, weight, dim, eps); break;
-    case 7: drafter_norm_vec_kernel<7><<<rows, 256, 0, stream>>>(o, residual_out, x, x_fp32, residual_in, weight, dim, eps); break;
-    default: drafter_norm_vec_kernel<8><<<rows, 256, 0, stream>>>(o, residual_out, x, x_fp32, residual_in, weight, dim, eps); break;
+    case 1: go(std::integral_constant<int, 1>{}); break;
+    case 2: go(std::integral_constant<int, 2>{}); break;
+    case 3: go(std::integral_constant<int, 3>{}); break;
+    case 4: go(std::integral_constant<int, 4>{}); break;
+    case 5: go(std::integral_constant<int, 5>{}); break;
+    case 6: go(std::integral_constant<int, 6>{}); break;
+    case 7: go(std::integral_constant<int, 7>{}); break;
+    default: go(std::integral_constant<int, 8>{}); break;
   }
   return launch_status();
 }

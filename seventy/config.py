@@ -232,7 +232,8 @@ def parse_config(raw: dict, path: Path | None = None, generation: dict | None = 
     architectures = raw.get("architectures") or []
     architecture = architectures[0] if architectures else ""
     if architecture not in ARCHITECTURES:
-        reasons.append(f"architecture {architecture or '(none)'} is not supported; supported: {', '.join(ARCHITECTURES)}")
+        reasons.append(f"architecture {architecture or '(none)'} is not supported; supported: "
+                       f"{', '.join(ARCHITECTURES)}")
     text_raw = raw.get("text_config", raw)
     if yarn_factor:
         if yarn_factor < 1:
@@ -496,7 +497,8 @@ def _parse_modelopt(raw: dict, reasons: list[str]) -> QuantConfig:
     algos = {str(v.get("quant_algo")) for v in layers.values() if isinstance(v, dict)} if layers else {str(algo)}
     unknown = sorted(a for a in algos if a not in MODELOPT_ALGOS)
     if unknown:
-        reasons.append(f"ModelOpt formats {', '.join(unknown)} are not supported (supported: {', '.join(MODELOPT_ALGOS)})")
+        reasons.append(f"ModelOpt formats {', '.join(unknown)} are not supported (supported: "
+                       f"{', '.join(MODELOPT_ALGOS)})")
     for name, group in (raw.get("config_groups") or {}).items():
         size = (group.get("weights") or {}).get("group_size")
         if size not in (None, 16):
@@ -510,7 +512,8 @@ def kernel_problems(cfg: ModelConfig) -> list[str]:
     the PyTorch path (tests on the CPU) runs."""
     t, out = cfg.text, []
     if t.head_dim != ATTENTION_HEAD_DIM:
-        out.append(f"attention head size {t.head_dim} is not supported (the attention kernels need {ATTENTION_HEAD_DIM})")
+        out.append(f"attention head size {t.head_dim} is not supported (the attention kernels need "
+                   f"{ATTENTION_HEAD_DIM})")
     if (t.gdn_k_dim, t.gdn_v_dim) != (GDN_HEAD_DIM, GDN_HEAD_DIM):
         out.append(f"Gated DeltaNet head sizes {t.gdn_k_dim}/{t.gdn_v_dim} are not supported (the kernels need "
                    f"{GDN_HEAD_DIM})")

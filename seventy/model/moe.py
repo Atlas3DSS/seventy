@@ -2,8 +2,8 @@
 Flash-Next.
 
 A router picks experts_per_token of num_experts experts for each token: a softmax over all experts in FP32, the top
-k, and the k weights divided by their sum (unless norm_topk_prob is false). Each expert is a SwiGLU MLP of width moe_intermediate_size. A shared
-SwiGLU expert, scaled by sigmoid(shared_expert_gate(x)), adds to every token.
+k, and the k weights divided by their sum (unless norm_topk_prob is false). Each expert is a SwiGLU MLP of width
+moe_intermediate_size. A shared SwiGLU expert, scaled by sigmoid(shared_expert_gate(x)), adds to every token.
 
 Tensor parallel: each rank keeps a contiguous part of the routed experts (expert parallel, split.balanced) and adds,
 for every token, the weighted outputs of the picked experts that it keeps. The shared expert splits its columns over
@@ -407,8 +407,8 @@ class MoE:
         self.shared_gate = to_device(ckpt.tensor(f"{p}.shared_expert_gate.weight").float(), device)
         s0, s1 = par.span(cfg.shared_expert_intermediate_size, MLP_ALIGN)
         sp = f"{p}.shared_expert"
-        self.shared_gate_up = Linear(ckpt, [Source(f"{sp}.gate_proj", ((s0, s1),)), Source(f"{sp}.up_proj", ((s0, s1),))],
-                                     dtype, device, keep_dense=keep_dense)
+        self.shared_gate_up = Linear(ckpt, [Source(f"{sp}.gate_proj", ((s0, s1),)),
+                                            Source(f"{sp}.up_proj", ((s0, s1),))], dtype, device, keep_dense=keep_dense)
         self.shared_down = Linear(ckpt, [Source(f"{sp}.down_proj")], dtype, device, cols=(s0, s1),
                                   keep_dense=keep_dense)
         local = range(self.e0, self.e1)
@@ -420,18 +420,20 @@ class MoE:
         elif f"{ep}.gate_up_proj" in ckpt:
             gate_up = _to_dtype(ckpt._slice(f"{ep}.gate_up_proj")[self.e0 : self.e1], dtype)
             down = _to_dtype(ckpt._slice(f"{ep}.down_proj")[self.e0 : self.e1], dtype)
-            self.gate_up, self.down = ExpertStack(weight=to_device(gate_up, device)), ExpertStack(weight=to_device(down, device))
+            self.gate_up = ExpertStack(weight=to_device(gate_up, device))
+            self.down = ExpertStack(weight=to_device(down, device))
         elif ckpt.is_nvfp4(f"{ep}.{self.e0}.gate_proj"):
             n = self.e1 - self.e0
-            gate_up = _stack_nvfp4(n, lambda e: [ckpt.nvfp4_part(f"{ep}.{self.e0 + e}.{m}_proj") for m in ("gate", "up")],
-                                   device)
+            gate_up = _stack_nvfp4(n, lambda e: [ckpt.nvfp4_part(f"{ep}.{self.e0 + e}.{m}_proj")
+                                                 for m in ("gate", "up")], device)
             down = _stack_nvfp4(n, lambda e: [ckpt.nvfp4_part(f"{ep}.{self.e0 + e}.down_proj")], device)
             self.gate_up, self.down = gate_up, down
         else:
             gate_up = torch.stack([_to_dtype(torch.cat((ckpt.linear_part(f"{ep}.{e}.gate_proj"),
                                                         ckpt.linear_part(f"{ep}.{e}.up_proj"))), dtype) for e in local])
             down = torch.stack([_to_dtype(ckpt.linear_part(f"{ep}.{e}.down_proj"), dtype) for e in local])
-            self.gate_up, self.down = ExpertStack(weight=to_device(gate_up, device)), ExpertStack(weight=to_device(down, device))
+            self.gate_up = ExpertStack(weight=to_device(gate_up, device))
+            self.down = ExpertStack(weight=to_device(down, device))
         if self.gguf is not None:
             pass
         elif keep_dense and self.gate_up.nvfp4:
@@ -569,9 +571,9 @@ class MoE:
 
     def _gguf_call(self, x: torch.Tensor) -> torch.Tensor:
         """The MoE output with GGUF experts: up to SMALL_TOKENS tokens on the grouped GGUF kernels (GGUF_INT8): gate
-        and up into the two halves of one row, SwiGLU, down with the pair weights, moe_finish; prefill on the exact tiled
-        kernel (gguf_moe_gemm) with slots of 64 pairs in plan order (moe_plan_large, as _large), or (other types) one
-        expert at a time, dequantized to FP16, on cuBLAS."""
+        and up into the two halves of one row, SwiGLU, down with the pair weights, moe_finish; prefill on the exact
+        tiled kernel (gguf_moe_gemm) with slots of 64 pairs in plan order (moe_plan_large, as _large), or (other
+        types) one expert at a time, dequantized to FP16, on cuBLAS."""
         from ..ops import kernels
 
         t, k, n = x.shape[0], self.top_k, self.cfg.num_experts

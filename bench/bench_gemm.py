@@ -79,7 +79,8 @@ def main() -> None:
                 best = f"   best {bus:6.1f} us at splits {bs}, warps {bw} (default {splits}, {warps})"
             ref = timed(lambda: torch.matmul(x, dense.T, out=out))
             floor = nbytes / (a.bandwidth * 1e3)
-            print(f"{name:13} {n:6} x {k:5}  {m:3}  {us:10.1f}  {floor:9.1f}  {nbytes / us / 1e3:5.0f}  {ref:10.1f}{best}")
+            print(f"{name:13} {n:6} x {k:5}  {m:3}  {us:10.1f}  {floor:9.1f}  {nbytes / us / 1e3:5.0f}  "
+                  f"{ref:10.1f}{best}")
 
 
 if __name__ == "__main__":

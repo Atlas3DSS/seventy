@@ -213,7 +213,8 @@ SEVENTY_API int seventy_gdn_prepare(void *w, void *u, void *gq, void *p, void *k
   if (w == nullptr || u == nullptr || gq == nullptr || p == nullptr || klt == nullptr || eg == nullptr ||
       qkv == nullptr || g == nullptr || beta == nullptr || chunk_row == nullptr || chunk_len == nullptr)
     return SEVENTY_ERR_INVALID_ARGUMENT;
-  if (dk != kD || dv != kD || hk <= 0 || hv <= 0 || hv % hk || chunks < 0 || ld % 2) return SEVENTY_ERR_INVALID_ARGUMENT;
+  if (dk != kD || dv != kD || hk <= 0 || hv <= 0 || hv % hk || chunks < 0 || ld % 2)
+    return SEVENTY_ERR_INVALID_ARGUMENT;
   if (!aligned(qkv, 4)) return SEVENTY_ERR_MISALIGNED;
   if (chunks == 0) return SEVENTY_OK;
   static bool configured = false;

@@ -135,7 +135,8 @@ def test_drafter_walk_matches_reference(b, n, k, rank, sampled):
 
     torch.manual_seed(b * 100 + k)
     vocab = 3000
-    d = SimpleNamespace(cfg=SimpleNamespace(top_k=k), sel_hidden=None, pred=(torch.randn(vocab, rank) * 0.3).half().cuda(),
+    d = SimpleNamespace(cfg=SimpleNamespace(top_k=k), sel_hidden=None,
+                        pred=(torch.randn(vocab, rank) * 0.3).half().cuda(),
                         succ=(torch.randn(vocab, rank) * 0.3).half().cuda())
     anchors = torch.randint(0, vocab, (b,)).cuda()
     values = (torch.randn(b, n, k) * 3).cuda()

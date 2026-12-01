@@ -566,7 +566,8 @@ __global__ void __launch_bounds__(kVT, 1) verify_attention_wmma(
 #pragma unroll
     for (int i = 0; i < WideTile<T>::kChunks; ++i) {
       const int e = threadIdx.x + i * kVT;
-      if (e < WideTile<T>::kTotal && (e % (kHead / WideTile<T>::kPer)) == 0) vscale[e / (kHead / WideTile<T>::kPer)] = rv.s[i];
+      if (e < WideTile<T>::kTotal && (e % (kHead / WideTile<T>::kPer)) == 0)
+        vscale[e / (kHead / WideTile<T>::kPer)] = rv.s[i];
     }
     __syncthreads();
     if (k1 < last) wide_load<T>(rk, k_cache, k_scale, table, k1, n1, block_size, hkv, kh);
@@ -684,9 +685,10 @@ __global__ void __launch_bounds__(kVT, 1) verify_attention_wmma(
 
 /*
  * flash_attention_wmma: prefill attention (one block per 64-token query tile and query head) on WMMA tiles: K and V
- * dequantized while staged, P rounded to FP16, row sums of the rounded P, gated FP16 output. 8 warps: S = Q K^T is 4 x 4 tiles of 16 x 16 (two per warp, sharing the A operand), the
- * softmax takes 8 rows per warp, and O += P V gives each warp a 16-row x 128-column slice. Q and P are swizzled as in
- * verify_attention_wmma; the next K and V tiles are in registers while the current one computes.
+ * dequantized while staged, P rounded to FP16, row sums of the rounded P, gated FP16 output. 8 warps: S = Q K^T is
+ * 4 x 4 tiles of 16 x 16 (two per warp, sharing the A operand), the softmax takes 8 rows per warp, and O += P V gives
+ * each warp a 16-row x 128-column slice. Q and P are swizzled as in verify_attention_wmma; the next K and V tiles are
+ * in registers while the current one computes.
  */
 constexpr int kPT = kWarps * 32;
 constexpr int kPrefillSmem = (kTile * kHead + kTile * kLdW + kTile * kTile) * static_cast<int>(sizeof(half)) +
@@ -1025,7 +1027,8 @@ __global__ void __launch_bounds__(kPT, 1) flash_attention_mma(
     const int r = e / (kHead / 8);
     const int pair = e % (kHead / 8);
     uint4 v = make_uint4(0, 0, 0, 0);
-    if (r < rows) v = *reinterpret_cast<const uint4 *>(q + (static_cast<int64_t>(t0 + q0 + r) * hq + head) * kHead + 8 * pair);
+    if (r < rows)
+      v = *reinterpret_cast<const uint4 *>(q + (static_cast<int64_t>(t0 + q0 + r) * hq + head) * kHead + 8 * pair);
     sts_pair<kHead>(qs, r, pair, swz_f(r), v);
   }
   for (int r = threadIdx.x; r < kTile; r += kPT) {
@@ -1216,11 +1219,12 @@ __global__ void __launch_bounds__(kPT, 1) flash_attention_mma(
  * (k >> 4) << 4, so that the 4 keys and 4 column chunks of a half-warp of P V fall in distinct banks. A thread stages
  * 32 consecutive bytes of one key (two 16-byte loads); each half-warp stages 8 keys whose rows differ modulo 8,
  * two parts of each, so that these stores are free of bank conflicts too.
- * Split over keys (grid z = splits > 1): a query tile with ntiles key tiles uses u = min(splits, ceil(ntiles /
- * min_split_tiles)) splits (short_split_tiles instead of min_split_tiles up to 128 key tiles, if it is not 0); split s < u takes the key tiles ntiles * s / u .. ntiles * (s + 1) / u, and writes the
- * unnormalized O and the row maxima (natural log) and sums in the layout of seventy_verify_attention, which
- * verify_combine_kernel merges and gates; a split s >= u writes an empty part. A fixed grid thus fits every context
- * length (CUDA graphs: seventy_verify_attention_splitd).
+ * Split over keys (grid z = splits > 1): a query tile with ntiles key tiles uses u = min(splits,
+ * ceil(ntiles / min_split_tiles)) splits (short_split_tiles instead of min_split_tiles up to 128 key tiles, if it is
+ * not 0); split s < u takes the key tiles ntiles * s / u .. ntiles * (s + 1) / u, and writes the unnormalized O and the
+ * row maxima (natural log) and sums in the layout of seventy_verify_attention, which verify_combine_kernel merges and
+ * gates; a split s >= u writes an empty part. A fixed grid thus fits every context length (CUDA graphs:
+ * seventy_verify_attention_splitd).
  */
 constexpr int kSdKeys = 32;
 constexpr int kSdQPitch = kHead + 4;

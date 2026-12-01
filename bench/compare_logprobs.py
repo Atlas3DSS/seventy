@@ -101,7 +101,8 @@ def main() -> int:
     ours, our_top, load_s, run_s = our_logprobs(a.model, ids, a.device, dtype, a.layers)
     diffs = [abs(x - y) for x, y in zip(ours, ref)]
     agree = sum(x == y for x, y in zip(our_top, ref_top)) / len(ref_top)
-    print(f"{len(ids)} tokens, seventy on {a.device} {str(dtype).split('.')[-1]}: load {load_s:.0f} s, step {run_s:.1f} s")
+    print(f"{len(ids)} tokens, seventy on {a.device} {str(dtype).split('.')[-1]}: load {load_s:.0f} s, "
+          f"step {run_s:.1f} s")
     print(f"mean |dlogprob| {statistics.mean(diffs):.4f}, median {statistics.median(diffs):.4f}, "
           f"max {max(diffs):.4f}; top-1 agreement {agree:.1%}")
     print(f"mean logprob: seventy {statistics.mean(ours):.4f}, server {statistics.mean(ref):.4f}")

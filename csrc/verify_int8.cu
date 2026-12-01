@@ -417,7 +417,8 @@ int launch_verify_int8(float *partial_o, float *partial_ml, const half *q, const
                        int num_seqs, int block_size, int hq, int hkv, int splits, int min_split_keys, float scale,
                        cudaStream_t stream, int max_context) {
   cudaError_t e = cudaFuncSetAttribute(verify_int8_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(Smem));
-  if (e == cudaSuccess) e = cudaFuncSetAttribute(verify_int8_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+  if (e == cudaSuccess)
+    e = cudaFuncSetAttribute(verify_int8_kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
   if (e != cudaSuccess) return static_cast<int>(e);
   int shift = 0;
   while ((1 << shift) < block_size) ++shift;

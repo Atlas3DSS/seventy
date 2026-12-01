@@ -338,7 +338,8 @@ __global__ void __launch_bounds__(kHead) attention_merge_kernel(half *out, const
 SEVENTY_API int seventy_attention_partial(float *part, const float *workspace, int tokens, int hq, int splits,
                                           cudaStream_t stream) {
   using namespace seventy;
-  if (part == nullptr || workspace == nullptr || tokens < 0 || hq < 1 || splits < 1) return SEVENTY_ERR_INVALID_ARGUMENT;
+  if (part == nullptr || workspace == nullptr || tokens < 0 || hq < 1 || splits < 1)
+    return SEVENTY_ERR_INVALID_ARGUMENT;
   if (tokens == 0) return SEVENTY_OK;
   const float *po = workspace;
   const float *pml = po + static_cast<int64_t>(tokens) * hq * splits * kHead;

@@ -208,6 +208,18 @@ engine or for the tests. Without the variable, the default path runs.
 | `SEVENTY_FP8_LINEAR` | `1` | `0` loads FP8 and MXFP8 modules as FP16 instead of keeping them for the FP8 GEMM |
 | `SEVENTY_MXFP8_ROWS` | `1` | `0` loads MXFP8 modules as FP16 (exact) instead of FP8 with one scale per row |
 | `SEVENTY_SPEC_ROW_BUDGET` | a number of rows | Rows of a speculative step before each sequence verifies fewer drafts (default 32; `0`: every sequence verifies the whole drafter block) |
+| `SEVENTY_MTP_MIN_P` | a probability | MTP drafting goes on while the last draft's probability is at least this (default 0.5; `0`: a fixed number of drafts per step) |
+| `SEVENTY_MTP_WEAK` | `0` | MTP drafting does not verify the last draft, the one below `SEVENTY_MTP_MIN_P` |
+| `SEVENTY_SPEC_CONF_TP` | `0` | MTP drafting with a fixed number of drafts on more than one GPU |
+| `SEVENTY_MTP_VOCAB` | `full` | MTP drafts of a GGUF model over the whole vocabulary (not the draft vocabulary) |
+| `SEVENTY_MTP_FIRST_FULL` | `0` | Every MTP draft of a GGUF model on the draft vocabulary (also the first one of a step) |
+| `SEVENTY_HC_SPLIT` | `0` | Hyper-connections without the sliced first product |
+| `SEVENTY_DENSE_WK_SPLIT` | `0` | Narrow FP16 GEMMs (fewer than 3200 columns, at most 16 rows) without the k split over blocks |
+| `SEVENTY_INDEXER_SIDE` | `0` | The indexer of each attention layer on the main stream (not beside the QKV product) |
+| `SEVENTY_SIDE_STREAM` | `0` | The shared expert of each MoE layer on the main stream (not beside the routed experts) |
+| `SEVENTY_PARALLEL_PARTS` | `0` | The parts of a GGUF projection one after the other (not side by side) |
+| `SEVENTY_EMBED_HOST` | `0` | A GGUF model's block-quantized embedding table in GPU memory (not in host memory) |
+| `SEVENTY_SP_ROWS` | a number of rows | Prefill steps of Flash-Next on several GPUs split the streams by rows from this many rows (default 256; `0`: off) |
 
 For example, to run the engine with the earlier prefill attention:
 

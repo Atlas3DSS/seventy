@@ -44,7 +44,8 @@ def test_conv_gates_and_norm_match_reference(taps):
     a_log = torch.randn(hv, device=DEV)
     dt_bias = torch.randn(hv, device=DEV)
     y[:5, channels + val + hv] = 30.0
-    g_want, b_want = R.gdn_gates(y[:, channels + val + hv :], y[:, channels + val : channels + val + hv], a_log, dt_bias)
+    g_want, b_want = R.gdn_gates(y[:, channels + val + hv :], y[:, channels + val : channels + val + hv], a_log,
+                                 dt_bias)
     g, beta = kernels.gdn_gates(y, channels + val + hv, channels + val, hv, a_log, dt_bias)
     torch.testing.assert_close(g, g_want, rtol=1e-5, atol=1e-6)
     torch.testing.assert_close(beta, b_want, rtol=1e-5, atol=1e-6)

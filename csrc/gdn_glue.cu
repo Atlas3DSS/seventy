@@ -14,8 +14,8 @@
  * gdn_gates_kernel: g = -exp(a_log) * softplus(a + dt_bias) (softplus(x) = x above 20, as in PyTorch) and
  * beta = sigmoid(b), FP32 [T, hv], from the a and b columns of the input projection.
  *
- * gated_rms_norm_kernel: out = rms_norm(x) * weight * silu(z) (sigmoid(z) with sigmoid_gate) per head row of 128 values, one warp per row; z is read
- * in place from the input projection (row t, columns z_off + h * 128 ...).
+ * gated_rms_norm_kernel: out = rms_norm(x) * weight * silu(z) (sigmoid(z) with sigmoid_gate) per head row of 128
+ * values, one warp per row; z is read in place from the input projection (row t, columns z_off + h * 128 ...).
  */
 
 namespace seventy {

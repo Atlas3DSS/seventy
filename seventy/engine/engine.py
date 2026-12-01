@@ -142,7 +142,8 @@ def _check_weights_fit(config: EngineConfig, devices: list[int], cfg) -> None:
     per_gpu = need // len(devices) + memory.tied_head_bytes(cfg, len(devices))
     total = min(torch.cuda.get_device_properties(i).total_memory for i in devices)
     if per_gpu > total:
-        what = "the model and the drafter need" if config.draft_model and config.draft_model != "mtp" else "the model needs"
+        dflash2 = config.draft_model and config.draft_model != "mtp"
+        what = "the model and the drafter need" if dflash2 else "the model needs"
         raise RuntimeError(f"{what} about {per_gpu / 2**30:.1f} GiB per GPU on {len(devices)} GPU(s), but the "
                            f"smallest GPU has {total / 2**30:.1f} GiB; use more GPUs (--gpus)")
 

@@ -12,8 +12,8 @@
  * decodes 8 consecutive values (group g of a block) to FP32; seventy/gguf.py has the same decoding on the CPU. A weight
  * row of k values is k / Block::kValues blocks of Block::kBytes bytes; an expert is n such rows.
  *
- * gguf_moe_kernel: one block of 4 warps per (tile of 4 x kRowsPerWarp output rows, slot). The slot's activation rows (up to
- * 8, gathered through the plan) are read through the read-only cache (staging them in shared memory limited the
+ * gguf_moe_kernel: one block of 4 warps per (tile of 4 x kRowsPerWarp output rows, slot). The slot's activation rows
+ * (up to 8, gathered through the plan) are read through the read-only cache (staging them in shared memory limited the
  * kernel to 2 blocks per SM); warp w takes kRowsPerWarp consecutive rows of the tile (1 for k >= 2048, so that a
  * step with few experts has enough warps; 4 for shorter rows)
  * at once (their loads overlap: the loop is bound by the latency of the dependent byte and table loads), and lane l

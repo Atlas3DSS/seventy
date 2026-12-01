@@ -246,7 +246,8 @@ def create_app(config: ServerConfig) -> FastAPI:
                 if stops.hit and not out.finished:
                     await client.abort(rid)
                     reason, out.finished = "stop", True
-                yield d.reasoning, content, d.tool_calls, out.new_logprobs, out.finished, reason, out.prompt_tokens, out_tokens
+                yield (d.reasoning, content, d.tool_calls, out.new_logprobs, out.finished, reason, out.prompt_tokens,
+                       out_tokens)
                 if out.finished:
                     return
 
@@ -422,7 +423,8 @@ def create_app(config: ServerConfig) -> FastAPI:
             lines.extend(["# HELP seventy:spec_accepted_tokens_per_pos_total Verify rows that accepted the draft at "
                           "each position (0 is the first draft).",
                           "# TYPE seventy:spec_accepted_tokens_per_pos_total counter"]
-                         + [f'seventy:spec_accepted_tokens_per_pos_total{{position="{j}"}} {v}' for j, v in enumerate(at)])
+                         + [f'seventy:spec_accepted_tokens_per_pos_total{{position="{j}"}} {v}'
+                            for j, v in enumerate(at)])
         m("vision_encodes_total", "counter", s.get("images", 0), "Images and video frame pairs encoded.")
         m("uptime_seconds", "gauge", round(s.get("uptime_s", 0.0), 1), "Seconds since the engine started.")
         lines.extend(client.ttft.lines("seventy:time_to_first_token_seconds",

@@ -357,7 +357,8 @@ def test_gguf_folder_in_check_model_and_the_panel(tmp_path, capsys):
     (tmp_path / "tokenizer.json").write_text("{}")
     q = random_blocks("Q8_0", 4, 1)
     write_gguf(tmp_path / "m.gguf", {"general.architecture": "qwen4exp"},
-               [("a.weight", (32, 4), "Q8_0", q.tobytes()), ("b.weight", (4,), "F32", np.zeros(4, np.float32).tobytes())])
+               [("a.weight", (32, 4), "Q8_0", q.tobytes()),
+                ("b.weight", (4,), "F32", np.zeros(4, np.float32).tobytes())])
     assert cmd_check_model(argparse.Namespace(path=str(tmp_path))) == 0
     out = capsys.readouterr().out
     assert "weights GGUF (most bytes in Q8_0, F32)" in out and "vision no" in out

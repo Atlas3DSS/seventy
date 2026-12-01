@@ -96,7 +96,8 @@ def test_logprobs_of_in_row_blocks_matches_one_block():
     a = logprobs_of(logits, tokens, 3, rows=128)
     b = logprobs_of(logits, tokens, 3, rows=1000)
     assert len(a) == 300
-    assert [(x.token, x.rank, [t for t, _ in x.top]) for x in a] == [(x.token, x.rank, [t for t, _ in x.top]) for x in b]
+    key = lambda rows: [(x.token, x.rank, [t for t, _ in x.top]) for x in rows]
+    assert key(a) == key(b)
     assert max(abs(x.logprob - y.logprob) for x, y in zip(a, b)) < 1e-5
 
 

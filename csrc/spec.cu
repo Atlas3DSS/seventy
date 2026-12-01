@@ -6,9 +6,10 @@
  *
  *   drafter_walk  the DFlash2 selector walk (Drafter.walk) for row b, one block of `rank` threads (thread r holds
  *                 rank component r). At step l the previous token p (the anchor at l = 0) gives
- *                 w[r] = pred[p, r] * hid[b, l, r]; candidate c scores values[b, l, c] + sum_r w[r] succ[ids[b, l, c], r]
- *                 in FP32. scaled = score / t (t = 1 for greedy rows, temperature 0); the choice is the first argmax of
- *                 scaled (plus gumbel[b, l, c] for sampled rows); probs[b, l] is one-hot (greedy) or softmax(scaled);
+ *                 w[r] = pred[p, r] * hid[b, l, r]; candidate c scores
+ *                 values[b, l, c] + sum_r w[r] succ[ids[b, l, c], r] in FP32. scaled = score / t (t = 1 for greedy
+ *                 rows, temperature 0); the choice is the first argmax of scaled (plus gumbel[b, l, c] for sampled
+ *                 rows); probs[b, l] is one-hot (greedy) or softmax(scaled);
  *                 the chosen candidate's token feeds step l + 1. The reference forms every score of every previous
  *                 candidate; the walk needs only those of the previous choice.
  *   spec_accept   device_accept_top followed by cut_at_stops (seventy/engine/spec.py) for row b, one warp; lane j

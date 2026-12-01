@@ -98,7 +98,8 @@ def engine_process_main(config: dict, req_addr: str, out_addr: str, ready) -> No
                 continue
             t0 = time.perf_counter()
             outputs = engine.step()
-            step_ms = 0.9 * step_ms + 0.1 * (time.perf_counter() - t0) * 1000 if step_ms else (time.perf_counter() - t0) * 1000
+            took = (time.perf_counter() - t0) * 1000
+            step_ms = 0.9 * step_ms + 0.1 * took if step_ms else took
             counters["finished"] += sum(1 for o in outputs if o.finished)
             push.send(pickle.dumps(("out", outputs, snapshot())))
     except BaseException:

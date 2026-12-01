@@ -117,7 +117,8 @@ class DraftLayer:
             return to_device(_to_dtype(ckpt.dense_part(f"{p}.{name}.weight", rows=rows, cols=cols), dtype), device)
 
         self.q = w("self_attn.q_proj", rows=(h0 * d, h1 * d))
-        self.kv_w = torch.cat((w("self_attn.k_proj", rows=(k0 * d, k1 * d)), w("self_attn.v_proj", rows=(k0 * d, k1 * d))))
+        rows = (k0 * d, k1 * d)
+        self.kv_w = torch.cat((w("self_attn.k_proj", rows=rows), w("self_attn.v_proj", rows=rows)))
         self.o = w("self_attn.o_proj", cols=(o0 * d, o1 * d))
         i0, i1 = par.span(cfg.intermediate, MLP_ALIGN)
         self.gate_up = torch.cat((w("mlp.gate_proj", rows=(i0, i1)), w("mlp.up_proj", rows=(i0, i1))))
@@ -230,7 +231,8 @@ class Drafter:
             x = x.contiguous()
             if x.shape[0] <= 64:
                 return dense_gemm(x, w, row_scale=row_scale)
-            return torch.cat([dense_gemm(x[i : i + 64], w, row_scale=None if row_scale is None else row_scale[i : i + 64])
+            return torch.cat([dense_gemm(x[i : i + 64], w,
+                                         row_scale=None if row_scale is None else row_scale[i : i + 64])
                               for i in range(0, x.shape[0], 64)])
         return torch.mm(x, w.T, out_dtype=torch.float32) if x.is_cuda else x.float() @ w.float().T
 
@@ -340,7 +342,8 @@ class Drafter:
         return o.view(o.shape[0], -1)[:, own[0] * d : own[1] * d].contiguous()
 
     def hidden(self, anchors: torch.Tensor, starts: torch.Tensor, slots: torch.Tensor) -> torch.Tensor:
-        """Final hidden states [B * block, hidden] of the blocks [anchor, mask ...] at positions start .. start + block."""
+        """Final hidden states [B * block, hidden] of the blocks [anchor, mask ...] at positions start ..
+        start + block."""
         cfg = self.cfg
         b, blk = anchors.numel(), cfg.block
         ids = torch.full((b, blk), cfg.mask_token, dtype=torch.long, device=anchors.device)

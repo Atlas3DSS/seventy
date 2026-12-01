@@ -508,7 +508,8 @@ SEVENTY_API int seventy_hc_down(float *rs, float *s, float *inject, const float 
 SEVENTY_API int64_t seventy_hc_split_workspace(int c_used, int k) {
   using namespace seventy;
   const int64_t cells = static_cast<int64_t>((c_used + 7) / 8) * (k / kHcTile);
-  return cells * (64 + 8) * static_cast<int64_t>(sizeof(float)) + ((c_used + 7) / 8) * static_cast<int64_t>(sizeof(int));
+  return cells * (64 + 8) * static_cast<int64_t>(sizeof(float)) +
+         ((c_used + 7) / 8) * static_cast<int64_t>(sizeof(int));
 }
 
 SEVENTY_API int seventy_hc_down_split(float *rs, float *s, float *inject, const float *h, const float *norm,

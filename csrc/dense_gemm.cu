@@ -418,7 +418,8 @@ void launch_wk(void *out, int out_fp32, const half *x, const uint4 *wpk, int m, 
                const float *row_scale, int ld, cudaStream_t stream, int splits = 1, float *ws = nullptr,
                int *counters = nullptr) {
   constexpr int kBytes = W * MT * 8 * kRowStride * static_cast<int>(sizeof(uint4));
-  static_assert(kBytes >= (W - 1) * MT * 8 * 32 * static_cast<int>(sizeof(float)), "reduction must fit the staging area");
+  static_assert(kBytes >= (W - 1) * MT * 8 * 32 * static_cast<int>(sizeof(float)),
+                "reduction must fit the staging area");
   if constexpr (kBytes > 48 * 1024) {
     static bool configured = false;
     if (!configured) {
@@ -566,7 +567,8 @@ void launch_fp8_wk(void *out, int out_fp32, const half *x, const uint4 *wpk, con
                    int n_tiles, int k, int splits, const float *row_scale, float *ws, int *counters,
                    cudaStream_t stream) {
   constexpr int kBytes = W * MT * 8 * kRowStride * static_cast<int>(sizeof(uint4));
-  static_assert(kBytes >= (W - 1) * MT * 8 * 32 * static_cast<int>(sizeof(float)), "reduction must fit the staging area");
+  static_assert(kBytes >= (W - 1) * MT * 8 * 32 * static_cast<int>(sizeof(float)),
+                "reduction must fit the staging area");
   if constexpr (kBytes > 48 * 1024) {
     static bool configured = false;
     if (!configured) {
@@ -582,9 +584,12 @@ template <int MT>
 void launch_fp8_wk_warps(int warps, void *out, int out_fp32, const half *x, const uint4 *wpk, const float *cs, int m,
                          int n, int n_tiles, int k, int splits, const float *row_scale, float *ws, int *counters,
                          cudaStream_t stream) {
-  if (warps >= 8) launch_fp8_wk<MT, 8>(out, out_fp32, x, wpk, cs, m, n, n_tiles, k, splits, row_scale, ws, counters, stream);
-  else if (warps >= 4) launch_fp8_wk<MT, 4>(out, out_fp32, x, wpk, cs, m, n, n_tiles, k, splits, row_scale, ws, counters, stream);
-  else launch_fp8_wk<MT, 2>(out, out_fp32, x, wpk, cs, m, n, n_tiles, k, splits, row_scale, ws, counters, stream);
+  if (warps >= 8)
+    launch_fp8_wk<MT, 8>(out, out_fp32, x, wpk, cs, m, n, n_tiles, k, splits, row_scale, ws, counters, stream);
+  else if (warps >= 4)
+    launch_fp8_wk<MT, 4>(out, out_fp32, x, wpk, cs, m, n, n_tiles, k, splits, row_scale, ws, counters, stream);
+  else
+    launch_fp8_wk<MT, 2>(out, out_fp32, x, wpk, cs, m, n, n_tiles, k, splits, row_scale, ws, counters, stream);
 }
 
 template <int MT>
@@ -682,9 +687,12 @@ SEVENTY_API int seventy_dense_gemm_wk(void *out, int out_fp32, const void *x, co
   auto *ws = static_cast<float *>(workspace);
   auto go = [&](auto mt) {
     constexpr int MT = decltype(mt)::value;
-    if (warps == 8) launch_wk<MT, 8>(out, out_fp32, xh, wp, m, n, n_tiles, k, row_scale, ld, stream, splits, ws, counters);
-    else if (warps == 4) launch_wk<MT, 4>(out, out_fp32, xh, wp, m, n, n_tiles, k, row_scale, ld, stream, splits, ws, counters);
-    else launch_wk<MT, 2>(out, out_fp32, xh, wp, m, n, n_tiles, k, row_scale, ld, stream, splits, ws, counters);
+    if (warps == 8)
+      launch_wk<MT, 8>(out, out_fp32, xh, wp, m, n, n_tiles, k, row_scale, ld, stream, splits, ws, counters);
+    else if (warps == 4)
+      launch_wk<MT, 4>(out, out_fp32, xh, wp, m, n, n_tiles, k, row_scale, ld, stream, splits, ws, counters);
+    else
+      launch_wk<MT, 2>(out, out_fp32, xh, wp, m, n, n_tiles, k, row_scale, ld, stream, splits, ws, counters);
   };
   switch ((m + 7) / 8) {
     case 1: go(std::integral_constant<int, 1>{}); break;
@@ -717,15 +725,19 @@ SEVENTY_API int seventy_dense_gemm_fp8(void *out, int out_fp32, const void *x, c
   const auto *xh = static_cast<const half *>(x);
   const auto *wp = static_cast<const uint4 *>(wpk);
   int got = 0;
+  auto go = [&](auto mt) {
+    got = launch_fp8<decltype(mt)::value>(warps, out, out_fp32, ws, xh, wp, col_scale, m, n, n_tiles, k, used,
+                                          row_scale, stream);
+  };
   switch ((m + 7) / 8) {
-    case 1: got = launch_fp8<1>(warps, out, out_fp32, ws, xh, wp, col_scale, m, n, n_tiles, k, used, row_scale, stream); break;
-    case 2: got = launch_fp8<2>(warps, out, out_fp32, ws, xh, wp, col_scale, m, n, n_tiles, k, used, row_scale, stream); break;
-    case 3: got = launch_fp8<3>(warps, out, out_fp32, ws, xh, wp, col_scale, m, n, n_tiles, k, used, row_scale, stream); break;
-    case 4: got = launch_fp8<4>(warps, out, out_fp32, ws, xh, wp, col_scale, m, n, n_tiles, k, used, row_scale, stream); break;
-    case 5: got = launch_fp8<5>(warps, out, out_fp32, ws, xh, wp, col_scale, m, n, n_tiles, k, used, row_scale, stream); break;
-    case 6: got = launch_fp8<6>(warps, out, out_fp32, ws, xh, wp, col_scale, m, n, n_tiles, k, used, row_scale, stream); break;
-    case 7: got = launch_fp8<7>(warps, out, out_fp32, ws, xh, wp, col_scale, m, n, n_tiles, k, used, row_scale, stream); break;
-    default: got = launch_fp8<8>(warps, out, out_fp32, ws, xh, wp, col_scale, m, n, n_tiles, k, used, row_scale, stream); break;
+    case 1: go(std::integral_constant<int, 1>{}); break;
+    case 2: go(std::integral_constant<int, 2>{}); break;
+    case 3: go(std::integral_constant<int, 3>{}); break;
+    case 4: go(std::integral_constant<int, 4>{}); break;
+    case 5: go(std::integral_constant<int, 5>{}); break;
+    case 6: go(std::integral_constant<int, 6>{}); break;
+    case 7: go(std::integral_constant<int, 7>{}); break;
+    default: go(std::integral_constant<int, 8>{}); break;
   }
   if (got > 1) {
     const int64_t total = static_cast<int64_t>(m) * n;
@@ -757,15 +769,19 @@ SEVENTY_API int seventy_dense_gemm_fp8_wk(void *out, int out_fp32, const void *x
   auto *ws = static_cast<float *>(workspace);
   const auto *xh = static_cast<const half *>(x);
   const auto *wp = static_cast<const uint4 *>(wpk);
+  auto go = [&](auto mt) {
+    launch_fp8_wk_warps<decltype(mt)::value>(warps, out, out_fp32, xh, wp, col_scale, m, n, n_tiles, k, splits,
+                                             row_scale, ws, counters, stream);
+  };
   switch ((m + 7) / 8) {
-    case 1: launch_fp8_wk_warps<1>(warps, out, out_fp32, xh, wp, col_scale, m, n, n_tiles, k, splits, row_scale, ws, counters, stream); break;
-    case 2: launch_fp8_wk_warps<2>(warps, out, out_fp32, xh, wp, col_scale, m, n, n_tiles, k, splits, row_scale, ws, counters, stream); break;
-    case 3: launch_fp8_wk_warps<3>(warps, out, out_fp32, xh, wp, col_scale, m, n, n_tiles, k, splits, row_scale, ws, counters, stream); break;
-    case 4: launch_fp8_wk_warps<4>(warps, out, out_fp32, xh, wp, col_scale, m, n, n_tiles, k, splits, row_scale, ws, counters, stream); break;
-    case 5: launch_fp8_wk_warps<5>(warps, out, out_fp32, xh, wp, col_scale, m, n, n_tiles, k, splits, row_scale, ws, counters, stream); break;
-    case 6: launch_fp8_wk_warps<6>(warps, out, out_fp32, xh, wp, col_scale, m, n, n_tiles, k, splits, row_scale, ws, counters, stream); break;
-    case 7: launch_fp8_wk_warps<7>(warps, out, out_fp32, xh, wp, col_scale, m, n, n_tiles, k, splits, row_scale, ws, counters, stream); break;
-    default: launch_fp8_wk_warps<8>(warps, out, out_fp32, xh, wp, col_scale, m, n, n_tiles, k, splits, row_scale, ws, counters, stream); break;
+    case 1: go(std::integral_constant<int, 1>{}); break;
+    case 2: go(std::integral_constant<int, 2>{}); break;
+    case 3: go(std::integral_constant<int, 3>{}); break;
+    case 4: go(std::integral_constant<int, 4>{}); break;
+    case 5: go(std::integral_constant<int, 5>{}); break;
+    case 6: go(std::integral_constant<int, 6>{}); break;
+    case 7: go(std::integral_constant<int, 7>{}); break;
+    default: go(std::integral_constant<int, 8>{}); break;
   }
   return launch_status();
 }

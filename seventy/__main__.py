@@ -40,7 +40,8 @@ def cmd_info(args: argparse.Namespace) -> int:
                 print(f"GPU peer access: none for {', '.join(missing)} (tensor parallel over these GPUs uses NCCL for "
                       f"every all-reduce, which is slower)")
             else:
-                print("GPU peer access: all pairs (as the driver reports; the engine checks peer writes when it starts)")
+                print("GPU peer access: all pairs (as the driver reports; the engine checks peer writes when it "
+                      "starts)")
     if _lib.available():
         print(f"kernels: {_lib.path()} (ABI {_lib.ABI_VERSION})")
     else:
@@ -157,7 +158,8 @@ def cmd_engine(args: argparse.Namespace) -> int:
     if draft_model and draft_model != "mtp":
         bad = memory.drafter_problems(cfg, draft_model)
         if bad:
-            print("seventy: this drafter does not fit the model:\n" + "\n".join(f"  - {p}" for p in bad), file=sys.stderr)
+            print("seventy: this drafter does not fit the model:\n" + "\n".join(f"  - {p}" for p in bad),
+                  file=sys.stderr)
             return 1
     shape = memory.DrafterShape.from_checkpoint(draft_model) if draft_model and draft_model != "mtp" else None
     problems = memory.split_problems(cfg, tp, shape)

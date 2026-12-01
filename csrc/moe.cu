@@ -29,9 +29,10 @@
  * x[p / row_div] (row_div k: x holds the tokens, for gate_up; row_div 1: x holds the pairs, for down). One block
  * takes 64 output columns of one slot; each warp takes 8 columns at once: each lane reads the same group of 16
  * weights (one NVFP4 group, 8 bytes, or 32 bytes of FP16) of all 8 columns per step, so 8 loads are in flight,
- * and adds them up in FP32 for every row of the slot; the warp then sums its lanes. NVFP4 weights: packed [E, n, k / 2], scales [E, n, k / 16] (E4M3 bytes) and
- * alpha [E, n] (1 / global scale of the row's module); W = e2m1 * e4m3 * alpha. FP16 weights: [E, n, k], alpha
- * ignored. Output: FP16 out[p, n], or with pair_weight FP32 out[p, n] * pair_weight[p].
+ * and adds them up in FP32 for every row of the slot; the warp then sums its lanes. NVFP4 weights: packed
+ * [E, n, k / 2], scales [E, n, k / 16] (E4M3 bytes) and alpha [E, n] (1 / global scale of the row's module);
+ * W = e2m1 * e4m3 * alpha. FP16 weights: [E, n, k], alpha ignored. Output: FP16 out[p, n], or with pair_weight FP32
+ * out[p, n] * pair_weight[p].
  */
 
 namespace seventy {
@@ -467,8 +468,8 @@ SEVENTY_API int seventy_moe_plan(const int32_t *ids, int pairs, int e0, int e1, 
                                  int32_t *num_slots, cudaStream_t stream) {
   using namespace seventy;
   if (ids == nullptr || order == nullptr || slot_expert == nullptr || slot_start == nullptr || slot_count == nullptr ||
-      num_slots == nullptr || pairs < 0 || pairs > kMoeMaxPairs || e1 < e0 || e1 - e0 > kMoeMaxExperts || per < 1 || per > kMoeMaxRows ||
-      max_slots < 1)
+      num_slots == nullptr || pairs < 0 || pairs > kMoeMaxPairs || e1 < e0 || e1 - e0 > kMoeMaxExperts || per < 1 ||
+      per > kMoeMaxRows || max_slots < 1)
     return SEVENTY_ERR_INVALID_ARGUMENT;
   moe_plan_kernel<<<1, 1024, 0, stream>>>(ids, pairs, e0, e1, per, max_slots, order, slot_expert, slot_start,
                                           slot_count, num_slots, nullptr);
@@ -521,9 +522,13 @@ SEVENTY_API int seventy_moe_gemm(void *out, const void *x, int row_div, const vo
   else if (cols == 4) SEVENTY_MOE_LAUNCH(NV, R, 4); \
   else SEVENTY_MOE_LAUNCH(NV, R, 8)
   if (nvfp4) {
-    if (rows == 2) { SEVENTY_MOE_COLS(true, 2); } else if (rows == 4) { SEVENTY_MOE_COLS(true, 4); } else { SEVENTY_MOE_COLS(true, 8); }
+    if (rows == 2) { SEVENTY_MOE_COLS(true, 2); }
+    else if (rows == 4) { SEVENTY_MOE_COLS(true, 4); }
+    else { SEVENTY_MOE_COLS(true, 8); }
   } else {
-    if (rows == 2) { SEVENTY_MOE_COLS(false, 2); } else if (rows == 4) { SEVENTY_MOE_COLS(false, 4); } else { SEVENTY_MOE_COLS(false, 8); }
+    if (rows == 2) { SEVENTY_MOE_COLS(false, 2); }
+    else if (rows == 4) { SEVENTY_MOE_COLS(false, 4); }
+    else { SEVENTY_MOE_COLS(false, 8); }
   }
 #undef SEVENTY_MOE_COLS
 #undef SEVENTY_MOE_LAUNCH

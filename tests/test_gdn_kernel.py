@@ -57,7 +57,8 @@ def test_gdn_recurrent_matches_reference(lengths, ctx, taps, sigmoid_gate):
                                 norm_w.to(dev), i32(starts), i32(ctx), i32(slots), hk, hv, eps,
                                 sigmoid_gate=sigmoid_gate)
     err = (out.cpu().float() - ref.float()).abs()
-    print(f"\nmax |out diff| {err.max().item():.2e}, mean {err.mean().item():.2e}, max |ref| {ref.float().abs().max().item():.2f}")
+    print(f"\nmax |out diff| {err.max().item():.2e}, mean {err.mean().item():.2e}, "
+          f"max |ref| {ref.float().abs().max().item():.2f}")
     torch.testing.assert_close(out.cpu().float(), ref.float(), rtol=2e-2, atol=2e-2)
     used = sorted(set(slots))
     torch.testing.assert_close(k_state.cpu()[used], ref_state[used], rtol=2e-3, atol=2e-4)

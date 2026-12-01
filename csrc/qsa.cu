@@ -134,7 +134,8 @@ __global__ void __launch_bounds__(128) qsa_score_kernel(float *scores, int ld, c
   const int pos = j * c;
   const int per_block = block_size / c;
   const int *table = block_tables + static_cast<int64_t>(b) * table_width;
-  const half *key = pooled + (static_cast<int64_t>(table[pos / block_size]) * per_block + (pos % block_size) / c) * kIdx;
+  const half *key =
+      pooled + (static_cast<int64_t>(table[pos / block_size]) * per_block + (pos % block_size) / c) * kIdx;
   float kf[kIdx];
 #pragma unroll
   for (int x = 0; x < kIdx; x += 8) {
@@ -290,9 +291,10 @@ __global__ void __launch_bounds__(kIdx) qsa_index_prep_kernel(half *q_out, half 
  * qsa_attention_kernel: one block of kAttnThreads threads per (split, query row, KV head). A split takes a fixed
  * range of the row's sel entries (entries < 0 are skipped), in chunks of kChunk positions: the cache slots of the
  * chunk's positions are looked up once, each thread loads the next chunk's keys, values and scales into registers
- * while the block computes the current chunk, and the keys and values (dequantized to FP16) go to shared memory with a row stride of kHeadD + 2 halves, so that the 32 lanes of a
- * warp, one position each, read different banks. Scores: lane = position, warp w takes the rows w, w + 4, ...;
- * online softmax per row with warp shuffles; the outputs: each thread keeps 2 of the 256 values of every row.
+ * while the block computes the current chunk, and the keys and values (dequantized to FP16) go to shared memory with a
+ * row stride of kHeadD + 2 halves, so that the 32 lanes of a warp, one position each, read different banks. Scores:
+ * lane = position, warp w takes the rows w, w + 4, ...; online softmax per row with warp shuffles; the outputs: each
+ * thread keeps 2 of the 256 values of every row.
  */
 constexpr int kAttnThreads = 128;
 constexpr int kKStride = kHeadD + 2;
@@ -446,7 +448,8 @@ __global__ void __launch_bounds__(kAttnThreads) qsa_attention_kernel(
   typename ChunkLoad<T>::template Regs<kChunk> regs;
   prepare(first, 0);
   __syncthreads();
-  if (first < last) ChunkLoad<T>::template fetch<kChunk>(regs, k_cache, v_cache, k_scale, v_scale, slot_list[0], hkv, kh);
+  if (first < last)
+    ChunkLoad<T>::template fetch<kChunk>(regs, k_cache, v_cache, k_scale, v_scale, slot_list[0], hkv, kh);
   int buf = 0;
   for (int c0 = first; c0 < last; c0 += kChunk, buf ^= 1) {
     const int n = min(kChunk, last - c0);
@@ -814,8 +817,9 @@ __global__ void __launch_bounds__(128) qsa_prefill_score_kernel(float *scores, i
     for (int i = 0; i < kLoads; ++i) {
       const int e = tid + i * 128;
       const int key = tile * kScoreKeys + e / (kIdx / 8);
-      kr[i] = key < nb ? *reinterpret_cast<const uint4 *>(keys + static_cast<int64_t>(key) * kIdx + (e % (kIdx / 8)) * 8)
-                       : make_uint4(0, 0, 0, 0);
+      kr[i] = key < nb
+                  ? *reinterpret_cast<const uint4 *>(keys + static_cast<int64_t>(key) * kIdx + (e % (kIdx / 8)) * 8)
+                  : make_uint4(0, 0, 0, 0);
     }
   };
   fetch(t0);

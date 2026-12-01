@@ -29,8 +29,9 @@ def test_no_reasoning_passes_content():
 
 
 def test_tool_call_with_schema_types():
-    text = ("ok</think>\n\nI will check.\n\n<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n"
-            "<parameter=days>\n3\n</parameter>\n<parameter=units>\n123\n</parameter>\n</function>\n</tool_call>")
+    text = ("ok</think>\n\nI will check.\n\n<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n"
+            "</parameter>\n<parameter=days>\n3\n</parameter>\n<parameter=units>\n123\n</parameter>\n</function>\n"
+            "</tool_call>")
     r, c, calls = run(OutputParser(reasoning=True, tools=TOOLS), chars(text))
     assert r == "ok"
     assert c.strip() == "I will check."

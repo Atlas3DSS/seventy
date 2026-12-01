@@ -258,8 +258,8 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
         warnings.append(f"the KV cache holds {p.kv_tokens:,} tokens, less than one request at the maximum context "
                         f"({max_len:,}); long requests will wait or be cut")
     elif p.kv_tokens < max_len * s.max_num_seqs:
-        warnings.append(f"{s.max_num_seqs} streams at full context need {max_len * s.max_num_seqs:,} tokens; the KV cache "
-                        f"holds {p.kv_tokens:,}, so long requests share it (the newest may wait)")
+        warnings.append(f"{s.max_num_seqs} streams at full context need {max_len * s.max_num_seqs:,} tokens; the KV "
+                        f"cache holds {p.kv_tokens:,}, so long requests share it (the newest may wait)")
     if s.activation_reserve is not None:
         need = memory.activation_estimate(cfg, tp, s.prefill_budget, s.max_image_pixels, s.vision,
                                           dflash2=drafter is not None, graphs=s.cuda_graphs)

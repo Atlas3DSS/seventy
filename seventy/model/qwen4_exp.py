@@ -152,7 +152,8 @@ class NGramTable:
             self.global_scale = 1.0 / float(ckpt.tensor(f"{p}.weight_scale_2").float().reshape(-1)[0])
         else:
             self.dim = self.shards[0][0].shape[1]
-            self.scale = float(ckpt.tensor(f"{p}.weight_scale").float().reshape(-1)[0]) if f"{p}.weight_scale" in ckpt else 1.0
+            scaled = f"{p}.weight_scale" in ckpt
+            self.scale = float(ckpt.tensor(f"{p}.weight_scale").float().reshape(-1)[0]) if scaled else 1.0
             self.dtype = ckpt._slice(names[0]).get_dtype()
 
     @property
@@ -564,8 +565,8 @@ class ExpAttention:
         g, part = cache.kv_split, cache.kv_part
         merge = self._merge(par, g) if g > 1 else None
         q = kernels.attn_prep(qkv, a.q_norm, a.k_norm, step.positions, a.inv_freq, a.section, step.kv_slots_t,
-                              cache.k[layer], cache.v[layer], a.heads, a.kv_heads, a.eps, ks, vs, rope_scale=a.rope_scale,
-                              kv_split=g, kv_part=part)
+                              cache.k[layer], cache.v[layer], a.heads, a.kv_heads, a.eps, ks, vs,
+                              rope_scale=a.rope_scale, kv_split=g, kv_part=part)
         if side is not None:
             cur.wait_stream(side)
             if not torch.cuda.is_current_stream_capturing():
@@ -705,8 +706,9 @@ class ExpLayer:
 
 
 class Qwen4ExpTextModel(Qwen35TextModel):
-    def __init__(self, cfg: ModelConfig, ckpt: Checkpoint, device: torch.device | str, dtype: torch.dtype = torch.float16,
-                 par: Parallel = SINGLE, layers: int | None = None, keep_dense: bool = False):
+    def __init__(self, cfg: ModelConfig, ckpt: Checkpoint, device: torch.device | str,
+                 dtype: torch.dtype = torch.float16, par: Parallel = SINGLE, layers: int | None = None,
+                 keep_dense: bool = False):
         t = cfg.text
         self.cfg, self.par, self.dtype, self.device = t, par, dtype, torch.device(device)
         p = ckpt.text_prefix
@@ -775,8 +777,8 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         pos = torch.arange(ctx, device=cache.positions.device)
         flat = step.block_tables[b][pos // bs].long().to(cache.positions.device) * bs + pos % bs
         positions = cache.positions.view(-1, 3)[flat].T.long()
-        cos, sin = ops.rotary_cos_sin(positions, self.inv_freq.cpu() if positions.device.type == "cpu" else self.inv_freq,
-                                      self.cfg.mrope_section)
+        inv_freq = self.inv_freq.cpu() if positions.device.type == "cpu" else self.inv_freq
+        cos, sin = ops.rotary_cos_sin(positions, inv_freq, self.cfg.mrope_section)
         return cos * self.rope_scale, sin * self.rope_scale
 
     @torch.inference_mode()
