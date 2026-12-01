@@ -756,9 +756,9 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         for start, rows in step.embeds.items():
             x0[start : start + rows.shape[0]] = rows.float()
         if x0.is_cuda:
-            pos = step.positions.to(torch.float32)[self.rope_axis].T
-            angles = pos * self.inv_freq
-            rope = (torch.cos(angles) * self.rope_scale, torch.sin(angles) * self.rope_scale)
+            from ..ops import kernels
+
+            rope = kernels.rope_cos_sin(step.positions, self.rope_axis, self.inv_freq, self.rope_scale)
         else:
             cos, sin = ops.rotary_cos_sin(step.positions, self.inv_freq, t.mrope_section)
             rope = (cos * self.rope_scale, sin * self.rope_scale)

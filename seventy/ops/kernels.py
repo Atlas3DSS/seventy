@@ -1414,6 +1414,22 @@ def qsa_pool(pooled: torch.Tensor, raw: torch.Tensor, ring: torch.Tensor, state_
         rotary_dim, compress, block_size, eps, _stream(raw)))
 
 
+def rope_cos_sin(positions: torch.Tensor, axis: torch.Tensor, inv_freq: torch.Tensor, scale: float
+                 ) -> tuple[torch.Tensor, torch.Tensor]:
+    """The indexer's rotary tables (cos, sin FP32 [T, half]) of positions int64 [3, T] (rows of any stride): the angle
+    float(positions[axis[j], t]) * inv_freq[j] (axis int64, inv_freq FP32 [half]), cos and sin times scale, in one
+    kernel (seventy_rope_cos_sin), as torch.cos / torch.sin of that FP32 angle."""
+    if positions.dtype != torch.int64 or positions.stride(1) != 1:
+        positions = positions.long().contiguous()
+    t, half = positions.shape[1], inv_freq.shape[0]
+    cos = torch.empty(t, half, dtype=torch.float32, device=positions.device)
+    sin = torch.empty_like(cos)
+    check("rope_cos_sin", lib().seventy_rope_cos_sin(
+        cos.data_ptr(), sin.data_ptr(), positions.data_ptr(), positions.stride(0), axis.data_ptr(),
+        inv_freq.float().contiguous().data_ptr(), scale, t, half, _stream(positions)))
+    return cos, sin
+
+
 def qsa_index_prep(qk: torch.Tensor, q_norm: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, heads: int,
                    eps: float, scale: float = 1.0) -> tuple[torch.Tensor, torch.Tensor]:
     """(indexer queries FP16 [tokens, heads, 128] (RMS norm times q_norm, rotated with cos/sin [tokens, half]), raw

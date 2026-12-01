@@ -335,3 +335,23 @@ def test_prefill_scores_match_the_per_head_products(rows, nb, heads):
     want = sum(torch.relu(q[:, h].float() @ keys.float().T) for h in range(heads)) / math.sqrt(128)
     torch.testing.assert_close(got[:, :nb], want, rtol=1e-3, atol=1e-3)
     assert bool((got[:, nb:] == -7.0).all())
+
+
+def test_rope_cos_sin_matches_torch_bitwise():
+    """kernels.rope_cos_sin against the PyTorch expression it replaces (Qwen4-Exp forward), bit for bit."""
+    from seventy.ops import kernels
+
+    g = torch.Generator().manual_seed(5)
+    half = 32
+    inv = (1.0 / (10000.0 ** (torch.arange(0, 2 * half, 2, dtype=torch.float64) / (2 * half)))).float().cuda()
+    axis = torch.randint(0, 3, (half,), generator=g).cuda()
+    pos = torch.randint(0, 300000, (3, 77), generator=g).cuda()
+    for scale in (1.0, 1.2345):
+        cos, sin = kernels.rope_cos_sin(pos, axis, inv, scale)
+        angles = pos.to(torch.float32)[axis].T * inv
+        assert torch.equal(cos, torch.cos(angles) * scale)
+        assert torch.equal(sin, torch.sin(angles) * scale)
+    wide = torch.randint(0, 9000, (3, 200), generator=g).cuda()[:, :120]
+    cos, sin = kernels.rope_cos_sin(wide, axis, inv, 1.0)
+    angles = wide.to(torch.float32)[axis].T * inv
+    assert torch.equal(cos, torch.cos(angles)) and torch.equal(sin, torch.sin(angles))

@@ -864,6 +864,21 @@ __global__ void __launch_bounds__(128) qsa_prefill_score_kernel(float *scores, i
   }
 }
 
+/*
+ * rope_cos_sin_kernel: the indexer's rotary tables of a step, cos and sin [T, half] FP32 of the angle
+ * float(positions[axis[j], t]) * inv_freq[j], times scale (as the PyTorch expression it replaces, in FP32 with the
+ * accurate cosf and sinf).
+ */
+__global__ void rope_cos_sin_kernel(float *cos_out, float *sin_out, const int64_t *positions, int64_t pos_ld,
+                                    const int64_t *axis, const float *inv_freq, float scale, int t, int half) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= t * half) return;
+  const int r = i / half, j = i % half;
+  const float a = static_cast<float>(positions[axis[j] * pos_ld + r]) * inv_freq[j];
+  cos_out[i] = cosf(a) * scale;
+  sin_out[i] = sinf(a) * scale;
+}
+
 }  // namespace
 }  // namespace seventy
 
@@ -903,6 +918,20 @@ SEVENTY_API int seventy_qsa_pool(void *pooled, const void *raw, void *ring, int 
   qsa_ring_kernel<<<dim3(8, num_seqs), kIdx, 0, stream>>>(static_cast<half *>(ring), ring_len,
                                                           static_cast<const half *>(raw), state_slots, query_start,
                                                           context_lens);
+  return launch_status();
+}
+
+SEVENTY_API int seventy_rope_cos_sin(float *cos_out, float *sin_out, const int64_t *positions, int64_t pos_ld,
+                                     const int64_t *axis, const float *inv_freq, float scale, int t, int half,
+                                     cudaStream_t stream) {
+  using namespace seventy;
+  if (cos_out == nullptr || sin_out == nullptr || positions == nullptr || axis == nullptr || inv_freq == nullptr ||
+      t < 0 || half < 1 || pos_ld < t)
+    return SEVENTY_ERR_INVALID_ARGUMENT;
+  if (t == 0) return SEVENTY_OK;
+  const int n = t * half;
+  rope_cos_sin_kernel<<<(n + 255) / 256, 256, 0, stream>>>(cos_out, sin_out, positions, pos_ld, axis, inv_freq,
+                                                           scale, t, half);
   return launch_status();
 }
 

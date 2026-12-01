@@ -95,9 +95,9 @@ class ExpMtpDrafter(MtpDrafter):
             hf = self.fc_h(hn.view(t * self.hc, self.hidden)).float().view(t, self.hc, self.hidden)
             h = (hf + e[:, None, :]).reshape(t, -1)
         if h.is_cuda:
-            pos = step.positions.to(torch.float32)[target.rope_axis].T
-            angles = pos * target.inv_freq
-            rope = (torch.cos(angles) * target.rope_scale, torch.sin(angles) * target.rope_scale)
+            from ..ops import kernels
+
+            rope = kernels.rope_cos_sin(step.positions, target.rope_axis, target.inv_freq, target.rope_scale)
             slots = step.kv_slots_t.long()
         else:
             from .. import ops
