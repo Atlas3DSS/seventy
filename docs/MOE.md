@@ -128,7 +128,7 @@ Other Flash-Next checkpoints that were compared:
 
 ## Results on 4 x V100-SXM2-32GB (local, 250 W)
 
-The smoke checks of version 2.0.0: greedy and sampled answers, needles at 8K and 30K tokens, an image, 8 identical
+The smoke checks of version 1.3.0: greedy and sampled answers, needles at 8K and 30K tokens, an image, 8 identical
 greedy requests at the same time, one stream of 512 tokens. All pass. The image check reads the text in lowercase
 with Flash-Next (it compares in upper case). The GGUF files have no vision tower, so their runs skip the image check.
 

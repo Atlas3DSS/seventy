@@ -51,7 +51,7 @@ seventy check-model /path/to/checkpoint
 
 ## Speed
 
-These charts show the speed of seventy 2.0.0 on 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of a rented machine with NVLink between every pair of GPUs, at a power limit of 300 W per GPU, with the INT8 KV cache. Thinking is on, and each request makes 512 tokens. Select a model to see its charts and tables.
+These charts show the speed of seventy 1.3.0 on 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of a rented machine with NVLink between every pair of GPUs, at a power limit of 300 W per GPU, with the INT8 KV cache. Thinking is on, and each request makes 512 tokens. Select a model to see its charts and tables.
 
 <details>
 <summary><b>Qwen3.8-27B</b><br>Select to show the charts and tables.</summary>

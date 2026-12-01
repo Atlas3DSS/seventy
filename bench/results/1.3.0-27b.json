@@ -1,9 +1,9 @@
 {
   "format": 1,
   "method": 2,
-  "release": "2.0.0",
+  "release": "1.3.0",
   "key": "27b",
-  "name": "2.0.0",
+  "name": "1.3.0",
   "note": "Qwen3.8-27B NVFP4, DFlash2 drafter",
   "commit": "02ef86e",
   "date": "2026-11-30T18:59Z",

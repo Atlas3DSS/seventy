@@ -1,9 +1,9 @@
 {
  "format": 1,
  "method": 2,
- "release": "2.0.0",
+ "release": "1.3.0",
  "key": "flash-next",
- "name": "2.0.0",
+ "name": "1.3.0",
  "note": "Qwen3.8 Flash-Next NVFP4, MTP drafter",
  "commit": "02ef86e",
  "date": "2026-11-30T20:27Z",
