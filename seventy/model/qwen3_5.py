@@ -397,14 +397,16 @@ class Qwen35TextModel:
         v, i = kernels.topk(vals, kk, ids=ids)
         return i[:, 0].long(), v, i.long()
 
-    def head_top_conf(self, x: torch.Tensor, weight=None) -> tuple[torch.Tensor, torch.Tensor]:
+    def head_top_conf(self, x: torch.Tensor, weight=None, ids: torch.Tensor | None = None
+                      ) -> tuple[torch.Tensor, torch.Tensor]:
         """(argmax token ids, their softmax probability FP32) of final hidden states x: each rank's vocabulary shard
         gives its max logit, the sum of exp(logit - max) and its argmax; one all-gather of those combines them.
-        weight: as head."""
+        weight: as head; with ids (the token ids of weight's rows, a draft vocabulary) the softmax is over those
+        tokens."""
         local = self.local_logits(x) if weight is None else self.head(x, weight)
         m, i = local.max(dim=-1)
         z = torch.exp(local - m[:, None]).sum(dim=-1)
-        i = (i + self.vocab_span[0]).float()
+        i = (ids[i] if ids is not None else i + self.vocab_span[0]).float()
         if self.par.size == 1:
             return i.long(), 1.0 / z
         parts = self.par.all_gather(torch.stack((m, z, i), dim=-1))

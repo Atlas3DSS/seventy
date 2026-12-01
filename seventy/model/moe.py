@@ -506,6 +506,11 @@ class MoE:
                 aq = kernels.gguf_gate_up(kernels.gguf_q8_1(x), gw, uw, gkind, hidden, plan, t * k, k)
                 kernels.gguf_mmvq_rows(aq, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1))
                 return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate)
+            if self.gguf_exact and gkind == ukind:
+                a = torch.empty(t * k, gw.shape[1], dtype=torch.float16, device=x.device)
+                kernels.gguf_gemv_swiglu(x, gw, uw, gkind, hidden, a, plan, row_div=k)
+                kernels.gguf_gemv(a, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1))
+                return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate)
             h = torch.empty(t * k, 2 * gw.shape[1], dtype=torch.float16, device=x.device)
             if self.gguf_exact:
                 kernels.gguf_gemv(x, gw, gkind, hidden, h[:, : gw.shape[1]], plan, row_div=k)

@@ -77,6 +77,32 @@ def _nvfp4_head(w, rows: int = 1024):
     return nvfp4.pack_for_gemm(parts)
 
 
+DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "subset")
+"""The MTP draft head of a GGUF model: "subset" (default) computes the draft logits over the 106,299 tokens of the
+draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset Strata ships: English, code and whole scripts such as
+the CJK ones; github.com/Niko1221/Strata, MIT License) on those rows of the LM head; "full" over the whole vocabulary.
+A token outside the subset is never drafted; the output does not change."""
+
+
+def draft_vocab_head(target):
+    """(the rows of this rank's GGUF LM head shard for the draft vocabulary as a Linear, their token ids) or None (not a
+    GGUF head, another vocabulary, or DRAFT_VOCAB full)."""
+    head = target.lm_head_packed
+    if DRAFT_VOCAB != "subset" or not isinstance(head, Linear) or head.gguf is None or len(head.gguf) != 1:
+        return None
+    path = Path(__file__).resolve().parent.parent / "data" / "draft_vocab_qwen3.bin"
+    if target.cfg.vocab_size != 248320 or not path.is_file():
+        return None
+    import numpy as np
+
+    ids = np.fromfile(path, dtype="<i4")
+    v0, v1 = target.vocab_span
+    local = np.sort(ids[(ids >= v0) & (ids < v1)])
+    w, kind, k = head.gguf[0]
+    rows = w.index_select(0, torch.from_numpy(local - v0).long().to(w.device)).contiguous()
+    return Linear.from_gguf(rows, kind, k), torch.from_numpy(local).long().to(w.device)
+
+
 class MtpDrafter:
     def __init__(self, path: str | Path, target, device, dtype=torch.float16, par: Parallel = SINGLE,
                  tokens: int = 4):
@@ -111,6 +137,10 @@ class MtpDrafter:
 
             packed = target.lm_head_packed
             self.head = packed if isinstance(packed, GemmWeight) else _nvfp4_head(packed)
+        self.vocab_ids = None
+        sub = draft_vocab_head(target)
+        if sub is not None:
+            self.head, self.vocab_ids = sub
         if self.device.type == "cuda":
             torch.cuda.empty_cache()
 
@@ -151,12 +181,15 @@ class MtpDrafter:
         return out
 
     def argmax(self, h: torch.Tensor) -> torch.Tensor:
-        """The greedy token of each row of MTP outputs h, from the draft head (the NVFP4 copy of the LM head)."""
+        """The greedy token of each row of MTP outputs h, from the draft head (the NVFP4 copy of the LM head, or the
+        draft vocabulary rows of a GGUF head)."""
+        if self.vocab_ids is not None:
+            return self.target.head_top_conf(h, self.head, self.vocab_ids)[0]
         return self.target.head_top(h, 1, self.head)[0].long()
 
     def argmax_conf(self, h: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """(argmax, its probability under the draft head) of each row of MTP outputs h."""
-        return self.target.head_top_conf(h, self.head)
+        return self.target.head_top_conf(h, self.head, self.vocab_ids)
 
     @staticmethod
     def one_row_step(tables: torch.Tensor, positions: torch.Tensor, delta: torch.Tensor, cache,

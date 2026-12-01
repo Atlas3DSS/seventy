@@ -133,8 +133,10 @@ class Linear:
                     w = kernels.DenseWeight(w)
                 self.gguf.append((w, kind, w.k if isinstance(w, kernels.DenseWeight) else w.shape[1]))
             else:
-                self.gguf.append((to_device(torch.from_numpy(np.concatenate(d) if len(d) > 1 else d[0]), device),
-                                  kind, k))
+                w = to_device(torch.from_numpy(np.concatenate(d) if len(d) > 1 else d[0]), device)
+                if kind == "Q6_K" and w.is_cuda and not GGUF_INT8 and k % 256 == 0:
+                    w, kind = kernels.gguf_q6k_planar(w), "Q6_KP"
+                self.gguf.append((w, kind, k))
         self.gguf_exact = [kind != "F16" and not GGUF_INT8 and torch.device(device).type == "cuda"
                            and kernels.gguf_gemv_fits(kind, k) for _, kind, k in self.gguf]
         return True
@@ -162,6 +164,17 @@ class Linear:
                     kernels.gguf_mmvq(q, w, kind, k, y[r : r + q.shape[0], col : col + w.shape[0]])
             col += w.shape[0]
         return y
+
+    @classmethod
+    def from_gguf(cls, w: torch.Tensor, kind: str, k: int) -> "Linear":
+        """A Linear of one GGUF part w (uint8 [rows, bytes per row] on the GPU) on the exact kernel."""
+        lin = cls.__new__(cls)
+        lin.dtype, lin.parts, lin.dense, lin.packed, lin.gemm = torch.float16, [], None, None, None
+        lin.fp8 = lin.fp8_tail = None
+        lin.gguf = [(w, kind, k)]
+        lin.gguf_exact = [not GGUF_INT8 and w.is_cuda and kernels.gguf_gemv_fits(kind, k)]
+        lin.out_features = w.shape[0]
+        return lin
 
     @property
     def n(self) -> int:

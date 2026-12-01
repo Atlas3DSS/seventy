@@ -1033,18 +1033,40 @@ def moe_mma(x: torch.Tensor, row_div: int, stack, plan: tuple, out: torch.Tensor
 
 GGUF_TYPE_IDS = {"Q4_0": 2, "Q4_1": 3, "Q5_0": 6, "Q5_1": 7, "Q8_0": 8, "Q2_K": 10, "Q3_K": 11, "Q4_K": 12,
                  "Q5_K": 13, "Q6_K": 14, "IQ2_XXS": 16, "IQ2_XS": 17, "IQ3_XXS": 18, "IQ1_S": 19, "IQ4_NL": 20,
-                 "IQ3_S": 21, "IQ2_S": 22, "IQ4_XS": 23, "IQ1_M": 29, "Q2_0": 42}
+                 "IQ3_S": 21, "IQ2_S": 22, "IQ4_XS": 23, "IQ1_M": 29, "Q2_0": 42, "Q6_KP": 114}
+
+
+def gguf_q6k_planar(rows: torch.Tensor) -> torch.Tensor:
+    """Q6_K rows (uint8 [rows, k / 256 * 210]) as Q6_KP: per row the ql bytes of its blocks (128 each), then their qh
+    bytes (64), scales (16) and d (2), the row padded to a multiple of 16 bytes (16-byte loads in gguf_gemv)."""
+    n, width = rows.shape
+    nb = width // 210
+    b = rows.view(n, nb, 210)
+    planes = torch.cat([b[:, :, a:z].reshape(n, -1) for a, z in ((0, 128), (128, 192), (192, 208), (208, 210))], dim=1)
+    pad = -planes.shape[1] % 16
+    return torch.nn.functional.pad(planes, (0, pad)) if pad else planes.contiguous()
+
+
+def gguf_q6k_blocks(planar: torch.Tensor, k: int) -> torch.Tensor:
+    """The Q6_K rows of Q6_KP rows (gguf_q6k_planar) of k values."""
+    n, nb = planar.shape[0], k // 256
+    parts = [planar[:, o : o + nb * w].reshape(n, nb, w) for o, w in ((0, 128), (nb * 128, 64), (nb * 192, 16),
+                                                                       (nb * 208, 2))]
+    return torch.cat(parts, dim=2).reshape(n, nb * 210)
 
 
 def gguf_dequant(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
-    """FP16 [rows, k] of GGUF blocks rows (uint8 [rows, bytes per row] on the GPU, type kind) (seventy_gguf_dequant)."""
+    """FP16 [rows, k] of GGUF blocks rows (uint8 [rows, bytes per row] on the GPU, type kind) (seventy_gguf_dequant;
+    Q6_KP rows go back to Q6_K first)."""
+    if kind == "Q6_KP":
+        rows, kind = gguf_q6k_blocks(rows, k), "Q6_K"
     out = torch.empty(rows.shape[0], k, dtype=torch.float16, device=rows.device)
     check("gguf_dequant", lib().seventy_gguf_dequant(out.data_ptr(), rows.data_ptr(), rows.shape[0], k,
                                                      GGUF_TYPE_IDS[kind], _stream(rows)))
     return out
 
 
-GGUF_MMVQ_TYPE_IDS = GGUF_TYPE_IDS
+GGUF_MMVQ_TYPE_IDS = {k: v for k, v in GGUF_TYPE_IDS.items() if k != "Q6_KP"}
 
 
 def gguf_q8_1(x: torch.Tensor) -> torch.Tensor:
@@ -1114,6 +1136,22 @@ def gguf_gate_up(xq: torch.Tensor, gate: torch.Tensor, up: torch.Tensor, kind: s
         up_ptrs.data_ptr() if up_ptrs is not None else None, up.data_ptr(), gate.stride(0), order.data_ptr(),
         slot_expert.data_ptr(), slot_start.data_ptr(), slot_count.data_ptr(), num.data_ptr(), max_slots, _stream(xq)))
     return hq
+
+
+def gguf_gemv_swiglu(x: torch.Tensor, gate: torch.Tensor, up: torch.Tensor, kind: str, k: int, out: torch.Tensor,
+                     plan: tuple, row_div: int = 1, compact: int = 0) -> torch.Tensor:
+    """silu(x gate^T) * (x up^T) of a plan's experts in one launch of the exact kernel (seventy_gguf_gemv_swiglu):
+    gate and up uint8 [experts, n, bytes per row] of one GGUF type, out FP16 [pairs, n] (as gguf_gemv into the two
+    halves of one row, then silu_mul, bit for bit)."""
+    _expect(x, "x", torch.float16)
+    x = x.contiguous()
+    n = gate.shape[-2]
+    order, slot_expert, slot_start, slot_count, num, max_slots = plan
+    check("gguf_gemv_swiglu", lib().seventy_gguf_gemv_swiglu(
+        out.data_ptr(), out.stride(0), x.data_ptr(), row_div, k, n, 0, GGUF_TYPE_IDS[kind], None, gate.data_ptr(),
+        None, up.data_ptr(), gate.stride(0), order.data_ptr(), slot_expert.data_ptr(), slot_start.data_ptr(),
+        slot_count.data_ptr(), num.data_ptr(), max_slots, compact, _stream(x)))
+    return out
 
 
 def gguf_gemv_fits(kind: str, k: int) -> bool:

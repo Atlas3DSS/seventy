@@ -109,6 +109,9 @@ __device__ __forceinline__ void iq4_table(uint32_t (&t)[4]) {
 struct GQ4_K {
   static constexpr int kValues = 256, kBytes = 144, kSubs = 1;
   static constexpr bool kMin = true;
+  static constexpr int kGrid = 0;
+  static constexpr bool kMid = false;
+  static constexpr bool kPlanar = false;
   struct Lane {
     int p;
   };
@@ -136,7 +139,8 @@ struct GQ4_K {
     mn[0][0] = dm * ubyte_f(m & 0xff);
     mn[1][0] = dm * ubyte_f(m >> 8);
   }
-  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16]) {
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
     const uint32_t q[8] = {raw.q0.x, raw.q0.y, raw.q0.z, raw.q0.w, raw.q1.x, raw.q1.y, raw.q1.z, raw.q1.w};
     const uint32_t mask = r ? 0x00F000F0u : 0x000F000Fu;
 #pragma unroll
@@ -156,6 +160,9 @@ struct GQ4_K {
 struct GQ6_K {
   static constexpr int kValues = 256, kBytes = 210, kSubs = 2;
   static constexpr bool kMin = false;
+  static constexpr int kGrid = 0;
+  static constexpr bool kMid = true;
+  static constexpr bool kPlanar = false;
   struct Lane {
     int p, sh, base, idx;
   };
@@ -187,7 +194,8 @@ struct GQ6_K {
       mn[r][0] = mn[r][1] = 0.0f;
     }
   }
-  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16]) {
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
     const uint32_t bias = 0x64206420u;
 #pragma unroll
     for (int w = 0; w < 8; ++w) {
@@ -205,6 +213,49 @@ struct GQ6_K {
 };
 
 /*
+ * Q6_KP: Q6_K rows repacked at load into planes (seventy_gguf_q6k_planar): the ql bytes of the row's blocks (128 each),
+ * then their qh bytes (64 each), their scales (16 each) and their d (2 each), the row padded to 16 bytes. Same values;
+ * unit p of a block reads its 32 ql and 32 qh bytes with 16-byte loads. Decoded as Q6_K.
+ */
+struct GQ6_KP {
+  static constexpr int kValues = 256, kBytes = 210, kSubs = 2;
+  static constexpr bool kMin = false;
+  static constexpr int kGrid = 0;
+  static constexpr bool kMid = true;
+  static constexpr bool kPlanar = true;
+  using Lane = GQ6_K::Lane;
+  using Raw = GQ6_K::Raw;
+  static __host__ __device__ __forceinline__ int64_t row_bytes(int k) { return (k / 256 * 210 + 15) / 16 * 16; }
+  static __device__ __forceinline__ Lane lane(int p) { return GQ6_K::lane(p); }
+  static __device__ __forceinline__ int koff(int b, int r, const Lane &l) { return GQ6_K::koff(b, r, l); }
+  static __device__ __forceinline__ Raw load(const uint8_t *row, int b, const Lane &l, int nb) {
+    Raw raw;
+    const uint4 *ql = reinterpret_cast<const uint4 *>(row + b * 128 + 32 * l.p);
+    const uint4 *qh = reinterpret_cast<const uint4 *>(row + nb * 128 + b * 64 + 32 * (l.p >> 1));
+    const uint4 a0 = __ldg(ql), a1 = __ldg(ql + 1), h0 = __ldg(qh), h1 = __ldg(qh + 1);
+    const uint32_t lw[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w};
+    const uint32_t hw[8] = {h0.x, h0.y, h0.z, h0.w, h1.x, h1.y, h1.z, h1.w};
+#pragma unroll
+    for (int w = 0; w < 8; ++w) {
+      raw.ql[w] = lw[w];
+      raw.qh[w] = hw[w];
+    }
+    const uint8_t *sc = row + nb * 192 + b * 16;
+    raw.sc0 = __ldg(reinterpret_cast<const uint16_t *>(sc + l.idx));
+    raw.sc1 = __ldg(reinterpret_cast<const uint16_t *>(sc + l.idx + 4));
+    raw.d = __ldg(reinterpret_cast<const uint16_t *>(row + nb * 208 + 2 * b));
+    return raw;
+  }
+  static __device__ __forceinline__ void scales(const Raw &raw, const Lane &l, float (&s)[2][2], float (&mn)[2][2]) {
+    GQ6_K::scales(raw, l, s, mn);
+  }
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
+    GQ6_K::decode(raw, l, r, a, grid);
+  }
+};
+
+/*
  * Q5_K: 256 values in 176 bytes (d, dmin, 12 bytes of scales and mins as Q4_K, 32 bytes of the fifth bits qh, 128 of
  * 4-bit values). Unit p: qs bytes 32 p .. 32 p + 31 and all of qh; run 0 = low halves + qh bit 2 p, run 1 = high
  * halves + qh bit 2 p + 1 (taken as 16 q, the scale divided by 16).
@@ -212,6 +263,9 @@ struct GQ6_K {
 struct GQ5_K {
   static constexpr int kValues = 256, kBytes = 176, kSubs = 1;
   static constexpr bool kMin = true;
+  static constexpr int kGrid = 0;
+  static constexpr bool kMid = true;
+  static constexpr bool kPlanar = false;
   struct Lane {
     int p;
   };
@@ -228,7 +282,8 @@ struct GQ5_K {
     const GQ4_K::Raw r4{raw.hdr, raw.q0, raw.q1};
     GQ4_K::scales(r4, GQ4_K::Lane{l.p}, s, mn);
   }
-  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16]) {
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
     const uint32_t q[8] = {raw.q0.x, raw.q0.y, raw.q0.z, raw.q0.w, raw.q1.x, raw.q1.y, raw.q1.z, raw.q1.w};
     const uint32_t h[8] = {raw.h0.x, raw.h0.y, raw.h0.z, raw.h0.w, raw.h1.x, raw.h1.y, raw.h1.z, raw.h1.w};
     const int sh = 2 * l.p + r;
@@ -252,6 +307,9 @@ struct GQ5_K {
 struct GQ8_0 {
   static constexpr int kValues = 32, kBytes = 34, kSubs = 1;
   static constexpr bool kMin = false;
+  static constexpr int kGrid = 0;
+  static constexpr bool kMid = false;
+  static constexpr bool kPlanar = false;
   struct Lane {
     int p;
   };
@@ -278,7 +336,8 @@ struct GQ8_0 {
       mn[r][0] = 0.0f;
     }
   }
-  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16]) {
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
 #pragma unroll
     for (int w = 0; w < 8; ++w) i8x4_h2(raw.q[r][w], a[2 * w], a[2 * w + 1]);
   }
@@ -289,6 +348,9 @@ struct GQ8_0 {
 struct GIQ4_NL {
   static constexpr int kValues = 32, kBytes = 18, kSubs = 1;
   static constexpr bool kMin = false;
+  static constexpr int kGrid = 0;
+  static constexpr bool kMid = false;
+  static constexpr bool kPlanar = false;
   struct Lane {
     int p;
     uint32_t t[4];
@@ -320,7 +382,8 @@ struct GIQ4_NL {
       mn[r][0] = 0.0f;
     }
   }
-  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16]) {
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
 #pragma unroll
     for (int w = 0; w < 4; ++w) {
       const uint2 v = table16(raw.q[r][w], l.t);
@@ -335,6 +398,9 @@ struct GIQ4_NL {
 struct GIQ4_XS {
   static constexpr int kValues = 256, kBytes = 136, kSubs = 1;
   static constexpr bool kMin = false;
+  static constexpr int kGrid = 0;
+  static constexpr bool kMid = false;
+  static constexpr bool kPlanar = false;
   struct Lane {
     int p;
     uint32_t t[4];
@@ -368,7 +434,8 @@ struct GIQ4_XS {
       mn[r][0] = 0.0f;
     }
   }
-  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16]) {
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
     const uint32_t q[4] = {raw.q[2 * r].x, raw.q[2 * r].y, raw.q[2 * r + 1].x, raw.q[2 * r + 1].y};
 #pragma unroll
     for (int w = 0; w < 4; ++w) {
@@ -385,6 +452,12 @@ struct GIQ4_XS {
 struct GIQ2_S {
   static constexpr int kValues = 256, kBytes = 82, kSubs = 2;
   static constexpr bool kMin = false;
+  static constexpr int kGrid = 2048;
+  static constexpr bool kMid = true;
+  static constexpr bool kPlanar = false;
+  static __device__ __forceinline__ const uint32_t *grid_src() {
+    return reinterpret_cast<const uint32_t *>(gguf::kIq2sGrid);
+  }
   struct Lane {
     int p;
   };
@@ -414,15 +487,16 @@ struct GIQ2_S {
       mn[r][0] = mn[r][1] = 0.0f;
     }
   }
-  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16]) {
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
     const uint32_t qh = (raw.qh >> (8 * r)) & 0xff;
 #pragma unroll
     for (int g = 0; g < 4; ++g) {
       const uint32_t idx = ((raw.idx[r] >> (8 * g)) & 0xff) | (((qh >> (2 * g)) & 3) << 8);
-      const uint2 grid = __ldg(reinterpret_cast<const uint2 *>(gguf::kIq2sGrid + idx));
+      const uint2 gv = *reinterpret_cast<const uint2 *>(grid + 2 * idx);
       const uint32_t sg = (raw.sg[r] >> (8 * g)) & 0xff;
-      i8x4_h2(signed_bytes(grid.x, sg), a[4 * g], a[4 * g + 1]);
-      i8x4_h2(signed_bytes(grid.y, sg >> 4), a[4 * g + 2], a[4 * g + 3]);
+      i8x4_h2(signed_bytes(gv.x, sg), a[4 * g], a[4 * g + 1]);
+      i8x4_h2(signed_bytes(gv.y, sg >> 4), a[4 * g + 2], a[4 * g + 3]);
     }
   }
 };
@@ -432,6 +506,12 @@ struct GIQ2_S {
 struct GIQ3_XXS {
   static constexpr int kValues = 256, kBytes = 98, kSubs = 1;
   static constexpr bool kMin = false;
+  static constexpr int kGrid = 256;
+  static constexpr bool kMid = true;
+  static constexpr bool kPlanar = false;
+  static __device__ __forceinline__ const uint32_t *grid_src() {
+    return reinterpret_cast<const uint32_t *>(gguf::kIq3xxsGrid);
+  }
   struct Lane {
     int p;
   };
@@ -457,14 +537,15 @@ struct GIQ3_XXS {
       mn[r][0] = 0.0f;
     }
   }
-  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16]) {
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
 #pragma unroll
     for (int g = 0; g < 4; ++g) {
       const uint32_t sg = ksigns((raw.aux[r] >> (7 * g)) & 127);
       const uint32_t word = raw.q[2 * r + (g >> 1)] >> (16 * (g & 1));
       const uint32_t i0 = word & 0xff, i1 = (word >> 8) & 0xff;
-      i8x4_h2(signed_bytes(__ldg(gguf::kIq3xxsGrid + i0), sg), a[4 * g], a[4 * g + 1]);
-      i8x4_h2(signed_bytes(__ldg(gguf::kIq3xxsGrid + i1), sg >> 4), a[4 * g + 2], a[4 * g + 3]);
+      i8x4_h2(signed_bytes(grid[i0], sg), a[4 * g], a[4 * g + 1]);
+      i8x4_h2(signed_bytes(grid[i1], sg >> 4), a[4 * g + 2], a[4 * g + 3]);
     }
   }
 };
@@ -474,6 +555,12 @@ struct GIQ3_XXS {
 struct GIQ3_S {
   static constexpr int kValues = 256, kBytes = 110, kSubs = 1;
   static constexpr bool kMin = false;
+  static constexpr int kGrid = 512;
+  static constexpr bool kMid = true;
+  static constexpr bool kPlanar = false;
+  static __device__ __forceinline__ const uint32_t *grid_src() {
+    return reinterpret_cast<const uint32_t *>(gguf::kIq3sGrid);
+  }
   struct Lane {
     int p;
   };
@@ -501,7 +588,8 @@ struct GIQ3_S {
       mn[r][0] = 0.0f;
     }
   }
-  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16]) {
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
     const uint32_t qh = (raw.qh >> (8 * r)) & 0xff;
 #pragma unroll
     for (int g = 0; g < 4; ++g) {
@@ -509,8 +597,8 @@ struct GIQ3_S {
       const uint32_t i0 = (word & 0xff) | (((qh >> (2 * g)) & 1) << 8);
       const uint32_t i1 = ((word >> 8) & 0xff) | (((qh >> (2 * g + 1)) & 1) << 8);
       const uint32_t sg = (raw.sg[r] >> (8 * g)) & 0xff;
-      i8x4_h2(signed_bytes(__ldg(gguf::kIq3sGrid + i0), sg), a[4 * g], a[4 * g + 1]);
-      i8x4_h2(signed_bytes(__ldg(gguf::kIq3sGrid + i1), sg >> 4), a[4 * g + 2], a[4 * g + 3]);
+      i8x4_h2(signed_bytes(grid[i0], sg), a[4 * g], a[4 * g + 1]);
+      i8x4_h2(signed_bytes(grid[i1], sg >> 4), a[4 * g + 2], a[4 * g + 3]);
     }
   }
 };
@@ -520,6 +608,9 @@ struct GIQ3_S {
 struct GQ2_0 {
   static constexpr int kValues = 64, kBytes = 18, kSubs = 1;
   static constexpr bool kMin = false;
+  static constexpr int kGrid = 0;
+  static constexpr bool kMid = false;
+  static constexpr bool kPlanar = false;
   struct Lane {
     int p;
   };
@@ -540,7 +631,8 @@ struct GQ2_0 {
     s[0][0] = s[1][0] = h2f(raw.d);
     mn[0][0] = mn[1][0] = 0.0f;
   }
-  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16]) {
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
     const uint32_t bias = 0x64016401u;
 #pragma unroll
     for (int w = 0; w < 2; ++w)
@@ -552,6 +644,25 @@ struct GQ2_0 {
       }
   }
 };
+
+
+template <class F>
+__host__ __device__ __forceinline__ int64_t format_row_bytes(int k) {
+  if constexpr (F::kPlanar) {
+    return F::row_bytes(k);
+  } else {
+    return static_cast<int64_t>(k / F::kValues) * F::kBytes;
+  }
+}
+
+template <class F>
+__device__ __forceinline__ typename F::Raw format_load(const uint8_t *row, int b, const typename F::Lane &l, int k) {
+  if constexpr (F::kPlanar) {
+    return F::load(row, b, l, k / 256);
+  } else {
+    return F::load(row, b, l);
+  }
+}
 
 __device__ __forceinline__ void mma_zero(float (&c)[8], uint32_t a0, uint32_t a1, uint32_t b0, uint32_t b1) {
   const float z = 0.0f;
@@ -570,31 +681,39 @@ __device__ __forceinline__ void mma_run(float (&c)[8], const uint32_t *a, const 
   for (int q = 1; q < Q; ++q) mma_m8n8k4(c, a[2 * q], a[2 * q + 1], b[2 * q], b[2 * q + 1]);
 }
 
-template <class F, int NT, int R, bool kStage, bool kTail, int W, bool kPre>
-__global__ void __launch_bounds__(W * 32) gguf_gemv_kernel(
+template <class F, int NT, int R, bool kStage, bool kTail, int W, bool kPre, int G = 1, bool kDual = false>
+__global__ void __launch_bounds__(W * G * 32) gguf_gemv_kernel(
     void *out, int out_ld, const half *x, int row_div, int k, int n, int cols, const uint8_t *const *wptrs,
     const uint8_t *wbase, int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
     const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots, const float *pair_weight,
-    int compact, int load_only) {
+    int compact, int load_only, const uint8_t *const *wptrs2 = nullptr, const uint8_t *wbase2 = nullptr) {
   constexpr int S = F::kSubs, kQ = 8 / S;
-  __shared__ float part[W - 1][8][R * NT * 8];
-  const int slot = blockIdx.y;
+  __shared__ float part[G][W > 1 ? W - 1 : 1][8][R * NT * 8];
+  const int live = order != nullptr ? *num_slots : 1;
+  if (blockIdx.y >= live) return;
+  const int lane = threadIdx.x & 31, warp = (threadIdx.x >> 5) % W, gi = (threadIdx.x >> 5) / W;
+  const int p = (lane >> 2) & 3, i = (lane & 3) + 4 * (lane >> 4);
+  const int ra = (i & 1) + 4 * (i >> 2);
+  const int src0 = (ra & 3) + 4 * p + 16 * (ra >> 2), src1 = ((ra + 2) & 3) + 4 * p + 16 * ((ra + 2) >> 2);
+  __shared__ uint32_t grid_s[F::kGrid > 0 ? F::kGrid : 1];
+  if constexpr (F::kGrid > 0) {
+    const uint32_t *src = F::grid_src();
+    for (int v = threadIdx.x; v < F::kGrid; v += blockDim.x) grid_s[v] = __ldg(src + v);
+    __syncthreads();
+  }
+  const typename F::Lane L = F::lane(p);
+  extern __shared__ uint4 staged[];
+  for (int slot = blockIdx.y; slot < live; slot += gridDim.y) {
   int e = 0, start = 0, m = cols;
   if (order != nullptr) {
-    if (slot >= *num_slots) return;
     e = slot_expert[slot];
     start = slot_start[slot];
     m = min(slot_count[slot], 8 * NT);
   }
-  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-  const int p = (lane >> 2) & 3, i = (lane & 3) + 4 * (lane >> 4);
-  const int ra = (i & 1) + 4 * (i >> 2);
-  const int src0 = (ra & 3) + 4 * p + 16 * (ra >> 2), src1 = ((ra + 2) & 3) + 4 * p + 16 * ((ra + 2) >> 2);
-  extern __shared__ uint4 staged[];
   const half *xr[NT];
   if (kStage) {
     const int words = k / 8;
-    for (int c = warp; c < m; c += W) {
+    for (int c = threadIdx.x >> 5; c < m; c += W * G) {
       const int xrow = order == nullptr ? c : (compact & 1) ? start + c : order[start + c] / row_div;
       const uint4 *src = reinterpret_cast<const uint4 *>(x + static_cast<int64_t>(xrow) * k);
       for (int v = lane; v < words; v += 32) staged[c * (words + 1) + v] = __ldg(src + v);
@@ -611,15 +730,22 @@ __global__ void __launch_bounds__(W * 32) gguf_gemv_kernel(
     }
   }
   const int steps = (k + 255) / 256;
-  const int64_t row_bytes = static_cast<int64_t>(k / F::kValues) * F::kBytes;
+  const int64_t row_bytes = format_row_bytes<F>(k);
   const uint8_t *w = order == nullptr      ? wbase
                      : wptrs != nullptr ? wptrs[e]
                                         : wbase + static_cast<int64_t>(e) * w_stride;
-  const int row0 = blockIdx.x * 8 * R;
+  const int row0 = (blockIdx.x * G + gi) * 8 * (kDual ? 1 : R);
   const uint8_t *rows[R];
+  if constexpr (kDual) {
+    const uint8_t *w2 = order == nullptr      ? wbase2
+                        : wptrs2 != nullptr ? wptrs2[e]
+                                            : wbase2 + static_cast<int64_t>(e) * w_stride;
+    rows[0] = w + static_cast<int64_t>(min(row0 + i, n - 1)) * row_bytes;
+    rows[R - 1] = w2 + static_cast<int64_t>(min(row0 + i, n - 1)) * row_bytes;
+  } else {
 #pragma unroll
-  for (int g = 0; g < R; ++g) rows[g] = w + static_cast<int64_t>(min(row0 + 8 * g + i, n - 1)) * row_bytes;
-  const typename F::Lane L = F::lane(p);
+    for (int g = 0; g < R; ++g) rows[g] = w + static_cast<int64_t>(min(row0 + 8 * g + i, n - 1)) * row_bytes;
+  }
   float tot[R][NT][8];
 #pragma unroll
   for (int g = 0; g < R; ++g)
@@ -630,7 +756,7 @@ __global__ void __launch_bounds__(W * 32) gguf_gemv_kernel(
   typename F::Raw ahead[R];
   if (kPre && warp < steps) {
 #pragma unroll
-    for (int g = 0; g < R; ++g) ahead[g] = F::load(rows[g], warp, L);
+    for (int g = 0; g < R; ++g) ahead[g] = format_load<F>(rows[g], warp, L, k);
   }
   for (int bs = warp; bs < steps; bs += W) {
     const bool ok = !kTail || 256 * bs + 64 * p < k;
@@ -642,11 +768,11 @@ __global__ void __launch_bounds__(W * 32) gguf_gemv_kernel(
       for (int g = 0; g < R; ++g) raw[g] = ahead[g];
       if (bs + W < steps) {
 #pragma unroll
-        for (int g = 0; g < R; ++g) ahead[g] = F::load(rows[g], bs + W, L);
+        for (int g = 0; g < R; ++g) ahead[g] = format_load<F>(rows[g], bs + W, L, k);
       }
     } else {
 #pragma unroll
-      for (int g = 0; g < R; ++g) raw[g] = F::load(rows[g], b, LL);
+      for (int g = 0; g < R; ++g) raw[g] = format_load<F>(rows[g], b, LL, k);
     }
     if (load_only) {
 #pragma unroll
@@ -712,7 +838,7 @@ __global__ void __launch_bounds__(W * 32) gguf_gemv_kernel(
 #pragma unroll
       for (int g = 0; g < R; ++g) {
         uint32_t a[16];
-        F::decode(raw[g], LL, r, a);
+        F::decode(raw[g], LL, r, a, grid_s);
 #pragma unroll
         for (int t = 0; t < NT; ++t)
 #pragma unroll
@@ -741,16 +867,35 @@ __global__ void __launch_bounds__(W * 32) gguf_gemv_kernel(
         tot[g][t][j] += __shfl_xor_sync(0xffffffffu, tot[g][t][j], 4);
         tot[g][t][j] += __shfl_xor_sync(0xffffffffu, tot[g][t][j], 8);
       }
-  if (warp > 0 && p == 0) {
+  if (W > 1 && warp > 0 && p == 0) {
 #pragma unroll
     for (int g = 0; g < R; ++g)
 #pragma unroll
       for (int t = 0; t < NT; ++t)
 #pragma unroll
-        for (int j = 0; j < 8; ++j) part[warp - 1][i][(g * NT + t) * 8 + j] = tot[g][t][j];
+        for (int j = 0; j < 8; ++j) part[gi][warp - 1][i][(g * NT + t) * 8 + j] = tot[g][t][j];
   }
-  __syncthreads();
-  if (warp > 0 || p != 0) return;
+  if (W > 1) __syncthreads();
+  if (kDual && warp == 0 && p == 0) {
+#pragma unroll
+    for (int t = 0; t < NT; ++t)
+#pragma unroll
+      for (int j = 0; j < 8; ++j) {
+        float gv = tot[0][t][j], uv = tot[R - 1][t][j];
+        for (int q = 0; q < W - 1; ++q) {
+          gv += part[gi][q][i][(0 * NT + t) * 8 + j];
+          uv += part[gi][q][i][((R - 1) * NT + t) * 8 + j];
+        }
+        const int wr = row0 + ra + 2 * ((j >> 1) & 1);
+        const int c = 8 * t + (j & 1) + 2 * ((i >> 1) & 1) + 4 * (j >> 2);
+        if (wr >= n || c >= m) continue;
+        const int pr = order == nullptr ? c : order[start + c];
+        const int64_t orow = order == nullptr ? c : (compact & 2) ? start + c : pr;
+        const float g16 = __half2float(__float2half_rn(gv)), u16 = __half2float(__float2half_rn(uv));
+        static_cast<half *>(out)[orow * out_ld + wr] = __float2half_rn(g16 / (1.0f + expf(-g16)) * u16);
+      }
+  }
+  if (!kDual && warp == 0 && p == 0) {
 #pragma unroll
   for (int g = 0; g < R; ++g)
 #pragma unroll
@@ -759,7 +904,7 @@ __global__ void __launch_bounds__(W * 32) gguf_gemv_kernel(
       for (int j = 0; j < 8; ++j) {
         float v = tot[g][t][j];
 #pragma unroll
-        for (int q = 0; q < W - 1; ++q) v += part[q][i][(g * NT + t) * 8 + j];
+        for (int q = 0; q < W - 1; ++q) v += part[gi][q][i][(g * NT + t) * 8 + j];
         const int wr = row0 + 8 * g + ra + 2 * ((j >> 1) & 1);
         const int c = 8 * t + (j & 1) + 2 * ((i >> 1) & 1) + 4 * (j >> 2);
         if (wr >= n || c >= m) continue;
@@ -772,6 +917,9 @@ __global__ void __launch_bounds__(W * 32) gguf_gemv_kernel(
         else
           static_cast<half *>(out)[orow * out_ld + wr] = __float2half_rn(v);
       }
+  }
+  __syncthreads();
+  }
 }
 
 template <class F>
@@ -786,6 +934,7 @@ int gemv_dispatch(int type, Fn &&f) {
     case 12: f(GQ4_K{}); return SEVENTY_OK;
     case 13: f(GQ5_K{}); return SEVENTY_OK;
     case 14: f(GQ6_K{}); return SEVENTY_OK;
+    case 114: f(GQ6_KP{}); return SEVENTY_OK;
     case 18: f(GIQ3_XXS{}); return SEVENTY_OK;
     case 20: f(GIQ4_NL{}); return SEVENTY_OK;
     case 21: f(GIQ3_S{}); return SEVENTY_OK;
@@ -835,9 +984,27 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
     const bool stage = g_tune[2] ? g_tune[2] > 0 && !planned && stage_bytes <= 40 * 1024
                                  : !planned && cols >= 2 && cols <= 4 && stage_bytes <= 24 * 1024;
     (void)g_tune[3];
+    const int slot_blocks = g_tune[5] > 0 ? g_tune[5] : 8;
+    const bool tail = F::kValues < 256 && k % 256;
+    const bool short_rows = g_tune[6] ? g_tune[6] == 1 : (k + 255) / 256 <= 4 && !stage;
+    const bool mid_rows = !short_rows && !stage && !tail && (g_tune[6] ? g_tune[6] == 2 : F::kMid);
+    const int groups = short_rows ? 4 : mid_rows ? 2 : 1;
+    const dim3 grid(((n + 7) / 8 + groups - 1) / groups, planned ? min(max_slots, slot_blocks) : 1);
 #define SEVENTY_LAUNCH(NT, ST, PRE)                                                                                 \
   do {                                                                                                              \
-    if (F::kValues < 256 && k % 256)                                                                                \
+    if (short_rows && F::kValues < 256 && k % 256)                                                                  \
+      gguf_gemv_kernel<F, NT, 1, false, F::kValues < 256, 1, false, 4><<<grid, 128, 0, stream>>>(                     \
+          out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
+          num_slots, pair_weight, compact, g_tune[4]);                                                               \
+    else if (short_rows)                                                                                            \
+      gguf_gemv_kernel<F, NT, 1, false, false, 1, false, 4><<<grid, 128, 0, stream>>>(                                \
+          out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
+          num_slots, pair_weight, compact, g_tune[4]);                                                               \
+    else if (mid_rows)                                                                                              \
+      gguf_gemv_kernel<F, NT, 1, false, false, 2, false, 2><<<grid, 128, 0, stream>>>(                                \
+          out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
+          num_slots, pair_weight, compact, g_tune[4]);                                                               \
+    else if (F::kValues < 256 && k % 256)                                                                           \
       gguf_gemv_kernel<F, NT, 1, ST, F::kValues < 256, 4, false><<<grid, 128, ST ? stage_bytes : 0, stream>>>(        \
           out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
           num_slots, pair_weight, compact, g_tune[4]);                                                               \
@@ -846,7 +1013,6 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
           out, out_ld, xh, row_div, k, n, cols, wp, wb, w_stride, order, slot_expert, slot_start, slot_count,        \
           num_slots, pair_weight, compact, g_tune[4]);                                                               \
   } while (0)
-    const dim3 grid((n + 7) / 8, planned ? max_slots : 1);
     const int pre = g_tune[1];
     if (c <= 8) {
       if (stage && pre)
@@ -863,6 +1029,58 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
       SEVENTY_LAUNCH(4, false, false);
     }
 #undef SEVENTY_LAUNCH
+  });
+  if (code != SEVENTY_OK || bad) return SEVENTY_ERR_INVALID_ARGUMENT;
+  return launch_status();
+}
+
+SEVENTY_API int seventy_gguf_gemv_swiglu(void *out, int out_ld, const void *x, int row_div, int k, int n, int cols,
+                                         int type, const void *gptrs, const void *gbase, const void *uptrs,
+                                         const void *ubase, int64_t w_stride, const int32_t *order,
+                                         const int32_t *slot_expert, const int32_t *slot_start,
+                                         const int32_t *slot_count, const int32_t *num_slots, int max_slots,
+                                         int compact, cudaStream_t stream) {
+  using namespace seventy;
+  const bool planned = order != nullptr;
+  if (out == nullptr || x == nullptr || (gptrs == nullptr && gbase == nullptr) || (uptrs == nullptr && ubase == nullptr) ||
+      k <= 0 || n <= 0 || row_div < 1 || out_ld < n || (planned && max_slots < 1) ||
+      (!planned && (cols < 1 || cols > 8 || gbase == nullptr || ubase == nullptr)))
+    return SEVENTY_ERR_INVALID_ARGUMENT;
+  if (!aligned(x, 16) || (k % 8)) return SEVENTY_ERR_MISALIGNED;
+  int bad = 0;
+  const int code = gemv_dispatch(type, [&](auto f) {
+    using F = decltype(f);
+    if (!fits<F>(k) || (F::kBytes % 16 == 0 && ((gbase != nullptr && !aligned(gbase, 16)) ||
+                                                (ubase != nullptr && !aligned(ubase, 16))))) {
+      bad = 1;
+      return;
+    }
+    const auto *gp = static_cast<const uint8_t *const *>(gptrs);
+    const auto *gb = static_cast<const uint8_t *>(gbase);
+    const auto *up = static_cast<const uint8_t *const *>(uptrs);
+    const auto *ub = static_cast<const uint8_t *>(ubase);
+    const auto *xh = static_cast<const half *>(x);
+    const int slot_blocks = g_tune[5] > 0 ? g_tune[5] : 8;
+    const bool tail = F::kValues < 256 && k % 256;
+    const bool short_rows = (k + 255) / 256 <= 4;
+    const int groups = short_rows ? 4 : 2;
+    const dim3 grid(((n + 7) / 8 + groups - 1) / groups, planned ? min(max_slots, slot_blocks) : 1);
+    if (short_rows && tail)
+      gguf_gemv_kernel<F, 1, 2, false, F::kValues < 256, 1, false, 4, true><<<grid, 128, 0, stream>>>(
+          out, out_ld, xh, row_div, k, n, cols, gp, gb, w_stride, order, slot_expert, slot_start, slot_count,
+          num_slots, nullptr, compact, 0, up, ub);
+    else if (short_rows)
+      gguf_gemv_kernel<F, 1, 2, false, false, 1, false, 4, true><<<grid, 128, 0, stream>>>(
+          out, out_ld, xh, row_div, k, n, cols, gp, gb, w_stride, order, slot_expert, slot_start, slot_count,
+          num_slots, nullptr, compact, 0, up, ub);
+    else if (tail)
+      gguf_gemv_kernel<F, 1, 2, false, F::kValues < 256, 2, false, 2, true><<<grid, 128, 0, stream>>>(
+          out, out_ld, xh, row_div, k, n, cols, gp, gb, w_stride, order, slot_expert, slot_start, slot_count,
+          num_slots, nullptr, compact, 0, up, ub);
+    else
+      gguf_gemv_kernel<F, 1, 2, false, false, 2, false, 2, true><<<grid, 128, 0, stream>>>(
+          out, out_ld, xh, row_div, k, n, cols, gp, gb, w_stride, order, slot_expert, slot_start, slot_count,
+          num_slots, nullptr, compact, 0, up, ub);
   });
   if (code != SEVENTY_OK || bad) return SEVENTY_ERR_INVALID_ARGUMENT;
   return launch_status();
