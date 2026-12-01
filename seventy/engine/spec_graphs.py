@@ -179,10 +179,18 @@ class SpecGraphs:
         stash: dict = {}
         (pred, vals, idx), cap = self.model.forward(step, self.cache, capture=self.layers, stash=stash, top=KMAX)
         k = v - 1
-        n, new = device_accept_top(pred.view(b, v), vals.view(b, v, -1), idx.view(b, v, -1), tokens[:, 1:],
-                                   x["q"][:, :k], x["cand"][:, :k], x["temp"], x["top_k"], x["top_p"], x["min_p"],
-                                   x["u_accept"][:, :k], x["u_residual"][:, :v])
-        n = cut_at_stops(n, new, x["stop"], x["limit"])
+        if k >= 1 and vals.shape[-1] == KMAX and os.environ.get("SEVENTY_SPEC_ACCEPT") != "torch":
+            from ..ops import kernels
+
+            n, new = kernels.spec_accept(pred.view(b, v), vals.view(b, v, -1), idx.view(b, v, -1), tokens[:, 1:],
+                                         x["q"][:, :k], x["cand"][:, :k], x["temp"], x["top_k"], x["top_p"],
+                                         x["min_p"], x["u_accept"][:, :k], x["u_residual"][:, :v], x["stop"],
+                                         x["limit"])
+        else:
+            n, new = device_accept_top(pred.view(b, v), vals.view(b, v, -1), idx.view(b, v, -1), tokens[:, 1:],
+                                       x["q"][:, :k], x["cand"][:, :k], x["temp"], x["top_k"], x["top_p"],
+                                       x["min_p"], x["u_accept"][:, :k], x["u_residual"][:, :v])
+            n = cut_at_stops(n, new, x["stop"], x["limit"])
         self.model.commit(step, self.cache, stash, (n + 1).int())
         out = self.drafter.run(new.reshape(-1), cap[self.layers[0]], step, self.cache)
         h = out[torch.arange(b, device=dev) * v + n]
