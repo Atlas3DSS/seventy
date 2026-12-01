@@ -72,7 +72,7 @@ def machine(run: dict) -> tuple:
 
 
 def key(run: dict) -> str:
-    """The model's short name of a run (results files before 2.0.0 have none: the 27B model)."""
+    """The model's short name of a run (results files before 1.3.0 have none: the 27B model)."""
     return run.get("key", "27b")
 
 
