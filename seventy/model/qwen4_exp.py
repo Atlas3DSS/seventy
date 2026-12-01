@@ -48,14 +48,18 @@ def _grouped_norm_weight(ckpt: Checkpoint, name: str, device) -> torch.Tensor:
     return (ckpt.tensor(name).float() + 1.0).to(device)
 
 
+def kernels_hc_rows() -> int:
+    """Most rows of the fused hyper-connection kernels (kernels.HC_ROWS)."""
+    from ..ops import kernels
+
+    return kernels.HC_ROWS
+
+
 def grouped_rms_norm(x: torch.Tensor, weight: torch.Tensor, group: int, eps: float) -> torch.Tensor:
     """RMS norm of each group of `group` values of x [T, n], times weight [n] (already 1 + w), in FP32."""
     f = x.float().view(x.shape[0], -1, group)
     f = f * torch.rsqrt(f.pow(2).mean(-1, keepdim=True) + eps)
     return f.view(x.shape[0], -1) * weight
-
-
-HC_FUSED_ROWS = int(os.environ.get("SEVENTY_HC_FUSED_ROWS", "2"))
 
 
 class HyperConnection:
@@ -70,15 +74,12 @@ class HyperConnection:
         self.rank = self.down.dense.shape[0]
         self.packed = None
         if torch.device(device).type == "cuda" and dtype == torch.float16:
-            from ..ops.kernels import DenseWeight
-
             first = torch.cat([self.down.dense] + ([self.inject.dense] if combine else []))
             self.used = first.shape[0]
             pad = -first.shape[0] % 8
             if pad:
                 first = torch.cat((first, first.new_zeros(pad, first.shape[1])))
-            self.packed = (DenseWeight(first.half()), DenseWeight(self.up.dense.half()))
-            self.counter = torch.zeros(1, dtype=torch.int32, device=device)
+            self.packed = (first.half().contiguous(), self.up.dense.half().contiguous())
             self.down.dense = self.up.dense = None
             if self.inject is not None:
                 self.inject.dense = None
@@ -86,35 +87,25 @@ class HyperConnection:
 
     def __call__(self, h: torch.Tensor):
         """(block input [T, hidden] (FP16 on the GPU, FP32 on the CPU), injection weights [T, hc] FP32 or None) of the
-        streams h [T, hc x hidden] FP32. On the GPU: seventy_hc_norm, then for 1 or 2 rows the two products with the
-        act and combine steps in two launches (seventy_hc_down, seventy_hc_up_combine); up to 64 rows the dense GEMM
-        kernel, else cuBLAS tensor cores, between seventy_hc_act and seventy_hc_combine; FP16 weights and FP32 sums.
+        streams h [T, hc x hidden] FP32. On the GPU (FP16 row-major weights, FP32 sums): for 1 to kernels.HC_ROWS rows
+        all of it in two launches with FP32 activations (seventy_hc_down, seventy_hc_up_combine); else seventy_hc_norm,
+        then cuBLAS tensor cores between seventy_hc_act and seventy_hc_combine.
         The first product's weight (the mix and injection rows) has zero rows up to a multiple of 8, so that cuBLAS
         takes its aligned kernels."""
-        if self.packed is not None and 0 < h.shape[0] <= HC_FUSED_ROWS:
+        if self.packed is not None and 0 < h.shape[0] <= kernels_hc_rows():
             from ..ops import kernels
 
             first, up = self.packed
-            n = kernels.hc_norm(h, self.norm, self.hc, self.eps)
-            s, inject = kernels.hc_down(n, first, self.used, self.rank, self.hc, self.counter)
-            return kernels.hc_up_combine(s, up, n, self.hc), inject
-        if self.packed is not None and 0 < h.shape[0] <= 64:
-            from ..ops import kernels
-
-            first, up = self.packed
-            n = kernels.hc_norm(h, self.norm, self.hc, self.eps)
-            d = kernels.dense_gemm(n, first)
-            s, inject = kernels.hc_act(d, self.rank, self.hc, self.inject is not None)
-            u = kernels.dense_gemm(s, up)
-            return kernels.hc_combine(u, n, self.hc), inject
+            s, inject, rs = kernels.hc_down(h, self.norm, first, self.used, self.rank, self.hc, self.eps)
+            return kernels.hc_up_combine(s, up, h, self.norm, rs, self.hc), inject
         if self.packed is not None:
             from ..ops import kernels
 
             first, up = self.packed
             n = kernels.hc_norm(h, self.norm, self.hc, self.eps)
-            d = torch.mm(n, kernels.dense_unpack(first).T, out_dtype=torch.float32)
+            d = torch.mm(n, first.T, out_dtype=torch.float32)
             s, inject = kernels.hc_act(d, self.rank, self.hc, self.inject is not None)
-            u = torch.mm(s, kernels.dense_unpack(up).T, out_dtype=torch.float32)
+            u = torch.mm(s, up.T, out_dtype=torch.float32)
             return kernels.hc_combine(u, n, self.hc), inject
         n = grouped_rms_norm(h, self.norm, self.hidden, self.eps)
         mix = torch.sigmoid(F.linear(F.silu(F.linear(n, self.down.dense) / self.hc), self.up.dense))

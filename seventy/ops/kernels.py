@@ -1334,33 +1334,43 @@ def hc_combine(u: torch.Tensor, n: torch.Tensor, hc: int) -> torch.Tensor:
     return x
 
 
-def hc_down(n: torch.Tensor, first: "DenseWeight", c_used: int, rank: int, hc: int, counter: torch.Tensor,
-            chunks: int = 0) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """hc_act of n FP16 [rows, k] (1 or 2 rows) times the first c_used rows of first, in one launch
-    (seventy_hc_down; counter: an int32 [1] tensor of zero that the call leaves at zero)."""
-    _expect(n, "n", torch.float16)
-    n = n.contiguous()
-    rows, k = n.shape
-    cp = first.n_padded
-    chunks = chunks or k // 512
-    part = torch.empty(chunks, rows, cp, dtype=torch.float32, device=n.device)
-    out = torch.empty(rows, rank, dtype=torch.float16, device=n.device)
-    w = torch.empty(rows, hc, dtype=torch.float32, device=n.device) if c_used > rank else None
-    check("hc_down", lib().seventy_hc_down(part.data_ptr(), out.data_ptr(), w.data_ptr() if w is not None else None,
-                                           counter.data_ptr(), n.data_ptr(), first.wpk.data_ptr(), rows, k, chunks, cp,
-                                           c_used, rank, hc, _stream(n)))
-    return out, w
+HC_ROWS = 3
+"""Most rows the model sends to hc_down and hc_up_combine (they take up to 8): above it cuBLAS is faster (measured
+with cold weights on the V100)."""
 
 
-def hc_up_combine(s: torch.Tensor, up: "DenseWeight", n: torch.Tensor, hc: int) -> torch.Tensor:
-    """hc_combine of up (DenseWeight [hc * hidden, rank]) times s FP16 [rows, rank] (1 or 2 rows) with n, in one
-    launch (seventy_hc_up_combine): FP16 [rows, hidden]."""
-    _expect(s, "s", torch.float16)
+def hc_down(h: torch.Tensor, norm: torch.Tensor, first: torch.Tensor, c_used: int, rank: int, hc: int,
+            eps: float) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
+    """The norm, the first product and the act step of a hyper-connection in one launch (seventy_hc_down): of the
+    streams h FP32 [rows, hc * hidden] (1 to HC_ROWS rows) with the norm weight FP32 [hc * hidden] (already 1 + w) and
+    the first c_used rows of first (FP16 [>= c_used, hc * hidden], row-major), (s = silu(d / hc) FP32 [rows, rank],
+    2 sigmoid(d / hc) FP32 [rows, hc] or None, the stream scales rs FP32 [rows, hc])."""
+    _expect(h, "h", torch.float32)
+    _expect(first, "first", torch.float16)
+    h = h.contiguous()
+    rows, k = h.shape
+    rs = torch.empty(rows, hc, dtype=torch.float32, device=h.device)
+    s = torch.empty(rows, rank, dtype=torch.float32, device=h.device)
+    w = torch.empty(rows, hc, dtype=torch.float32, device=h.device) if c_used > rank else None
+    check("hc_down", lib().seventy_hc_down(rs.data_ptr(), s.data_ptr(), w.data_ptr() if w is not None else None,
+                                           h.data_ptr(), norm.data_ptr(), first.data_ptr(), rows, k, k // hc, c_used,
+                                           rank, hc, eps, _stream(h)))
+    return s, w, rs
+
+
+def hc_up_combine(s: torch.Tensor, up: torch.Tensor, h: torch.Tensor, norm: torch.Tensor, rs: torch.Tensor,
+                  hc: int) -> torch.Tensor:
+    """The second product and the combine step of a hyper-connection in one launch (seventy_hc_up_combine): the mean
+    over streams of sigmoid(up s) times the normalized streams (h rs norm, FP32), FP16 [rows, hidden], for s FP32
+    [rows, rank], up FP16 [hc * hidden, rank] (row-major) and rs from hc_down."""
+    _expect(s, "s", torch.float32)
+    _expect(up, "up", torch.float16)
     rows, rank = s.shape
-    hidden = up.n // hc
+    hidden = up.shape[0] // hc
     x = torch.empty(rows, hidden, dtype=torch.float16, device=s.device)
-    check("hc_up_combine", lib().seventy_hc_up_combine(x.data_ptr(), s.contiguous().data_ptr(), up.wpk.data_ptr(),
-                                                       n.contiguous().data_ptr(), rows, rank, hc, hidden, _stream(s)))
+    check("hc_up_combine", lib().seventy_hc_up_combine(x.data_ptr(), s.contiguous().data_ptr(), up.data_ptr(),
+                                                       h.contiguous().data_ptr(), norm.data_ptr(), rs.data_ptr(), rows,
+                                                       rank, hc, hidden, _stream(s)))
     return x
 
 

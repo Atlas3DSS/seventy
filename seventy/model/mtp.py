@@ -77,7 +77,7 @@ def _nvfp4_head(w, rows: int = 1024):
     return nvfp4.pack_for_gemm(parts)
 
 
-DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "full")
+DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "subset")
 FIRST_FULL = os.environ.get("SEVENTY_MTP_FIRST_FULL", "1") == "1"
 """The MTP draft head of a GGUF model: "full" (default) over the whole vocabulary; "subset" computes the later drafts
 of a step over the 106,299 tokens of the draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset Strata ships:
