@@ -1172,7 +1172,8 @@ def gguf_gate_up(xq: torch.Tensor, gate: torch.Tensor, up: torch.Tensor, kind: s
 
 
 def gguf_gemv_swiglu(x: torch.Tensor, gate: torch.Tensor, up: torch.Tensor, kind: str, k: int, out: torch.Tensor,
-                     plan: tuple, row_div: int = 1, compact: int = 0) -> torch.Tensor:
+                     plan: tuple, row_div: int = 1, compact: int = 0, gate_ptrs: torch.Tensor | None = None,
+                     up_ptrs: torch.Tensor | None = None) -> torch.Tensor:
     """silu(x gate^T) * (x up^T) of a plan's experts in one launch of the exact kernel (seventy_gguf_gemv_swiglu):
     gate and up uint8 [experts, n, bytes per row] of one GGUF type, out FP16 [pairs, n] (as gguf_gemv into the two
     halves of one row, then silu_mul, bit for bit)."""
@@ -1181,8 +1182,10 @@ def gguf_gemv_swiglu(x: torch.Tensor, gate: torch.Tensor, up: torch.Tensor, kind
     n = gate.shape[-2]
     order, slot_expert, slot_start, slot_count, num, max_slots = plan
     check("gguf_gemv_swiglu", lib().seventy_gguf_gemv_swiglu(
-        out.data_ptr(), out.stride(0), x.data_ptr(), row_div, k, n, 0, GGUF_TYPE_IDS[kind], None, gate.data_ptr(),
-        None, up.data_ptr(), gate.stride(0), order.data_ptr(), slot_expert.data_ptr(), slot_start.data_ptr(),
+        out.data_ptr(), out.stride(0), x.data_ptr(), row_div, k, n, 0, GGUF_TYPE_IDS[kind],
+        gate_ptrs.data_ptr() if gate_ptrs is not None else None, gate.data_ptr(),
+        up_ptrs.data_ptr() if up_ptrs is not None else None, up.data_ptr(), gate.stride(0), order.data_ptr(),
+        slot_expert.data_ptr(), slot_start.data_ptr(),
         slot_count.data_ptr(), num.data_ptr(), max_slots, compact, _stream(x)))
     return out
 

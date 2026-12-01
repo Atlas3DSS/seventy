@@ -189,13 +189,15 @@ def _index_files(index: str, size: int, mtime: int) -> tuple[str, ...]:
 
 def _gguf_tensors(path: Path) -> list[tuple[str, int, int]]:
     """(checkpoint-like name, values, bytes) of the tensors of a folder's GGUF files: routed experts as
-    *.mlp.experts.*, the PLE table as *.ngram_embedding.shard_0."""
-    from .gguf import GGUFFile
+    *.mlp.experts.* (those of an MTP file as mtp.*), the PLE table as *.ngram_embedding.shard_0."""
+    from .gguf import GGUFFile, model_files
 
     out = []
+    _, mtp = model_files(path)
     for f in sorted(path.glob("*.gguf")):
+        prefix = "mtp." if f in mtp else ""
         for name, t in GGUFFile(f).tensors.items():
-            like = (f"{name}.mlp.experts." if "_exps" in name
+            like = (f"{prefix}{name}.mlp.experts." if "_exps" in name
                     else "per_layer.ngram_embedding.shard_0" if name.startswith("per_layer_token_embd") else name)
             values = 1
             for d in t.dims:
@@ -291,10 +293,13 @@ def expert_host_share(cfg: ModelConfig, tp: int, offload: float) -> float:
 
 
 def can_offload(cfg: ModelConfig, path: str | Path) -> bool:
-    """Whether --expert-offload works for a checkpoint: the NVFP4 routed experts of a mixture-of-experts model."""
+    """Whether --expert-offload works for a checkpoint: the NVFP4 or GGUF routed experts of a mixture-of-experts
+    model (GGUF: with the exact products, not --gguf-int8)."""
     from .config import is_gguf_folder
 
-    return bool(cfg.text.is_moe) and cfg.quant.method in ("nvfp4", "modelopt") and not is_gguf_folder(path)
+    if not cfg.text.is_moe:
+        return False
+    return is_gguf_folder(path) or cfg.quant.method in ("nvfp4", "modelopt")
 
 
 def offload_split(path: str | Path, cfg: ModelConfig, tp: int, offload: float) -> tuple[int, int]:
@@ -333,6 +338,10 @@ def probe_weights(probe: dict, offload: float = 0.0, vision: bool = True, mtp: b
 def routed_expert_bytes(path: str | Path) -> int:
     """Bytes of the routed experts of a MoE checkpoint (*.mlp.experts.*, also the MTP layer's), from the headers of
     its files: the part that --expert-offload can keep in host memory."""
+    from .config import is_gguf_folder
+
+    if is_gguf_folder(path):
+        return _tensor_bytes(path, lambda name: ".mlp.experts." in name and not name.startswith("mtp."))
     return _tensor_bytes(path, lambda name: ".mlp.experts." in name)
 
 

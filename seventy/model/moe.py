@@ -410,6 +410,7 @@ class MoE:
         local = range(self.e0, self.e1)
         ep = f"{p}.experts"
         self.gguf = None
+        self.cache = None
         if hasattr(ckpt, "experts"):
             self._load_gguf(ckpt.experts(ep), device)
         elif f"{ep}.gate_up_proj" in ckpt:
@@ -427,7 +428,6 @@ class MoE:
                                                         ckpt.linear_part(f"{ep}.{e}.up_proj"))), dtype) for e in local])
             down = torch.stack([_to_dtype(ckpt.linear_part(f"{ep}.{e}.down_proj"), dtype) for e in local])
             self.gate_up, self.down = ExpertStack(weight=to_device(gate_up, device)), ExpertStack(weight=to_device(down, device))
-        self.cache = None
         if self.gguf is not None:
             pass
         elif keep_dense and self.gate_up.nvfp4:
@@ -485,12 +485,63 @@ class MoE:
             for _, kind, k in self.gguf.values())
         self.gguf_exact = not self.gguf_int8 and torch.device(device).type == "cuda" and all(
             kernels.gguf_gemv_fits(kind, k) for _, kind, k in self.gguf.values())
+        self.gguf_ptrs = {}
         if self.gguf_exact:
             for name, (w, kind, k) in list(self.gguf.items()):
                 if kind in kernels.GGUF_PLANAR:
                     self.gguf[name] = (kernels.gguf_planar(w, kind), kernels.GGUF_PLANAR[kind], k)
                     del w
             torch.cuda.empty_cache()
+            offload = EXPERT_OFFLOAD if not self.prefix.startswith("mtp.") else 0.0
+            local = self.e1 - self.e0
+            hosted = int(round(local * offload))
+            if hosted and torch.device(device).type == "cuda":
+                self._offload_gguf(hosted)
+
+    def _offload_gguf(self, hosted: int) -> None:
+        """Expert offload of GGUF experts (exact kernel): the most used experts (_preference) stay in a GPU bank per
+        projection with EXPERT_POOL slots after them; the others go to pinned host memory, and each projection gets a
+        pointer table (gguf_ptrs) to every expert's weights. Two stand-in stacks, (gate, up) and (down, a 16-byte
+        placeholder), present the banks as ExpertStack does, so that ExpertCache (decode) and PrefillStage (prefill)
+        handle them as NVFP4 experts."""
+        from types import SimpleNamespace
+
+        local = self.e1 - self.e0
+        pool = max(0, min(EXPERT_POOL, local - hosted - 1))
+        prefer = self._preference(self.prefix)
+        resident = sorted(prefer[: local - hosted - pool])
+        keep = set(resident)
+        off = [e for e in range(local) if e not in keep]
+        bank_index = {e: i for i, e in enumerate(resident)}
+        host_index = {e: i for i, e in enumerate(off)}
+        banks, hosts, ptrs = {}, {}, {}
+        first = next(iter(self.gguf.values()))[0]
+        placeholder = torch.zeros(local, 1, 16, dtype=torch.uint8, device=first.device)
+        for name in ("gate", "up", "down", "pad"):
+            w = self.gguf[name][0] if name != "pad" else placeholder
+            bank = torch.empty((len(resident) + pool, *w.shape[1:]), dtype=torch.uint8, device=w.device)
+            if resident:
+                bank[: len(resident)] = w[torch.tensor(resident, device=w.device)]
+            host = pinned.empty((len(off), *w.shape[1:]))
+            host.copy_(w[torch.tensor(off, device=w.device)].cpu())
+            table = [(bank[bank_index[e]] if e in keep else host[host_index[e]]).data_ptr() for e in range(local)]
+            banks[name], hosts[name] = bank, host
+            ptrs[name] = torch.tensor(table, dtype=torch.int64, device=w.device)
+            if name != "pad":
+                self.gguf[name] = (bank, *self.gguf[name][1:])
+            del w
+        torch.cuda.empty_cache()
+
+        def stack(a, b):
+            return SimpleNamespace(gemm=SimpleNamespace(wpk=banks[a], wsc=banks[b]), gemm_ptrs=(ptrs[a], ptrs[b]),
+                                   host=(hosts[a], hosts[b]), host_index=host_index, bank_index=bank_index,
+                                   gemm_experts=local, pool=pool, on_gpu=len(resident), nvfp4=False)
+
+        self.gate_up, self.down = stack("gate", "up"), stack("down", "pad")
+        self.gguf_ptrs = {name: ptrs[name] for name in ("gate", "up", "down")}
+        if pool or EXPERT_COUNT:
+            self.cache = ExpertCache(self.gate_up, self.down, [e for e in prefer if e not in keep],
+                                     count=EXPERT_COUNT)
 
     def _gguf_call(self, x: torch.Tensor) -> torch.Tensor:
         """The MoE output with GGUF experts: up to SMALL_TOKENS tokens on the grouped GGUF kernels (GGUF_INT8): gate
@@ -513,15 +564,19 @@ class MoE:
                 kernels.gguf_mmvq_rows(aq, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1))
                 return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate)
             if self.gguf_exact and gkind == ukind:
+                gp = self.gguf_ptrs
                 a = torch.empty(t * k, gw.shape[1], dtype=torch.float16, device=x.device)
-                kernels.gguf_gemv_swiglu(x, gw, uw, gkind, hidden, a, plan, row_div=k)
-                kernels.gguf_gemv(a, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1))
+                kernels.gguf_gemv_swiglu(x, gw, uw, gkind, hidden, a, plan, row_div=k, gate_ptrs=gp.get("gate"),
+                                         up_ptrs=gp.get("up"))
+                kernels.gguf_gemv(a, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1), ptrs=gp.get("down"))
                 return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate)
             h = torch.empty(t * k, 2 * gw.shape[1], dtype=torch.float16, device=x.device)
             if self.gguf_exact:
-                kernels.gguf_gemv(x, gw, gkind, hidden, h[:, : gw.shape[1]], plan, row_div=k)
-                kernels.gguf_gemv(x, uw, ukind, hidden, h[:, gw.shape[1] :], plan, row_div=k)
-                kernels.gguf_gemv(ops.silu_mul(h), dw, dkind, width, y, plan, pair_weight=weights.reshape(-1))
+                gp = self.gguf_ptrs
+                kernels.gguf_gemv(x, gw, gkind, hidden, h[:, : gw.shape[1]], plan, row_div=k, ptrs=gp.get("gate"))
+                kernels.gguf_gemv(x, uw, ukind, hidden, h[:, gw.shape[1] :], plan, row_div=k, ptrs=gp.get("up"))
+                kernels.gguf_gemv(ops.silu_mul(h), dw, dkind, width, y, plan, pair_weight=weights.reshape(-1),
+                                  ptrs=gp.get("down"))
             else:
                 kernels.gguf_moe(x, k, gw, gkind, hidden, plan, h[:, : gw.shape[1]])
                 kernels.gguf_moe(x, k, uw, ukind, hidden, plan, h[:, gw.shape[1] :])
@@ -536,12 +591,20 @@ class MoE:
             if self.cache is not None:
                 self.cache.count_prefill(ids, self.e0)
             m = max(1, int(local))
+            bank = self.stage.acquire(self) if self.stage is not None else None
+            gp = self.gguf_ptrs
+            ptrs = ((self.stage_ptrs[bank][0][0], self.stage_ptrs[bank][0][1], self.stage_ptrs[bank][1][0])
+                    if bank is not None else (gp.get("gate"), gp.get("up"), gp.get("down")))
             h = torch.empty(m, 2 * gw.shape[1], dtype=torch.float16, device=x.device)
-            kernels.gguf_gemv(x, gw, gkind, hidden, h[:, : gw.shape[1]], plan, row_div=k, compact=2, rows=32)
-            kernels.gguf_gemv(x, uw, ukind, hidden, h[:, gw.shape[1] :], plan, row_div=k, compact=2, rows=32)
+            kernels.gguf_gemv(x, gw, gkind, hidden, h[:, : gw.shape[1]], plan, row_div=k, compact=2, rows=32,
+                              ptrs=ptrs[0])
+            kernels.gguf_gemv(x, uw, ukind, hidden, h[:, gw.shape[1] :], plan, row_div=k, compact=2, rows=32,
+                              ptrs=ptrs[1])
             y = torch.empty(m, dw.shape[1], dtype=torch.float32, device=x.device)
             kernels.gguf_gemv(ops.silu_mul(h), dw, dkind, width, y, plan, pair_weight=weights.reshape(-1), compact=3,
-                              rows=32)
+                              rows=32, ptrs=ptrs[2])
+            if bank is not None:
+                self.stage.release(self, bank)
             return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate, rows=rows)
         out = self._shared(x)
         ids, weights = self.route(x)
