@@ -1,0 +1,129 @@
+"""The exact GGUF products (csrc/gguf_gemv.cu) against FP64 products of the CPU-dequantized weights: gguf_gemv on
+dense rows and on expert plans, the fused gate, up and SwiGLU (gguf_gemv_swiglu), and the prefill expert GEMM
+(gguf_moe_gemm) in each of its input and output orders; the planar repacks (gguf_planar, gguf_unplanar) round-trip."""
+
+import numpy as np
+import pytest
+import torch
+
+from seventy import gguf
+from seventy.ops import kernels_available
+
+GPU = torch.cuda.is_available() and kernels_available()
+EXACT = ["Q4_K", "Q5_K", "Q6_K", "Q8_0", "IQ4_NL", "IQ4_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "Q2_0"]
+PLANAR = ["Q6_K", "Q8_0", "IQ4_NL", "Q2_0"]
+pytestmark = [pytest.mark.gpu, pytest.mark.skipif(not GPU, reason="needs a CUDA GPU and the kernel library")]
+
+
+def random_blocks(kind: str, count: int, seed: int) -> np.ndarray:
+    """count random blocks of kind with small finite scales (as tests/test_gguf.py)."""
+    from test_gguf import random_blocks as blocks
+
+    return blocks(kind, count, seed)
+
+
+def weights(kind: str, planar: bool, experts: int, n: int, k: int, seed: int):
+    """Random GGUF weights [experts, n, k] on the GPU in the kernel's layout (planar: repacked), the kind the kernel
+    takes, and the FP64 dequantized weights."""
+    from seventy.ops import kernels
+
+    values, _ = gguf.BLOCKS[kind]
+    blocks = random_blocks(kind, experts * n * (k // values), seed).reshape(experts, n, -1)
+    dense = torch.from_numpy(gguf.dequantize(blocks.reshape(experts * n, -1), kind).astype(np.float64))
+    w = torch.from_numpy(blocks).cuda()
+    if planar:
+        return kernels.gguf_planar(w, kind), kernels.GGUF_PLANAR[kind], dense.reshape(experts, n, k)
+    return w, kind, dense.reshape(experts, n, k)
+
+
+def k_for(kind: str) -> int:
+    """A row length with a partial 256-value step for the 32-value types (the tail path), else 512."""
+    return 320 if gguf.BLOCKS[kind][0] == 32 else 512
+
+
+def close(got: torch.Tensor, want: torch.Tensor, rtol: float = 2e-5):
+    torch.testing.assert_close(got.double().cpu(), want, rtol=rtol, atol=rtol * float(want.abs().max()))
+
+
+@pytest.mark.parametrize("kind,planar", [(k, False) for k in EXACT] + [(k, True) for k in PLANAR])
+@pytest.mark.parametrize("cols", [1, 3, 8])
+def test_dense_rows_match_fp64(kind, planar, cols):
+    from seventy.ops import kernels
+
+    n, k = 70, k_for(kind)
+    w, wk, dense = weights(kind, planar, 1, n, k, cols + len(kind))
+    g = torch.Generator().manual_seed(cols)
+    x = (torch.randn(cols, k, generator=g) * 0.3).half()
+    out = torch.zeros(cols, n, dtype=torch.float32, device="cuda")
+    kernels.gguf_gemv(x.cuda(), w[0], wk, k, out)
+    close(out, x.double() @ dense[0].T)
+
+
+@pytest.mark.parametrize("kind,planar", [(k, False) for k in EXACT] + [(k, True) for k in PLANAR])
+@pytest.mark.parametrize("tokens", [1, 5])
+def test_expert_plan_and_fused_swiglu_match_fp64(kind, planar, tokens):
+    from seventy.ops import kernels
+
+    experts, n, top = 6, 96, 2
+    k = k_for(kind)
+    w, wk, dense = weights(kind, planar, experts, n, k, tokens + len(kind))
+    u, _, udense = weights(kind, planar, experts, n, k, 7 * tokens + len(kind))
+    g = torch.Generator().manual_seed(tokens)
+    x = (torch.randn(tokens, k, generator=g) * 0.3).half()
+    ids = torch.stack([torch.randperm(experts, generator=g)[:top] for _ in range(tokens)]).int()
+    pw = torch.rand(tokens * top, generator=g)
+    plan = kernels.moe_plan(ids.reshape(-1).cuda(), 0, experts, 8)
+    y = torch.zeros(tokens * top, n, dtype=torch.float32, device="cuda")
+    kernels.gguf_gemv(x.cuda(), w, wk, k, y, plan, row_div=top, pair_weight=pw.cuda())
+    pairs = ids.reshape(-1).tolist()
+    gate = torch.stack([dense[e] @ x[p // top].double() for p, e in enumerate(pairs)])
+    close(y, gate * pw.double()[:, None])
+    up = torch.stack([udense[e] @ x[p // top].double() for p, e in enumerate(pairs)])
+    f = min(1.0, (3e4 / float(gate.abs().max() * up.abs().max())) ** 0.5)
+    xs = (x.double() * f).half()
+    gate = torch.stack([dense[e] @ xs[p // top].double() for p, e in enumerate(pairs)])
+    up = torch.stack([udense[e] @ xs[p // top].double() for p, e in enumerate(pairs)])
+    h = torch.zeros(tokens * top, n, dtype=torch.float16, device="cuda")
+    kernels.gguf_gemv_swiglu(xs.cuda(), w, u, wk, k, h, plan, row_div=top)
+    g16, u16 = gate.half().double(), up.half().double()
+    close(h, g16 / (1 + torch.exp(-g16)) * u16, rtol=2e-3)
+
+
+@pytest.mark.parametrize("kind,planar", [(k, False) for k in EXACT] + [(k, True) for k in PLANAR])
+@pytest.mark.parametrize("tokens,experts", [(90, 6), (200, 3)])
+def test_prefill_gemm_matches_fp64(kind, planar, tokens, experts):
+    """Slots of up to 64 pairs (full, more than 32 and at most 32 pairs), 160 rows (a partial block of 128), FP32 out
+    with pair weights by pair or in plan order (x in plan order too), and FP16 out in plan order."""
+    from seventy.ops import kernels
+
+    n, top = 160, 2
+    k = k_for(kind)
+    w, wk, dense = weights(kind, planar, experts, n, k, tokens + len(kind))
+    g = torch.Generator().manual_seed(tokens)
+    x = (torch.randn(tokens, k, generator=g) * 0.3).half()
+    ids = torch.stack([torch.randperm(experts, generator=g)[:top] for _ in range(tokens)]).int()
+    pw = torch.rand(tokens * top, generator=g)
+    plan, _, _ = kernels.moe_plan_large(ids.reshape(-1).cuda(), 0, experts, 64)
+    pairs = ids.reshape(-1).tolist()
+    want = torch.stack([dense[e] @ x[p // top].double() for p, e in enumerate(pairs)])
+    order = plan[0].cpu().long()
+    y = torch.zeros(tokens * top, n, dtype=torch.float32, device="cuda")
+    kernels.gguf_moe_gemm(x.cuda(), w, wk, k, y, plan, row_div=top, pair_weight=pw.cuda())
+    close(y, want * pw.double()[:, None])
+    h = torch.zeros(tokens * top, n, dtype=torch.float16, device="cuda")
+    kernels.gguf_moe_gemm(x.cuda(), w, wk, k, h, plan, row_div=top, compact=2)
+    close(h, want[order], rtol=2e-3)
+    xp = x[order // top].cuda()
+    kernels.gguf_moe_gemm(xp, w, wk, k, y, plan, pair_weight=pw.cuda(), compact=3)
+    close(y, want[order] * pw.double()[order][:, None])
+
+
+@pytest.mark.parametrize("kind", PLANAR)
+def test_planar_repack_round_trips(kind):
+    from seventy.ops import kernels
+
+    k = k_for(kind) * 2
+    blocks = torch.from_numpy(random_blocks(kind, 2 * 3 * (k // gguf.BLOCKS[kind][0]), 3)).reshape(2, 3, -1).cuda()
+    back, base = kernels.gguf_unplanar(kernels.gguf_planar(blocks, kind), kernels.GGUF_PLANAR[kind], k)
+    assert base == kind
+    assert torch.equal(back, blocks)

@@ -545,9 +545,9 @@ class MoE:
 
     def _gguf_call(self, x: torch.Tensor) -> torch.Tensor:
         """The MoE output with GGUF experts: up to SMALL_TOKENS tokens on the grouped GGUF kernels (GGUF_INT8): gate
-        and up into the two halves of one row, SwiGLU, down with the pair weights, moe_finish; prefill on the exact
-        kernel with slots of 32 pairs in plan order (moe_plan_large, as _large), or (other types) one expert at a
-        time, dequantized to FP16, on cuBLAS."""
+        and up into the two halves of one row, SwiGLU, down with the pair weights, moe_finish; prefill on the exact tiled
+        kernel (gguf_moe_gemm) with slots of 64 pairs in plan order (moe_plan_large, as _large), or (other types) one
+        expert at a time, dequantized to FP16, on cuBLAS."""
         from ..ops import kernels
 
         t, k, n = x.shape[0], self.top_k, self.cfg.num_experts
@@ -587,7 +587,7 @@ class MoE:
             ids, weights = kernels.moe_route(logits, k, self.cfg.norm_topk_prob, experts=n)
             shared = self.shared_down(ops.silu_mul(self.shared_gate_up(x)))
             ids = ids.reshape(-1)
-            plan, rows, local = kernels.moe_plan_large(ids, self.e0, self.e1, 32)
+            plan, rows, local = kernels.moe_plan_large(ids, self.e0, self.e1, 64)
             if self.cache is not None:
                 self.cache.count_prefill(ids, self.e0)
             m = max(1, int(local))
@@ -596,13 +596,11 @@ class MoE:
             ptrs = ((self.stage_ptrs[bank][0][0], self.stage_ptrs[bank][0][1], self.stage_ptrs[bank][1][0])
                     if bank is not None else (gp.get("gate"), gp.get("up"), gp.get("down")))
             h = torch.empty(m, 2 * gw.shape[1], dtype=torch.float16, device=x.device)
-            kernels.gguf_gemv(x, gw, gkind, hidden, h[:, : gw.shape[1]], plan, row_div=k, compact=2, rows=32,
-                              ptrs=ptrs[0])
-            kernels.gguf_gemv(x, uw, ukind, hidden, h[:, gw.shape[1] :], plan, row_div=k, compact=2, rows=32,
-                              ptrs=ptrs[1])
+            kernels.gguf_moe_gemm(x, gw, gkind, hidden, h[:, : gw.shape[1]], plan, row_div=k, compact=2, ptrs=ptrs[0])
+            kernels.gguf_moe_gemm(x, uw, ukind, hidden, h[:, gw.shape[1] :], plan, row_div=k, compact=2, ptrs=ptrs[1])
             y = torch.empty(m, dw.shape[1], dtype=torch.float32, device=x.device)
-            kernels.gguf_gemv(ops.silu_mul(h), dw, dkind, width, y, plan, pair_weight=weights.reshape(-1), compact=3,
-                              rows=32, ptrs=ptrs[2])
+            kernels.gguf_moe_gemm(ops.silu_mul(h), dw, dkind, width, y, plan, pair_weight=weights.reshape(-1),
+                                  compact=3, ptrs=ptrs[2])
             if bank is not None:
                 self.stage.release(self, bank)
             return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate, rows=rows)

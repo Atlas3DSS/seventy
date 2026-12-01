@@ -1056,15 +1056,20 @@ def gguf_planar(rows: torch.Tensor, kind: str) -> torch.Tensor:
 
 
 def gguf_unplanar(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
-    """The GGUF rows of rows repacked by gguf_planar (kind: the repacked type), and the original type."""
+    """The GGUF rows of rows (uint8 [..., rows, bytes]) repacked by gguf_planar (kind: the repacked type), and the
+    original type."""
     base = next(b for b, p in GGUF_PLANAR.items() if p == kind)
+    lead = rows.shape[:-1]
+    flat = rows.reshape(-1, rows.shape[-1])
     if base == "Q6_K":
-        return gguf_q6k_blocks(rows, k), base
-    values, size = {"Q8_0": (32, 34), "IQ4_NL": (32, 18), "Q2_0": (64, 18)}[base]
-    n, nb = rows.shape[0], k // values
-    body = rows[:, : nb * (size - 2)].reshape(n, nb, size - 2)
-    d = rows[:, nb * (size - 2) : nb * size].reshape(n, nb, 2)
-    return torch.cat((d, body), dim=2).reshape(n, nb * size), base
+        out = gguf_q6k_blocks(flat, k)
+    else:
+        values, size = {"Q8_0": (32, 34), "IQ4_NL": (32, 18), "Q2_0": (64, 18)}[base]
+        n, nb = flat.shape[0], k // values
+        body = flat[:, : nb * (size - 2)].reshape(n, nb, size - 2)
+        d = flat[:, nb * (size - 2) : nb * size].reshape(n, nb, 2)
+        out = torch.cat((d, body), dim=2).reshape(n, nb * size)
+    return out.reshape(*lead, out.shape[-1]), base
 
 
 def gguf_q6k_planar(rows: torch.Tensor) -> torch.Tensor:
@@ -1169,6 +1174,22 @@ def gguf_gate_up(xq: torch.Tensor, gate: torch.Tensor, up: torch.Tensor, kind: s
         up_ptrs.data_ptr() if up_ptrs is not None else None, up.data_ptr(), gate.stride(0), order.data_ptr(),
         slot_expert.data_ptr(), slot_start.data_ptr(), slot_count.data_ptr(), num.data_ptr(), max_slots, _stream(xq)))
     return hq
+
+
+def gguf_moe_gemm(x: torch.Tensor, weight: torch.Tensor, kind: str, k: int, out: torch.Tensor, plan: tuple,
+                  row_div: int = 1, pair_weight: torch.Tensor | None = None, compact: int = 0,
+                  ptrs: torch.Tensor | None = None) -> torch.Tensor:
+    """The prefill form of gguf_gemv with a plan (moe_plan_large, slots of up to 64 pairs): the same arguments and
+    output, on the tiled tensor-core kernel (seventy_gguf_moe_gemm)."""
+    _expect(x, "x", torch.float16)
+    x = x.contiguous()
+    order, slot_expert, slot_start, slot_count, num, max_slots = plan
+    check("gguf_moe_gemm", lib().seventy_gguf_moe_gemm(
+        out.data_ptr(), out.stride(0), x.data_ptr(), row_div, k, weight.shape[-2], GGUF_TYPE_IDS[kind],
+        ptrs.data_ptr() if ptrs is not None else None, weight.data_ptr(), weight.stride(0), order.data_ptr(),
+        slot_expert.data_ptr(), slot_start.data_ptr(), slot_count.data_ptr(), num.data_ptr(), max_slots,
+        pair_weight.data_ptr() if pair_weight is not None else None, compact, _stream(x)))
+    return out
 
 
 def gguf_gemv_swiglu(x: torch.Tensor, gate: torch.Tensor, up: torch.Tensor, kind: str, k: int, out: torch.Tensor,

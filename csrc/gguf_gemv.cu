@@ -1,6 +1,7 @@
 #include "common.cuh"
 #include "gguf_tables.cuh"
 
+
 /*
  * Exact products of GGUF weights with up to 32 FP16 activation rows on the tensor cores: the dense projections and
  * the routed experts of a decode or verify step. csrc/gguf_mmvq.cu has the int8 products of llama.cpp (an option,
@@ -1003,6 +1004,196 @@ __global__ void __launch_bounds__(W * G * 32) gguf_gemv_kernel(
   }
 }
 
+
+/*
+ * gguf_moe_gemm_kernel (prefill): the plan's slots of up to 64 pairs (moe_plan_large) times their expert's rows. A
+ * block of 4 warps takes 128 weight rows and one slot, k in units of 64 values. Each thread decodes its own row's unit
+ * to exact FP16 integers (8 rows per quad pair, as gguf_gemv_kernel), the slot's activations of the unit wait in shared
+ * memory (two buffers: the next unit's loads are in flight during the products), and each run of 32 (or 16) values
+ * goes through mma.m8n8k4 with FP32 sums and the FP32 scale epilogue of gguf_gemv_kernel (for min formats less the
+ * min times the run's activation sum). The output tile goes out through shared memory in coalesced rows.
+ */
+#ifndef SEVENTY_GEMM_BLOCKS
+#define SEVENTY_GEMM_BLOCKS 2
+#endif
+constexpr int kGemmBlocks = SEVENTY_GEMM_BLOCKS;
+constexpr int kGemmWarps = 4, kGemmRows = 32 * kGemmWarps, kGemmPairs = 64, kGemmLd = 72, kGemmCld = kGemmRows + 1;
+constexpr int kGemmXBytes = 2 * kGemmPairs * kGemmLd * 2, kGemmCBytes = kGemmPairs / 2 * kGemmCld * 4;
+constexpr int kGemmSmem = kGemmXBytes > kGemmCBytes ? kGemmXBytes : kGemmCBytes;
+
+template <class F>
+__global__ void __launch_bounds__(32 * kGemmWarps, kGemmBlocks) gguf_moe_gemm_kernel(
+    void *out, int out_ld, const half *x, int row_div, int k, int n, const uint8_t *const *wptrs,
+    const uint8_t *wbase, int64_t w_stride, const int32_t *order, const int32_t *slot_expert,
+    const int32_t *slot_start, const int32_t *slot_count, const int32_t *num_slots, const float *pair_weight,
+    int compact) {
+  constexpr int S = F::kSubs, kQ = 8 / S;
+  __shared__ __align__(16) uint8_t smem[kGemmSmem];
+  __shared__ __align__(16) uint32_t grid_s[F::kGrid > 0 ? F::kGrid : 1];
+  __shared__ float sxs[2][kGemmPairs][2 * S];
+  __shared__ int64_t xrow_s[kGemmPairs], orow_s[kGemmPairs];
+  __shared__ float pw_s[kGemmPairs];
+  half(*xs)[kGemmPairs][kGemmLd] = reinterpret_cast<half(*)[kGemmPairs][kGemmLd]>(smem);
+  const int slot = blockIdx.y;
+  if (slot >= *num_slots) return;
+  const int e = slot_expert[slot], start = slot_start[slot];
+  const int m = min(slot_count[slot], kGemmPairs);
+  const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+  const int p = (lane >> 2) & 3, i = (lane & 3) + 4 * (lane >> 4);
+  const int ra = (i & 1) + 4 * (i >> 2);
+  const int src0 = (ra & 3) + 4 * p + 16 * (ra >> 2), src1 = ((ra + 2) & 3) + 4 * p + 16 * ((ra + 2) >> 2);
+  if constexpr (F::kGrid > 0) {
+    const uint32_t *src = F::grid_src();
+    for (int v = tid; v < F::kGrid; v += 32 * kGemmWarps) grid_s[v] = __ldg(src + v);
+  }
+  if (tid < kGemmPairs) {
+    const int c = min(tid, m - 1);
+    const int pr = order[start + c];
+    xrow_s[tid] = static_cast<int64_t>((compact & 1) ? start + c : pr / row_div) * k;
+    orow_s[tid] = (compact & 2) ? start + c : pr;
+    pw_s[tid] = pair_weight != nullptr ? pair_weight[pr] : 1.0f;
+  }
+  __syncthreads();
+  const int64_t row_bytes = format_row_bytes<F>(k);
+  const uint8_t *w = wptrs != nullptr ? wptrs[e] : wbase + static_cast<int64_t>(e) * w_stride;
+  const int row0 = blockIdx.x * kGemmRows;
+  const uint8_t *rowp = w + static_cast<int64_t>(min(row0 + 32 * warp + 8 * p + i, n - 1)) * row_bytes;
+  const int units = k / 64;
+  const int xc = tid >> 3, xr = (tid >> 2) & 1, xo = 8 * (tid & 3);
+  uint4 xn[4];
+  auto xload = [&](int u) {
+    const int kb = F::koff(u >> 2, xr, F::lane(u & 3)) + xo;
+#pragma unroll
+    for (int v = 0; v < 4; ++v) xn[v] = __ldg(reinterpret_cast<const uint4 *>(x + xrow_s[xc + 16 * v] + kb));
+  };
+  auto xstore = [&](int buf) {
+#pragma unroll
+    for (int v = 0; v < 4; ++v) {
+      *reinterpret_cast<uint4 *>(&xs[buf][xc + 16 * v][32 * xr + xo]) = xn[v];
+      if constexpr (F::kMin) {
+        const uint32_t wv[4] = {xn[v].x, xn[v].y, xn[v].z, xn[v].w};
+        float sum = 0.0f;
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+          const float2 f = __half22float2(*reinterpret_cast<const __half2 *>(&wv[q]));
+          sum += f.x + f.y;
+        }
+        sum += __shfl_xor_sync(0xffffffffu, sum, 1);
+        if (S == 1) sum += __shfl_xor_sync(0xffffffffu, sum, 2);
+        if ((tid & (S == 1 ? 3 : 1)) == 0) sxs[buf][xc + 16 * v][S * xr + (S == 1 ? 0 : (tid >> 1) & 1)] = sum;
+      }
+    }
+  };
+  float acc[8][8];
+#pragma unroll
+  for (int cg = 0; cg < 8; ++cg)
+#pragma unroll
+    for (int j = 0; j < 8; ++j) acc[cg][j] = 0.0f;
+  xload(0);
+  xstore(0);
+  typename F::Raw raw = format_load<F>(rowp, 0, F::lane(0), k);
+  __syncthreads();
+  for (int u = 0; u < units; ++u) {
+    const int buf = u & 1;
+    const typename F::Lane L = F::lane(u & 3);
+    const bool more = u + 1 < units;
+    typename F::Raw nraw = raw;
+    if (more) {
+      xload(u + 1);
+      nraw = format_load<F>(rowp, (u + 1) >> 2, F::lane((u + 1) & 3), k);
+    }
+    float s[2][S], mn[2][S];
+    F::scales(raw, L, s, mn);
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+      uint32_t a[16];
+      F::decode(raw, L, r, a, grid_s);
+      float s0[S], s1[S], m0[S], m1[S];
+#pragma unroll
+      for (int h = 0; h < S; ++h) {
+        s0[h] = __shfl_sync(0xffffffffu, s[r][h], src0);
+        s1[h] = __shfl_sync(0xffffffffu, s[r][h], src1);
+        if constexpr (F::kMin) {
+          m0[h] = __shfl_sync(0xffffffffu, mn[r][h], src0);
+          m1[h] = __shfl_sync(0xffffffffu, mn[r][h], src1);
+        }
+      }
+#pragma unroll
+      for (int g4 = 0; g4 < 2; ++g4) {
+        if (32 * g4 >= m) break;
+#pragma unroll
+        for (int h = 0; h < S; ++h) {
+          float c[4][8];
+#pragma unroll
+          for (int qq = 0; qq < kQ / 2; ++qq) {
+            uint4 bq[4];
+#pragma unroll
+            for (int t = 0; t < 4; ++t)
+              bq[t] = *reinterpret_cast<const uint4 *>(&xs[buf][32 * g4 + 8 * t + i][32 * r + (32 / S) * h + 8 * qq]);
+#pragma unroll
+            for (int q2 = 0; q2 < 2; ++q2) {
+              const uint32_t a0 = a[2 * kQ * h + 4 * qq + 2 * q2], a1 = a[2 * kQ * h + 4 * qq + 2 * q2 + 1];
+#pragma unroll
+              for (int t = 0; t < 4; ++t) {
+                const uint32_t b0 = q2 ? bq[t].z : bq[t].x, b1 = q2 ? bq[t].w : bq[t].y;
+                if (qq == 0 && q2 == 0)
+                  mma_zero(c[t], a0, a1, b0, b1);
+                else
+                  mma_m8n8k4(c[t], a0, a1, b0, b1);
+              }
+            }
+          }
+#pragma unroll
+          for (int t = 0; t < 4; ++t)
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+              const int cg = 4 * g4 + t;
+              const float sc = (j & 2) ? s1[h] : s0[h];
+              if constexpr (F::kMin) {
+                const float sx = sxs[buf][8 * cg + (j & 1) + (lane & 2) + (j & 4)][S * r + h];
+                acc[cg][j] = fmaf(-((j & 2) ? m1[h] : m0[h]), sx, fmaf(sc, c[t][j], acc[cg][j]));
+              } else {
+                acc[cg][j] = fmaf(sc, c[t][j], acc[cg][j]);
+              }
+            }
+        }
+      }
+    }
+    if (more) {
+      xstore(buf ^ 1);
+      raw = nraw;
+    }
+    __syncthreads();
+  }
+  float *cs = reinterpret_cast<float *>(smem);
+#pragma unroll
+  for (int hp = 0; hp < 2; ++hp) {
+    if (32 * hp >= m) break;
+#pragma unroll
+    for (int t = 0; t < 4; ++t)
+#pragma unroll
+      for (int j = 0; j < 8; ++j)
+        cs[(8 * t + (j & 1) + (lane & 2) + (j & 4)) * kGemmCld + 32 * warp + 8 * p + ra + (j & 2)] =
+            acc[4 * hp + t][j];
+    __syncthreads();
+    const int mh = min(m - 32 * hp, 32);
+    for (int idx = tid; idx < kGemmRows * mh; idx += 32 * kGemmWarps) {
+      const int cl = idx / kGemmRows, r = idx % kGemmRows, c = 32 * hp + cl;
+      const int wr = row0 + r;
+      if (wr >= n) continue;
+      const float v = cs[cl * kGemmCld + r];
+      const int64_t orow = orow_s[c];
+      if (pair_weight != nullptr)
+        static_cast<float *>(out)[orow * n + wr] = v * pw_s[c];
+      else if (compact & 4)
+        static_cast<float *>(out)[orow * out_ld + wr] = v;
+      else
+        static_cast<half *>(out)[orow * out_ld + wr] = __float2half_rn(v);
+    }
+    __syncthreads();
+  }
+}
+
 template <class F>
 bool fits(int k) {
   return k % F::kValues == 0 && k % 64 == 0;
@@ -1068,7 +1259,7 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
     const bool stage = g_tune[2] ? g_tune[2] > 0 && !planned && stage_bytes <= 40 * 1024
                                  : !planned && cols >= 2 && cols <= 4 && stage_bytes <= 24 * 1024;
     (void)g_tune[3];
-    const int slot_blocks = g_tune[5] > 0 ? g_tune[5] : 8;
+    const int slot_blocks = g_tune[5] > 0 ? g_tune[5] : (compact & 8) ? max_slots : 8;
     const bool tail = F::kValues < 256 && k % 256;
     const bool short_rows = g_tune[6] ? g_tune[6] == 1 : (k + 255) / 256 <= 4 && !stage;
     const bool mid_rows = !short_rows && !stage && !tail && (g_tune[6] ? g_tune[6] == 2 : F::kMid);
@@ -1165,6 +1356,32 @@ SEVENTY_API int seventy_gguf_gemv_swiglu(void *out, int out_ld, const void *x, i
       gguf_gemv_kernel<F, 1, 2, false, false, 2, false, 2, true><<<grid, 128, 0, stream>>>(
           out, out_ld, xh, row_div, k, n, cols, gp, gb, w_stride, order, slot_expert, slot_start, slot_count,
           num_slots, nullptr, compact, 0, up, ub);
+  });
+  if (code != SEVENTY_OK || bad) return SEVENTY_ERR_INVALID_ARGUMENT;
+  return launch_status();
+}
+
+SEVENTY_API int seventy_gguf_moe_gemm(void *out, int out_ld, const void *x, int row_div, int k, int n, int type,
+                                      const void *wptrs, const void *wbase, int64_t w_stride, const int32_t *order,
+                                      const int32_t *slot_expert, const int32_t *slot_start,
+                                      const int32_t *slot_count, const int32_t *num_slots, int max_slots,
+                                      const float *pair_weight, int compact, cudaStream_t stream) {
+  using namespace seventy;
+  if (out == nullptr || x == nullptr || (wptrs == nullptr && wbase == nullptr) || order == nullptr || k <= 0 ||
+      k % 64 || n <= 0 || row_div < 1 || max_slots < 1 || (pair_weight == nullptr && out_ld < n))
+    return SEVENTY_ERR_INVALID_ARGUMENT;
+  if (!aligned(x, 16)) return SEVENTY_ERR_MISALIGNED;
+  int bad = 0;
+  const int code = gemv_dispatch(type, [&](auto f) {
+    using F = decltype(f);
+    if (!fits<F>(k)) {
+      bad = 1;
+      return;
+    }
+    gguf_moe_gemm_kernel<F><<<dim3((n + kGemmRows - 1) / kGemmRows, max_slots), 128, 0, stream>>>(
+        out, out_ld, static_cast<const half *>(x), row_div, k, n, static_cast<const uint8_t *const *>(wptrs),
+        static_cast<const uint8_t *>(wbase), w_stride, order, slot_expert, slot_start, slot_count, num_slots,
+        pair_weight, compact);
   });
   if (code != SEVENTY_OK || bad) return SEVENTY_ERR_INVALID_ARGUMENT;
   return launch_status();
