@@ -81,3 +81,19 @@ def test_dense_gemm_matches_reference(m, n, k):
     assert (out - ref).abs().max().item() <= 1e-3 * ref.abs().max().item() + 1e-3
     out16 = kernels.dense_gemm(x.cuda(), packed, out_fp32=False).cpu().float()
     assert (out16 - ref).abs().max().item() <= 2e-3 * ref.abs().max().item() + 1e-3
+
+
+@pytest.mark.parametrize("m", [1, 5, 40])
+def test_dense_gemm_writes_into_a_column_slice(m):
+    """dense_gemm with out: the columns of a wider FP16 output (row stride > n), split-k and single-pass paths."""
+    from seventy.ops import kernels
+
+    g = torch.Generator().manual_seed(m)
+    w = (torch.randn(96, 2560, generator=g) * 0.02).half()
+    x = torch.randn(m, 2560, generator=g).half().cuda()
+    dw = kernels.DenseWeight(w.cuda())
+    y = torch.full((m, 300), -7.0, dtype=torch.float16, device="cuda")
+    kernels.dense_gemm(x, dw, out_fp32=False, out=y[:, 100:196])
+    want = kernels.dense_gemm(x, dw, out_fp32=False)
+    assert torch.equal(y[:, 100:196], want)
+    assert bool((y[:, :100] == -7).all()) and bool((y[:, 196:] == -7).all())

@@ -371,7 +371,7 @@ SEVENTY_API int seventy_ar_attn_merge(void *ctx, void *out, const float *workspa
 SEVENTY_API int64_t seventy_dense_gemm_workspace(int m, int n_padded, int splits);
 SEVENTY_API int seventy_dense_gemm(void *out, int out_fp32, const void *x, const void *wpk, int m, int n, int n_padded,
                                    int k, int splits, int warps, void *workspace, int64_t workspace_bytes,
-                                   const float *row_scale, cudaStream_t stream);
+                                   const float *row_scale, int out_ld, cudaStream_t stream);
 
 /*
  * The same GEMM with FP8 E4M3 weights (csrc/dense_gemm.cu, dense_gemm_fp8_kernel): wpk packed one byte per value

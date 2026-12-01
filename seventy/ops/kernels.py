@@ -734,9 +734,11 @@ def fp8_wk_config(m: int, tiles: int, ksteps: int) -> tuple[int, int] | None:
 
 
 def dense_gemm(x: torch.Tensor, w: "DenseWeight | DenseWeightFP8", out_fp32: bool = True,
-               row_scale: torch.Tensor | None = None, fp8_config: tuple[int, int] | None = None) -> torch.Tensor:
+               row_scale: torch.Tensor | None = None, fp8_config: tuple[int, int] | None = None,
+               out: torch.Tensor | None = None) -> torch.Tensor:
     """x [m <= 64, k] (FP16) @ w^T, FP32 accumulation, times row_scale[m] (FP32) when given. FP8 weights
-    (DenseWeightFP8) use seventy_dense_gemm_fp8_wk with (warps, splits) from fp8_wk_config or fp8_config."""
+    (DenseWeightFP8) use seventy_dense_gemm_fp8_wk with (warps, splits) from fp8_wk_config or fp8_config. out: FP16
+    weights only, a [m, n] tensor (rows may be strided, as the columns of a wider output) in the dtype of out_fp32."""
     _expect(x, "x", torch.float16)
     m, k = x.shape
     if k != w.k:
@@ -755,7 +757,11 @@ def dense_gemm(x: torch.Tensor, w: "DenseWeight | DenseWeightFP8", out_fp32: boo
             splits = max(1, min(round(900 / tiles), max(1, (k // 64) // 8)))
         else:
             warps = 2 if small or tiles >= 200 else 4
-    out = torch.empty(m, w.n, dtype=torch.float32 if out_fp32 else torch.float16, device=x.device)
+    if out is not None and (isinstance(w, DenseWeightFP8) or out.stride(1) != 1 or tuple(out.shape) != (m, w.n)
+                            or out.dtype != (torch.float32 if out_fp32 else torch.float16)):
+        raise ValueError("dense_gemm: out must be [m, n] with unit column stride, in the output dtype, FP16 weights")
+    out = out if out is not None else torch.empty(m, w.n, dtype=torch.float32 if out_fp32 else torch.float16,
+                                                  device=x.device)
     rs = row_scale.data_ptr() if row_scale is not None else None
     wk = fp8_config or (fp8_wk_config(m, tiles, k // 64) if isinstance(w, DenseWeightFP8) and FP8_WK else None)
     if isinstance(w, DenseWeightFP8) and wk is not None:
@@ -778,7 +784,7 @@ def dense_gemm(x: torch.Tensor, w: "DenseWeight | DenseWeightFP8", out_fp32: boo
         check("dense_gemm_fp8", code)
         return out
     code = lib().seventy_dense_gemm(out.data_ptr(), 1 if out_fp32 else 0, x.data_ptr(), w.wpk.data_ptr(), m, w.n,
-                                    w.n_padded, k, splits, warps, wsp, need, rs, _stream(x))
+                                    w.n_padded, k, splits, warps, wsp, need, rs, out.stride(0), _stream(x))
     check("dense_gemm", code)
     return out
 

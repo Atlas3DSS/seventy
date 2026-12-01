@@ -184,8 +184,11 @@ class Linear:
         """One part of _gguf_call into its columns of y from col; returns the next part's first column."""
         if kind == "F16":
             rows = w.n if isinstance(w, kernels.DenseWeight) else w.shape[0]
-            y[:, col : col + rows] = (kernels.dense_gemm(x, w, out_fp32=False) if isinstance(w, kernels.DenseWeight)
-                                      else x @ w.T)
+            if isinstance(w, kernels.DenseWeight) and x.shape[0] <= 64:
+                kernels.dense_gemm(x, w, out_fp32=False, out=y[:, col : col + rows])
+            else:
+                y[:, col : col + rows] = (kernels.dense_gemm(x, w, out_fp32=False) if isinstance(w, kernels.DenseWeight)
+                                          else x @ w.T)
             return col + rows
         if exact:
             kernels.gguf_gemv(x, w, kind, k, y[:, col : col + w.shape[0]])
