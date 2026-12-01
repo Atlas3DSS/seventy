@@ -1351,12 +1351,32 @@ HC_ROWS = 3
 with cold weights on the V100)."""
 
 
+_HC_WORK: dict = {}
+
+
+def hc_split_work(device: torch.device, c_used: int, k: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """The workspace and zeroed counters of the sliced hc_down (seventy_hc_down_split) on device, shared by the
+    hyper-connections of the device (one stream at a time) and grown to fit c_used rows of k values. Call it when
+    the model loads: a CUDA graph capture must not make it."""
+    device = torch.device(device)
+    need = lib().seventy_hc_split_workspace(c_used, k)
+    groups = (c_used + 7) // 8
+    have = _HC_WORK.get(device)
+    if have is None or have[0].numel() * 4 < need or have[1].numel() < groups:
+        _HC_WORK[device] = (torch.empty(need // 4 + 4, dtype=torch.float32, device=device),
+                            torch.zeros(max(groups, 64), dtype=torch.int32, device=device))
+    return _HC_WORK[device]
+
+
 def hc_down(h: torch.Tensor, norm: torch.Tensor, first: torch.Tensor, c_used: int, rank: int, hc: int,
-            eps: float) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
+            eps: float, work: tuple[torch.Tensor, torch.Tensor] | None = None
+            ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
     """The norm, the first product and the act step of a hyper-connection in one launch (seventy_hc_down): of the
     streams h FP32 [rows, hc * hidden] (1 to HC_ROWS rows) with the norm weight FP32 [hc * hidden] (already 1 + w) and
     the first c_used rows of first (FP16 [>= c_used, hc * hidden], row-major), (s = silu(d / hc) FP32 [rows, rank],
-    2 sigmoid(d / hc) FP32 [rows, hc] or None, the stream scales rs FP32 [rows, hc])."""
+    2 sigmoid(d / hc) FP32 [rows, hc] or None, the stream scales rs FP32 [rows, hc]). work (hc_split_work, up to 8
+    rows): the weight rows in slices over more blocks (seventy_hc_down_split), the same values up to the order of
+    the FP32 sums."""
     _expect(h, "h", torch.float32)
     _expect(first, "first", torch.float16)
     h = h.contiguous()
@@ -1364,6 +1384,13 @@ def hc_down(h: torch.Tensor, norm: torch.Tensor, first: torch.Tensor, c_used: in
     rs = torch.empty(rows, hc, dtype=torch.float32, device=h.device)
     s = torch.empty(rows, rank, dtype=torch.float32, device=h.device)
     w = torch.empty(rows, hc, dtype=torch.float32, device=h.device) if c_used > rank else None
+    if work is not None:
+        ws, counters = work
+        check("hc_down_split", lib().seventy_hc_down_split(
+            rs.data_ptr(), s.data_ptr(), w.data_ptr() if w is not None else None, h.data_ptr(), norm.data_ptr(),
+            first.data_ptr(), rows, k, k // hc, c_used, rank, hc, eps, ws.data_ptr(), ws.numel() * 4,
+            counters.data_ptr(), _stream(h)))
+        return s, w, rs
     check("hc_down", lib().seventy_hc_down(rs.data_ptr(), s.data_ptr(), w.data_ptr() if w is not None else None,
                                            h.data_ptr(), norm.data_ptr(), first.data_ptr(), rows, k, k // hc, c_used,
                                            rank, hc, eps, _stream(h)))

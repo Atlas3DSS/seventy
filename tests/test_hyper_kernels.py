@@ -41,10 +41,12 @@ def test_hyper_connection_kernels(rows):
     torch.testing.assert_close(kernels.hc_inject(h.clone(), y, inj, HC), want_h, rtol=1e-6, atol=1e-5)
 
 
+@pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("rows", [1, 2, 3, 5, 8])
-def test_fused_hyper_connection_matches_fp64(rows):
-    """hc_down and hc_up_combine (the norm folded into the first product, FP32 activations) against FP64 from the
-    same FP16 weights: the block input, the injection weights and the stream scales."""
+def test_fused_hyper_connection_matches_fp64(rows, split):
+    """hc_down (unsliced, or sliced with its workspace: twice, the counters back to 0) and hc_up_combine (the norm
+    folded into the first product, FP32 activations) against FP64 from the same FP16 weights: the block input, the
+    injection weights and the stream scales."""
     from seventy.ops import kernels
 
     g = torch.Generator().manual_seed(rows)
@@ -55,7 +57,13 @@ def test_fused_hyper_connection_matches_fp64(rows):
     f16, u16 = first.half(), up.half()
     norm = 1 + torch.randn(d, generator=g) * 0.1
     h = torch.randn(rows, d, generator=g) * 3
-    s, inj, rs = kernels.hc_down(h.cuda(), norm.cuda(), f16.cuda(), RANK + HC, RANK, HC, 1e-6)
+    if split:
+        work = kernels.hc_split_work(torch.device("cuda"), RANK + HC, d)
+        for _ in range(2):
+            s, inj, rs = kernels.hc_down(h.cuda(), norm.cuda(), f16.cuda(), RANK + HC, RANK, HC, 1e-6, work=work)
+        assert int(work[1].abs().sum()) == 0
+    else:
+        s, inj, rs = kernels.hc_down(h.cuda(), norm.cuda(), f16.cuda(), RANK + HC, RANK, HC, 1e-6)
     x = kernels.hc_up_combine(s, u16.cuda(), h.cuda(), norm.cuda(), rs, HC)
     h64 = h.double().view(rows, HC, HIDDEN)
     want_rs = torch.rsqrt(h64.pow(2).mean(-1) + 1e-6)
