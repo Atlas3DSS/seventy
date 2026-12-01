@@ -454,7 +454,7 @@ const field = {
   prefill_budget: "f-prefill", kv_cache_dtype: "f-kv", max_images_per_request: "f-images", max_videos_per_request: "f-videos",
   max_image_pixels: "f-pixels", served_model_name: "f-name", host: "f-host", port: "f-port", api_key: "f-key",
   yarn_factor: "f-yarn", activation_reserve: "f-reserve", cache_entries: "f-entries", max_tokens_default: "f-maxtok",
-  expert_profile: "f-profile",
+  expert_profile: "f-profile", mtp_experts: "f-mtpx",
 };
 
 /* ---------- sliders: every option with a range is a slider with its value in a small box beside it ---------- */
@@ -517,6 +517,9 @@ async function loadStart() {
   for (const [k, id] of Object.entries(field)) if (k in s && s[k] !== null && k !== "model" && k !== "draft_model" && k !== "api_key") $(id).value = s[k];
   if ("thinking" in s) $("f-think").value = s.thinking ? "1" : "0";
   if ("cuda_graphs" in s) $("f-graphs").checked = s.cuda_graphs;
+  if ("gguf_int8" in s) $("f-int8").checked = !!s.gguf_int8;
+  mtpByHand = !!s.mtp_tokens;
+  mtpDefault();
   if ("prefix_cache" in s) $("f-prefix").checked = s.prefix_cache;
   if ("vision" in s) wantVision = s.vision !== false;
   if ("expert_offload" in s) $("f-offload").value = Math.round((s.expert_offload || 0) * 100);
@@ -570,8 +573,19 @@ let wantVision = true;
 function currentModel() { return modelList.find((x) => x.path === $("f-model").value); }
 function modelHasVision() { const m = currentModel(); return !!(m && m.details && m.details.vision); }
 function modelCanOffload() { const m = currentModel(); return !!(m && m.details && m.details.offload); }
+function modelIsGguf() { const m = currentModel(); return !!(m && m.details && m.details.weights === "gguf"); }
+function ggufMoe() { const m = currentModel(); return modelIsGguf() && !!(m.details && m.details.moe); }
+let mtpByHand = false;
+function mtpDefault() {
+  const m = currentModel(), d = (m && m.details) || {};
+  if (!mtpByHand && d.mtp_tokens) { $("f-mtp").value = d.mtp_tokens; syncSliders(); }
+}
 
 function visionState() {
+  const gguf = modelIsGguf();
+  $("f-int8").disabled = !gguf;
+  $("f-int8-box").classList.toggle("disabled", !gguf);
+  $("f-mtpx-box").hidden = $("f-draft").value !== "mtp" || !ggufMoe();
   const off = modelCanOffload();
   $("f-offload").disabled = !off;
   $("f-offload-box").classList.toggle("disabled", !off);
@@ -608,6 +622,7 @@ function renderDrafters(want) {
 function draftNote() {
   const v = $("f-draft").value;
   $("f-mtp-box").hidden = v !== "mtp";
+  $("f-mtpx-box").hidden = v !== "mtp" || !ggufMoe();
   $("draft-note").textContent = v === "mtp"
     ? "The MTP layer of the model drafts the tokens. You do not download a drafter. With many short requests at the same time, MTP is faster than DFlash2. With one stream and for agent work with long prompts, DFlash2 is faster."
     : v ? "DFlash2 is the fastest drafter for one stream and for agent work with long prompts."
@@ -617,7 +632,9 @@ function draftNote() {
 function settingsFromForm() {
   const num = (id) => ($(id).value === "" ? null : +$(id).value);
   return {
-    model: $("f-model").value, draft_model: $("f-draft").value || null, mtp_tokens: num("f-mtp") || 4,
+    model: $("f-model").value, draft_model: $("f-draft").value || null, mtp_tokens: num("f-mtp") || null,
+    mtp_experts: ggufMoe() && $("f-draft").value === "mtp" ? $("f-mtpx").value : "model",
+    gguf_int8: modelIsGguf() && $("f-int8").checked,
     gpus: [...$("f-gpus").querySelectorAll("input:checked")].map((c) => +c.value),
     max_model_len: num("f-maxlen"), max_num_seqs: num("f-seqs") || 8, gpu_memory_utilization: Math.min(1, num("f-util") || 1),
     prefill_budget: num("f-prefill") || 8192, kv_cache_dtype: $("f-kv").value, thinking: $("f-think").value === "1",
@@ -671,7 +688,13 @@ const TIPS = {
   offload: null,
   mtp: ["MTP draft tokens per step",
     "How many tokens the model's MTP layer guesses ahead in each step. The model then checks all the guesses in one step and keeps the ones it agrees with, so a step can make several tokens.",
-    "More guesses help when the text is predictable (code, quoted text) and cost a little time when they are rejected. 3 or 4 suit most uses."],
+    "More guesses help when the text is predictable (code, quoted text) and cost a little time when they are rejected. The model's own default suits most uses: 5 for Flash-Next models, 4 for the others. The model stops guessing early in a step when it is unsure."],
+  mtpexperts: ["MTP drafter's experts",
+    "The MTP layer of a GGUF mixture-of-experts model has its own experts. 2-bit stores them in about a quarter of the memory of 8 bits: Flash-Next's MTP layer then takes 0.7 GB of GPU memory instead of 1.7 GB, which leaves more room for the model's own experts and the KV cache.",
+    "The answers do not change: the model checks every guess. With 2-bit experts a few more guesses can be rejected. On one GPU, 2-bit is usually faster overall."],
+  int8: ["GGUF products with 8-bit activations",
+    "By default seventy multiplies GGUF weights with the exact activations (FP16, sums in FP32). With this on, the activations are rounded to 8 bits first, as llama.cpp does: faster on some shapes, with slightly different answers.",
+    "Leave it off unless you have measured that it is faster for your model and you accept answers that are not exact."],
   yarn: ["Longer context with YaRN",
     "YaRN stretches the model's position encoding so that it reads contexts longer than it was trained on: the factor multiplies the model's own limit (2: 262,144 to 524,288 tokens). 1 turns it off.",
     "Use it only when you need contexts beyond the model's limit: the model's answers at short contexts can change a little, and a longer context needs a bigger KV cache. A model whose configuration already has YaRN does not need it."],
@@ -788,7 +811,10 @@ document.addEventListener("keydown", (e) => {
 addEventListener("scroll", placeTip, true);
 addEventListener("resize", placeTip);
 for (const id of Object.values(field).concat(["f-think", "f-graphs", "f-prefix", "f-offload", "f-ctk"])) $(id).addEventListener("input", schedulePlan);
-$("f-model").addEventListener("change", () => { $("f-maxlen").value = ""; modelNote(); renderDrafters($("f-draft").value); schedulePlan(); });
+$("f-model").addEventListener("change", () => { $("f-maxlen").value = ""; modelNote(); mtpDefault(); renderDrafters($("f-draft").value); schedulePlan(); });
+$("f-mtp").addEventListener("input", () => { mtpByHand = true; });
+$("f-int8").addEventListener("change", schedulePlan);
+$("f-mtpx").addEventListener("change", schedulePlan);
 $("f-graphs").addEventListener("change", schedulePlan);
 $("f-prefix").addEventListener("change", () => { $("f-entries").disabled = !$("f-prefix").checked; $("f-entries").closest("label").classList.toggle("disabled", !$("f-prefix").checked); syncSliders(); schedulePlan(); });
 $("f-draft").addEventListener("change", draftNote);

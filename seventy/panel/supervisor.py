@@ -33,7 +33,9 @@ class Settings:
     model: str
     gpus: list[int]
     draft_model: str | None = None
-    mtp_tokens: int = 4
+    mtp_tokens: int | None = None
+    mtp_experts: str = "model"
+    gguf_int8: bool = False
     max_model_len: int | None = None
     max_num_seqs: int = 8
     gpu_memory_utilization: float = 1.0
@@ -81,8 +83,12 @@ class Settings:
             cmd += ["--max-model-len", str(self.max_model_len)]
         if self.draft_model:
             cmd += ["--draft-model", self.draft_model]
-        if self.draft_model == "mtp":
+        if self.draft_model == "mtp" and self.mtp_tokens:
             cmd += ["--mtp-tokens", str(self.mtp_tokens)]
+        if self.draft_model == "mtp" and self.mtp_experts != "model":
+            cmd += ["--mtp-experts", self.mtp_experts]
+        if self.gguf_int8:
+            cmd += ["--gguf-int8"]
         if self.served_model_name:
             cmd += ["--served-model-name", self.served_model_name]
         kwargs = dict(self.chat_template_kwargs or {})

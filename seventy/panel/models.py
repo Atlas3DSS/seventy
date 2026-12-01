@@ -89,6 +89,7 @@ def classify(raw: dict, where: str, name: str, size: int, tokenizer: bool, mtp: 
         "architecture": cfg.architecture, "layers": t.num_layers, "hidden": t.hidden_size,
         "weights": cfg.quant.method, "vision": cfg.vision is not None,
         "max_context": t.max_context, "kv_heads": t.num_kv_heads, "mtp": mtp,
+        "mtp_tokens": 5 if t.exp is not None else 4,
         "gpu_counts": [n for n in GPU_COUNTS if not split_problems(cfg, n)],
         "fits": fits(cfg, size, gpu_bytes, gpu_count) if gpu_bytes and size else None,
     })
@@ -312,8 +313,14 @@ RECOMMENDED = (
      "repo": "nvidia/Qwen3.8-Flash-Next-FP4-Local", "variant": None, "size": 102.3e9,
      "needs": "4 GPUs of 32 GB, or 3 or 16 GB GPUs with experts in host memory",
      "about": "NVFP4 experts trained for 4-bit (quantization-aware distillation), images and video, MTP layer"},
+    {"key": "flash-next-coder", "flavor": "Qwen3.8 Flash-Next Coder", "kind": "mixture of experts, half the experts",
+     "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF", "variant": "IQ1_M", "size": 62.5e9,
+     "needs": "1 GPU of 32 GB and 32 GB of free host memory, or 2 or more GPUs",
+     "about": "GGUF IQ1_M for code and agent work (ISTA-DASLab removed half of the experts), text only, with "
+              "ggml-org's MTP layer: Flash-Next on one GPU"},
 )
-"""One recommended model of each Qwen3.8 flavor for the Models page (a GGUF repository with the variant to get)."""
+"""One recommended model of each Qwen3.8 flavor for the Models page (a GGUF repository with the variant to get), and
+the Flash-Next Coder that fits one GPU."""
 
 RECOMMENDED_DRAFTERS = (
     {"key": "dflash2-27b", "flavor": "DFlash2 drafter", "kind": "for Qwen3.8-27B", "repo": "incoai/Qwen3.8-27B-DFlash2",

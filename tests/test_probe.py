@@ -22,6 +22,9 @@ def test_probe_weights_match_what_the_engine_measured_for_flash_next():
     assert abs(full / gib - 19.19) < 0.03 and host0 == 0
     assert abs(off / gib - 10.06) < 0.05 and 40 * gib < host < 44 * gib
     assert memory.probe_weights(FLASH_NEXT_TP4, mtp=True)[0] - full == FLASH_NEXT_TP4["mtp"]
+    small = {**FLASH_NEXT_TP4, "mtp_q2_0": FLASH_NEXT_TP4["mtp"] // 4}
+    assert memory.probe_weights(small, mtp=True, mtp_experts="q2_0")[0] - full == FLASH_NEXT_TP4["mtp"] // 4
+    assert memory.probe_weights(FLASH_NEXT_TP4, mtp=True, mtp_experts="q2_0")[0] - full == FLASH_NEXT_TP4["mtp"]
     assert full - memory.probe_weights(FLASH_NEXT_TP4, vision=False)[0] == FLASH_NEXT_TP4["vision"]
 
 
@@ -29,7 +32,10 @@ def test_probe_weights_match_what_the_engine_measured_for_flash_next():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_probe_scales_to_the_whole_shard(flash_next_path):
     """The probe (the first layers up to one of each kind) scaled by memory.probe_weights gives what the whole shard
-    of rank 0 of 4 takes on the GPU, without experts in host memory and with half of them there (slots and banks)."""
+    of rank 0 of 4 takes on the GPU to 1%, without experts in host memory and with half of them there (slots and
+    banks). The bound is the allocator's: how it packs the tensors of 1 to 10 MiB into its 20 MiB segments moves the
+    whole shard by up to about 0.6% between builds with and without experts in host memory, which a probe without
+    them cannot see (the engine sizes its KV cache from the memory it measures, so the plan is a prediction)."""
     moe_model_path = flash_next_path
     measured = probe.probe(str(moe_model_path), 4)
     gc.collect()
@@ -37,7 +43,7 @@ def test_probe_scales_to_the_whole_shard(flash_next_path):
     for offload in (0.0, 0.5):
         model, used = probe.build_rank0(str(moe_model_path), 4, None, True, offload)
         est, _ = memory.probe_weights(measured, offload)
-        assert abs(est - used) < 0.005 * used, (offload, est, used)
+        assert abs(est - used) < 0.01 * used, (offload, est, used)
         del model
         gc.collect()
         torch.cuda.empty_cache()

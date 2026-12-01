@@ -57,6 +57,14 @@ def test_settings_command_passes_the_mtp_tokens_only_to_the_mtp_drafter():
     assert "--draft-model" not in Settings(model="/m", gpus=[0]).command()
 
 
+def test_settings_command_leaves_the_mtp_tokens_to_the_model_and_passes_the_gguf_options():
+    """Without mtp_tokens the engine takes the model's own count; mtp_experts goes only with the MTP drafter."""
+    cmd = Settings(model="/m", gpus=[0], draft_model="mtp", mtp_experts="q2_0", gguf_int8=True).command()
+    assert "--mtp-tokens" not in cmd and cmd[cmd.index("--mtp-experts") + 1] == "q2_0" and "--gguf-int8" in cmd
+    plain = Settings(model="/m", gpus=[0], draft_model="/d", mtp_experts="q2_0").command()
+    assert "--mtp-experts" not in plain and "--gguf-int8" not in plain
+
+
 def fake_inventory(n=4, mem=32 << 30, cc=(7, 0)):
     gpus = [hardware.Gpu(i, "Tesla V100-SXM2-32GB", f"u{i}", f"00000000:{i:02x}:00.0", mem, cc,
                          {j: 2 for j in range(n) if j != i}) for i in range(n)]
@@ -101,6 +109,7 @@ def test_plan_for_the_mtp_drafter(model_path, tmp_path):
     assert any("1 to 7" in e for e in planner.plan(Settings(model=str(model_path), gpus=[0, 1, 2, 3],
                                                              draft_model="mtp", mtp_tokens=0), inv)["errors"])
     assert models.check(model_path).details["mtp"] is True
+    assert models.check(model_path).details["mtp_tokens"] == 4
     bare = tmp_path / "bare"
     bare.mkdir()
     (bare / "config.json").write_text((Path(model_path) / "config.json").read_text())
@@ -593,7 +602,7 @@ def test_recommended_models_are_found_installed(tmp_path):
     assert rec[models.RECOMMENDED[0]["key"]]["installed"] and rec[models.RECOMMENDED[0]["key"]]["ok"]
     assert rec[gguf["key"]]["installed"] and not rec[gguf["key"]]["ok"]
     assert not any(r["installed"] for r in rec.values() if r["drafter"])
-    assert {r["key"] for r in models.RECOMMENDED} == {"27b", "35b-a3b", "flash-next"}
+    assert {r["key"] for r in models.RECOMMENDED} == {"27b", "35b-a3b", "flash-next", "flash-next-coder"}
 
 
 def test_a_folder_with_missing_weight_files_is_not_ready(tmp_path):

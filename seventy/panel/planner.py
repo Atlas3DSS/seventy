@@ -173,7 +173,7 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
     mtp = s.draft_model == "mtp"
     if mtp and not has_mtp(s.model):
         errors.append("the model has no MTP layer; choose a DFlash2 drafter or none")
-    if mtp and not 1 <= s.mtp_tokens <= 7:
+    if mtp and s.mtp_tokens is not None and not 1 <= s.mtp_tokens <= 7:
         errors.append("the MTP drafter drafts 1 to 7 tokens per step")
     if s.draft_model and not mtp:
         errors.extend(memory.drafter_problems(cfg, s.draft_model))
@@ -209,7 +209,7 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
         gpu_bytes = nvml_bytes - CUDA_HIDDEN
         probe = probes.get(s.model, tp) if probes else None
         if probe:
-            weights, host_experts = memory.probe_weights(probe, offload, s.vision, mtp)
+            weights, host_experts = memory.probe_weights(probe, offload, s.vision, mtp, s.mtp_experts)
         else:
             gpu_total, host_experts = memory.offload_split(s.model, cfg, tp, offload)
             weights = gpu_total // tp + memory.tied_head_bytes(cfg, tp)

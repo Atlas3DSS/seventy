@@ -94,9 +94,9 @@ def probe(model_path: str, tp: int, vision: bool = True, mtp: bool = False, devi
     allocator gives for it, which is more than its tensors (a large block whose rest is under 1 MiB is not split):
     a second build of 2k layers gives the allocated bytes of k layers, which the tensors of each kind divide. Returns
     base (embeddings, head and the other model parts), vision, mtp (the MTP layer as a drafter, when asked and
-    present), per layer kind its bytes, its routed experts' bytes and the routed experts per rank, and the count of
+    present; for GGUF models also mtp_q2_0, with its experts in Q2_0 as --mtp-experts q2_0 stores them), per layer kind its bytes, its routed experts' bytes and the routed experts per rank, and the count of
     each kind in the model."""
-    from .config import has_mtp, load_config
+    from .config import has_mtp, is_gguf_folder, load_config
     from .engine.engine import make_drafter
 
     cfg = load_config(Path(model_path))
@@ -136,7 +136,7 @@ def probe(model_path: str, tp: int, vision: bool = True, mtp: bool = False, devi
         per_kind = {k: int(v * scale) for k, v in per_kind.items()}
     built = sum(per_kind[kinds[i]] for i in range(layers))
     base = total - vision_bytes - built
-    mtp_bytes = 0
+    mtp_bytes = mtp_q2_0 = 0
     if mtp and has_mtp(model_path):
         torch.cuda.synchronize(dev)
         before = torch.cuda.memory_allocated(dev)
@@ -144,7 +144,22 @@ def probe(model_path: str, tp: int, vision: bool = True, mtp: bool = False, devi
         torch.cuda.synchronize(dev)
         mtp_bytes = torch.cuda.memory_allocated(dev) - before
         del drafter
-    return {"tp": tp, "vision": vision_bytes, "base": base, "mtp": mtp_bytes, "layer": per_kind, "experts": experts,
+        if is_gguf_folder(Path(model_path)):
+            from .model import moe
+
+            gc.collect()
+            torch.cuda.empty_cache()
+            kept, moe.MTP_EXPERTS = moe.MTP_EXPERTS, "q2_0"
+            try:
+                before = torch.cuda.memory_allocated(dev)
+                drafter = make_drafter("mtp:3", str(model_path), model, dev, torch.float16, model.par)
+                torch.cuda.synchronize(dev)
+                mtp_q2_0 = torch.cuda.memory_allocated(dev) - before
+                del drafter
+            finally:
+                moe.MTP_EXPERTS = kept
+    return {"tp": tp, "vision": vision_bytes, "base": base, "mtp": mtp_bytes, "mtp_q2_0": mtp_q2_0,
+            "layer": per_kind, "experts": experts,
             "alpha": alpha, "experts_per_rank": per_rank, "count": {k: kinds.count(k) for k in first},
             "layers_built": layers}
 
