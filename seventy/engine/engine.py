@@ -650,7 +650,7 @@ class Engine:
             r = w.request
             p = r.params
             stop, limit = self._stops(r)
-            if (not (len(r.draft) == k or (g.conf and 1 <= len(r.draft) <= k)) or not eligible(p)
+            if (not (len(r.draft) == k or (g.conf and 0 <= len(r.draft) <= k)) or not eligible(p)
                     or len(r.output) < p.min_tokens or len(stop) > STOP_SLOTS):
                 return None
             row = {"tokens": [r.last_token] + r.draft, "start": w.start, "delta": r.rope_delta, "slot": r.slot,

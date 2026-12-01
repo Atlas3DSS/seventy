@@ -416,18 +416,24 @@ class Indexer:
         self.q_norm = (ckpt.tensor(f"{p}.q_layernorm.weight").float() + 1.0).to(device)
         self.k_norm = (ckpt.tensor(f"{p}.k_layernorm.weight").float() + 1.0).to(device)
         self.proj16 = None
+        self.scale = 1.0
         w = self.proj.dense
-        if w.is_cuda and torch.equal(w.half().float(), w):
+        top = float(w.abs().max()) if w.numel() else 0.0
+        shift = math.floor(math.log2(65504.0 / top)) if top > 0 else 0
+        ws = w * 2.0 ** shift
+        if w.is_cuda and torch.equal(ws.half().float(), ws):
             from ..ops.kernels import DenseWeight
 
-            self.proj16 = DenseWeight(w.half())
-            self.proj.dense = w.half()
+            self.proj16 = DenseWeight(ws.half())
+            self.proj.dense = ws.half()
+            self.scale = 2.0 ** -shift
             torch.cuda.empty_cache()
 
     def prep(self, x: torch.Tensor, cos, sin) -> tuple[torch.Tensor, torch.Tensor]:
         """The GPU path of queries_and_keys for FP16 x: (queries FP16 [T, heads, dim], raw keys FP16 [T, dim]). With
-        FP16 weights (exact for the checkpoint's weights): one product with FP32 sums (the dense GEMM kernel up to 64
-        tokens, else cuBLAS tensor cores), then seventy_qsa_index_prep; else queries_and_keys."""
+        FP16 weights (the checkpoint's weights times the power of 2 that keeps them all exact in FP16, its largest
+        below 65504): one product with FP32 sums (the dense GEMM kernel up to 64 tokens, else cuBLAS tensor cores),
+        then seventy_qsa_index_prep with the inverse power of 2; else queries_and_keys."""
         if self.proj16 is None or x.dtype != torch.float16:
             iq, ik = self.queries_and_keys(x, cos, sin)
             return iq.to(torch.float16), ik.to(torch.float16)
@@ -437,11 +443,11 @@ class Indexer:
             qk = kernels.dense_gemm(x, self.proj16)
         else:
             qk = torch.mm(x, self.proj.dense.T, out_dtype=torch.float32)
-        return kernels.qsa_index_prep(qk, self.q_norm, cos, sin, self.heads, self.eps)
+        return kernels.qsa_index_prep(qk, self.q_norm, cos, sin, self.heads, self.eps, self.scale)
 
     def queries_and_keys(self, x: torch.Tensor, cos, sin) -> tuple[torch.Tensor, torch.Tensor]:
         """(normed, rotated queries [T, heads, dim], raw keys [T, dim]) of the block input x [T, hidden]."""
-        qk = F.linear(x.float(), self.proj.dense.float())
+        qk = F.linear(x.float(), self.proj.dense.float()) * self.scale
         q = qk[:, : self.heads * self.dim].view(-1, self.heads, self.dim)
         k = qk[:, self.heads * self.dim :]
         q = _rms(q.reshape(-1, self.dim), self.q_norm, self.eps).view(-1, self.heads, self.dim)

@@ -78,6 +78,7 @@ def _nvfp4_head(w, rows: int = 1024):
 
 
 DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "full")
+FIRST_FULL = os.environ.get("SEVENTY_MTP_FIRST_FULL", "1") == "1"
 """The MTP draft head of a GGUF model: "full" (default) over the whole vocabulary; "subset" computes the later drafts
 of a step over the 106,299 tokens of the draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset Strata ships:
 English, code and whole scripts such as the CJK ones; github.com/Niko1221/Strata, MIT License) on those rows of the LM
@@ -192,7 +193,7 @@ class MtpDrafter:
     def argmax_conf(self, h: torch.Tensor, full: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
         """(argmax, its probability under the draft head) of each row of MTP outputs h; full: over the whole
         vocabulary on the target's LM head (the first draft of a step, the one most often accepted)."""
-        if full and self.vocab_ids is not None:
+        if full and FIRST_FULL and self.vocab_ids is not None:
             return self.target.head_top_conf(h)
         return self.target.head_top_conf(h, self.head, self.vocab_ids)
 

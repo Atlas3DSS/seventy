@@ -77,13 +77,15 @@ SEVENTY_API int seventy_nvfp4_gemm_dequantize(void *out, const void *wpk, const 
  * dk = dv = 128, 2 <= taps <= 4, hv a multiple of hk.
  * commit = 0 leaves the state and history unchanged (speculative verify). commit_lens (int32 [num_seqs], may be
  * null) limits each sequence to its first commit_lens[b] rows (the commit pass after acceptance; out may be null).
+ * tiled > 0 (hv a multiple of it): value head h goes out at head position (h % tiled) * (hv / tiled) + h / tiled, the
+ * input order of a GGUF output projection kept in its blocks; 0: in order.
  */
 SEVENTY_API int seventy_gdn_recurrent(void *out, void *conv_state, float *state, const void *y, int ld,
                                       const float *conv_w, const float *a_log, const float *dt_bias,
                                       const float *norm_w, const int *query_start, const int *context_lens,
                                       const int *state_slots, const int *commit_lens, int commit, int num_seqs,
                                       int hk, int hv, int dk, int dv, int taps, float eps, int sigmoid_gate,
-                                      cudaStream_t stream);
+                                      int tiled, cudaStream_t stream);
 
 /*
  * The commit pass of seventy_gdn_recurrent for `layers` layers in one launch. The arrays of layer l start at a fixed

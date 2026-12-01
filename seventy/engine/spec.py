@@ -131,7 +131,7 @@ def device_accept_top(pred: torch.Tensor, vals: torch.Tensor, idx: torch.Tensor,
     ok = (u_accept * qd <= pd) & (qd > 0)
     n_sampled = ok.long().cumprod(-1).sum(-1)
     q_on_idx = ((idx[:, :k, :, None] == cand[:, :, None, :]) * q[:, :, None, :]).sum(-1)
-    q_on_idx = torch.cat((q_on_idx, torch.zeros_like(q_on_idx[:, :1])), dim=1)
+    q_on_idx = torch.cat((q_on_idx, q_on_idx.new_zeros(b, 1, q_on_idx.shape[-1])), dim=1)
     rows = torch.arange(b, device=pred.device)
     p_n = probs[rows, n_sampled]
     resid = (p_n - q_on_idx[rows, n_sampled]).clamp(min=0)
@@ -143,7 +143,7 @@ def device_accept_top(pred: torch.Tensor, vals: torch.Tensor, idx: torch.Tensor,
     greedy = temp == 0
     n = torch.where(greedy, n_greedy, n_sampled)
     nxt = torch.where(greedy, pred[rows, n_greedy], sampled_next)
-    new = torch.cat((drafts, torch.zeros_like(drafts[:, :1])), dim=1)
+    new = torch.cat((drafts, drafts.new_zeros(b, 1)), dim=1)
     new[rows, n] = nxt
     return n, new
 

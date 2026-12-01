@@ -185,9 +185,11 @@ def gdn_recurrent(
     commit: bool = True,
     commit_lens: torch.Tensor | None = None,
     sigmoid_gate: bool = False,
+    tiled: int = 0,
 ) -> torch.Tensor | None:
     """Fused Gated DeltaNet decode/verify step; see seventy_gdn_recurrent in csrc/seventy.h. With commit_lens, the
-    commit pass of speculative decoding: no outputs, the state takes the first commit_lens[b] rows."""
+    commit pass of speculative decoding: no outputs, the state takes the first commit_lens[b] rows. tiled > 0: value
+    head h goes out at (h % tiled) * (hv / tiled) + h / tiled (a GGUF output projection kept in its blocks)."""
     _expect(y, "y", torch.float16)
     _expect(conv_state, "conv_state", torch.float16)
     _expect(state, "state", torch.float32)
@@ -205,7 +207,7 @@ def gdn_recurrent(
         y.shape[1], conv_weight.data_ptr(), a_log.data_ptr(), dt_bias.data_ptr(), norm_weight.data_ptr(),
         query_start.data_ptr(), context_lens.data_ptr(), state_slots.data_ptr(),
         commit_lens.data_ptr() if commit_lens is not None else None, 1 if (commit or commit_lens is not None) else 0,
-        context_lens.numel(), hk, hv, dk, dv, conv_weight.shape[1], eps, int(sigmoid_gate), _stream(y),
+        context_lens.numel(), hk, hv, dk, dv, conv_weight.shape[1], eps, int(sigmoid_gate), tiled, _stream(y),
     )
     check("gdn_recurrent", code)
     return out
@@ -1391,9 +1393,9 @@ def qsa_pool(pooled: torch.Tensor, raw: torch.Tensor, ring: torch.Tensor, state_
 
 
 def qsa_index_prep(qk: torch.Tensor, q_norm: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, heads: int,
-                   eps: float) -> tuple[torch.Tensor, torch.Tensor]:
+                   eps: float, scale: float = 1.0) -> tuple[torch.Tensor, torch.Tensor]:
     """(indexer queries FP16 [tokens, heads, 128] (RMS norm times q_norm, rotated with cos/sin [tokens, half]), raw
-    keys FP16 [tokens, 128] (the last 128 values)) from the projection qk FP32 [tokens, (heads + 1) * 128]
+    keys FP16 [tokens, 128] (the last 128 values)) from the projection qk FP32 [tokens, (heads + 1) * 128] times scale
     (seventy_qsa_index_prep)."""
     _expect(qk, "qk", torch.float32)
     t = qk.shape[0]
@@ -1404,7 +1406,7 @@ def qsa_index_prep(qk: torch.Tensor, q_norm: torch.Tensor, cos: torch.Tensor, si
     cos, sin = cos.float().contiguous(), sin.float().contiguous()
     check("qsa_index_prep", lib().seventy_qsa_index_prep(
         out.data_ptr(), raw.data_ptr(), qk.data_ptr(), qk.stride(0), q_norm.data_ptr(), None, cos.data_ptr(),
-        sin.data_ptr(), t, heads, dim, half, eps, _stream(qk)))
+        sin.data_ptr(), t, heads, dim, half, eps, scale, _stream(qk)))
     return out, raw
 
 

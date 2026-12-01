@@ -64,6 +64,30 @@ def test_gdn_recurrent_matches_reference(lengths, ctx, taps, sigmoid_gate):
     torch.testing.assert_close(k_conv.cpu()[used].float(), ref_conv[used].float(), rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("tiled", [2, 3])
+def test_gdn_recurrent_tiled_output_is_the_head_permutation(tiled):
+    """tiled: value head h at (h % tiled) * (hv / tiled) + h / tiled, as GatedDeltaNetLayer._owned reorders it."""
+    torch.manual_seed(tiled)
+    hk, hv, d, taps, eps = 2, 6, 128, 4, 1e-6
+    conv_dim = 2 * hk * d + hv * d
+    width = conv_dim + hv * d + 2 * hv
+    dev = "cuda"
+    i32 = lambda xs: torch.tensor(xs, dtype=torch.int32, device=dev)
+    y = (torch.randn(5, width) * 0.5).half().to(dev)
+    conv_w, a_log, dt_bias = torch.randn(conv_dim, taps, device=dev) * 0.3, torch.randn(hv, device=dev) * 0.5, \
+        torch.randn(hv, device=dev) * 0.5
+    norm_w = 1.0 + torch.randn(d, device=dev) * 0.1
+    conv_state = (torch.randn(2, conv_dim, taps - 1, device=dev) * 0.5).half()
+    state = torch.randn(2, hv, d, d, device=dev) * 0.05
+    outs = []
+    for t in (0, tiled):
+        outs.append(kernels.gdn_recurrent(y, conv_w, conv_state.clone(), state.clone(), a_log, dt_bias, norm_w,
+                                          i32([0, 2, 5]), i32([4, 0]), i32([1, 0]), hk, hv, eps, commit=False,
+                                          tiled=t))
+    want = outs[0].reshape(5, -1, tiled, d).transpose(1, 2).reshape(5, -1)
+    assert torch.equal(outs[1], want)
+
+
 def test_verify_then_commit_equals_running_accepted_rows():
     torch.manual_seed(9)
     hk, hv, d, taps, eps = 2, 6, 128, 4, 1e-6

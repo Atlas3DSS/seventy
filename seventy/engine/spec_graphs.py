@@ -31,6 +31,7 @@ from .step import StepInput
 ROW_BUDGET = 32
 MIN_ROWS = 4
 MTP_MIN_P = float(os.environ.get("SEVENTY_MTP_MIN_P", "0.5"))
+MTP_WEAK = os.environ.get("SEVENTY_MTP_WEAK", "1") == "1"
 """MTP drafting with a confidence stop (Strata's --spec-min-p, github.com/Niko1221/Strata, MIT License): each step
 drafts the first token, then another while the last one's probability under the draft head is at least MTP_MIN_P (up
 to the drafter's block), and the next step verifies only those drafts. 0 turns it off (every step drafts and
@@ -233,7 +234,7 @@ class SpecGraphs:
                 out = self._body(b, x)
             self.graphs[b] = (graph, x, out)
             if self.conf:
-                for v in range(self.block, 1, -1):
+                for v in range(self.block, 0, -1):
                     self.conf_graphs[(b, v)] = (*self._capture_one(pool, lambda v=v: self._conf_body(b, x, v)), x)
                 self.chain[b] = self._capture_one(pool, lambda: self._chain_body(b, x))
         torch.cuda.synchronize(self.device)
@@ -341,8 +342,12 @@ class SpecGraphs:
         graph.replay()
         ns, news = out["n"][:n].tolist(), out["new"][:n].tolist()
         tok, conf = out["tok"][:n].tolist(), out["conf"][:n].tolist()
-        drafts = [[t] for t in tok]
-        active = [c >= MTP_MIN_P for c in conf]
+        if MTP_WEAK:
+            drafts = [[t] for t in tok]
+            active = [c >= MTP_MIN_P for c in conf]
+        else:
+            active = [c >= MTP_MIN_P for c in conf]
+            drafts = [[t] if a else [] for t, a in zip(tok, active)]
         chain, cout = self.chain[b]
         for _ in range(self.block - 2):
             if not any(active):
@@ -351,7 +356,8 @@ class SpecGraphs:
             tok, conf = cout["tok"][:n].tolist(), cout["conf"][:n].tolist()
             for i in range(n):
                 if active[i]:
-                    drafts[i].append(tok[i])
+                    if MTP_WEAK or conf[i] >= MTP_MIN_P:
+                        drafts[i].append(tok[i])
                     active[i] = conf[i] >= MTP_MIN_P
         return ns, news, drafts
 

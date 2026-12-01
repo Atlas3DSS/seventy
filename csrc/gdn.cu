@@ -59,7 +59,7 @@ __global__ void __launch_bounds__(kThreads) gdn_recurrent_kernel(
     half *out, half *conv_state, float *state, const half *y, int ld, const float *conv_w, const float *a_log,
     const float *dt_bias, const float *norm_w, const int *query_start, const int *context_lens,
     const int *state_slots, const int *commit_lens, int commit, int hk, int hv, float eps, int64_t y_ls,
-    int64_t conv_ls, int64_t state_ls, int params_ls, int sigmoid_gate) {
+    int64_t conv_ls, int64_t state_ls, int params_ls, int sigmoid_gate, int tiled) {
   __shared__ __align__(16) half raw[kChunk][4 * kD];
   __shared__ __align__(16) float qs[kChunk][kD];
   __shared__ __align__(16) float ks[kChunk][kD];
@@ -68,6 +68,7 @@ __global__ void __launch_bounds__(kThreads) gdn_recurrent_kernel(
   __shared__ float kq_s[kChunk], decay_s[kChunk], beta_s[kChunk], rinv_s[kChunk];
   const int b = blockIdx.x / hv;
   const int h = blockIdx.x % hv;
+  const int oh = tiled > 0 ? (h % tiled) * (hv / tiled) + h / tiled : h;
   const int t0 = query_start[b];
   const int tokens = commit_lens != nullptr ? commit_lens[b] : query_start[b + 1] - t0;
   if (tokens <= 0) return;
@@ -227,7 +228,7 @@ __global__ void __launch_bounds__(kThreads) gdn_recurrent_kernel(
         const float z = __half2float(raw[t][3 * kD + ov]);
         const float gate = sigmoid_gate ? 1.0f / (1.0f + expf(-z)) : z / (1.0f + expf(-z));
         const float r = os[t * 2 * kD + ov] * rinv_s[t] * nw * gate;
-        out[static_cast<int64_t>(t0 + c0 + t) * hv * kD + h * kD + ov] = __float2half_rn(r);
+        out[static_cast<int64_t>(t0 + c0 + t) * hv * kD + oh * kD + ov] = __float2half_rn(r);
       }
     }
     __syncthreads();
@@ -275,11 +276,11 @@ void launch_recurrent(dim3 grid, half *out, half *conv_state, float *state, cons
                       const float *a_log, const float *dt_bias, const float *norm_w, const int *query_start,
                       const int *context_lens, const int *state_slots, const int *commit_lens, int commit, int hk,
                       int hv, float eps, int64_t y_ls, int64_t conv_ls, int64_t state_ls, int params_ls,
-                      int sigmoid_gate, cudaStream_t stream) {
+                      int sigmoid_gate, int tiled, cudaStream_t stream) {
   gdn_recurrent_kernel<kTaps><<<grid, kThreads, 0, stream>>>(out, conv_state, state, y, ld, conv_w, a_log, dt_bias,
                                                              norm_w, query_start, context_lens, state_slots,
                                                              commit_lens, commit, hk, hv, eps, y_ls, conv_ls,
-                                                             state_ls, params_ls, sigmoid_gate);
+                                                             state_ls, params_ls, sigmoid_gate, tiled);
   if (commit)
     gdn_qk_history_kernel<kTaps><<<dim3(grid.x / hv, grid.y), 256, 0, stream>>>(
         conv_state, y, ld, query_start, context_lens, state_slots, commit_lens, hk, hv, y_ls, conv_ls);
@@ -293,19 +294,20 @@ SEVENTY_API int seventy_gdn_recurrent(void *out, void *conv_state, float *state,
                                       const float *norm_w, const int *query_start, const int *context_lens,
                                       const int *state_slots, const int *commit_lens, int commit, int num_seqs,
                                       int hk, int hv, int dk, int dv, int taps, float eps, int sigmoid_gate,
-                                      cudaStream_t stream) {
+                                      int tiled, cudaStream_t stream) {
   using namespace seventy;
   if ((out == nullptr && commit_lens == nullptr) || conv_state == nullptr || state == nullptr || y == nullptr || conv_w == nullptr ||
       a_log == nullptr || dt_bias == nullptr || norm_w == nullptr || query_start == nullptr ||
       context_lens == nullptr || state_slots == nullptr)
     return SEVENTY_ERR_INVALID_ARGUMENT;
-  if (dk != kD || dv != kD || hk <= 0 || hv <= 0 || hv % hk || taps < 2 || taps > 4 || num_seqs < 0)
+  if (dk != kD || dv != kD || hk <= 0 || hv <= 0 || hv % hk || taps < 2 || taps > 4 || num_seqs < 0 || tiled < 0 ||
+      (tiled > 0 && hv % tiled))
     return SEVENTY_ERR_INVALID_ARGUMENT;
   if (num_seqs == 0) return SEVENTY_OK;
   const auto launch = taps == 2 ? launch_recurrent<2> : taps == 3 ? launch_recurrent<3> : launch_recurrent<4>;
   launch(dim3(static_cast<unsigned>(num_seqs * hv)), static_cast<half *>(out), static_cast<half *>(conv_state), state,
          static_cast<const half *>(y), ld, conv_w, a_log, dt_bias, norm_w, query_start, context_lens, state_slots,
-         commit_lens, commit, hk, hv, eps, 0, 0, 0, 0, sigmoid_gate, stream);
+         commit_lens, commit, hk, hv, eps, 0, 0, 0, 0, sigmoid_gate, tiled, stream);
   return launch_status();
 }
 
@@ -327,6 +329,6 @@ SEVENTY_API int seventy_gdn_commit_layers(void *conv_state, float *state, const 
   const auto launch = taps == 2 ? launch_recurrent<2> : taps == 3 ? launch_recurrent<3> : launch_recurrent<4>;
   launch(dim3(static_cast<unsigned>(num_seqs * hv), static_cast<unsigned>(layers)), nullptr,
          static_cast<half *>(conv_state), state, static_cast<const half *>(y), ld, conv_w, a_log, dt_bias, norm_w,
-         query_start, context_lens, state_slots, commit_lens, 1, hk, hv, eps, y_ls, conv_ls, state_ls, 1, 0, stream);
+         query_start, context_lens, state_slots, commit_lens, 1, hk, hv, eps, y_ls, conv_ls, state_ls, 1, 0, 0, stream);
   return launch_status();
 }

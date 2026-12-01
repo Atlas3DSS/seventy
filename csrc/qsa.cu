@@ -255,18 +255,20 @@ __global__ void __launch_bounds__(1024) qsa_select_kernel(int *sel, int width, c
 }
 
 /*
- * qsa_index_prep_kernel: one block of kIdx threads per (token, head); head `heads` is the raw key. Query heads: RMS
+ * qsa_index_prep_kernel: one block of kIdx threads per (token, head); head `heads` is the raw key. qk times scale (a
+ * power of 2 that undoes the weight's scale, exact). Query heads: RMS
  * norm in FP32 times q_norm (already 1 + w), rotation of the first 2 * half_rot values (value j with value
  * j + half_rot), FP16 out. The raw key: FP16 into the indexer cache at the token's slot.
  */
 __global__ void __launch_bounds__(kIdx) qsa_index_prep_kernel(half *q_out, half *idx_cache, const float *qk,
                                                               int64_t qk_ld, const float *q_norm,
                                                               const int *kv_slots, const float *cos,
-                                                              const float *sin, int heads, int half_rot, float eps) {
+                                                              const float *sin, int heads, int half_rot, float eps,
+                                                              float scale) {
   __shared__ float scratch[32];
   __shared__ float vals[kIdx];
   const int t = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
-  const float v = qk[static_cast<int64_t>(t) * qk_ld + h * kIdx + d];
+  const float v = qk[static_cast<int64_t>(t) * qk_ld + h * kIdx + d] * scale;
   if (h == heads) {
     idx_cache[static_cast<int64_t>(kv_slots != nullptr ? kv_slots[t] : t) * kIdx + d] = __float2half_rn(v);
     return;
@@ -906,7 +908,7 @@ SEVENTY_API int seventy_qsa_pool(void *pooled, const void *raw, void *ring, int 
 
 SEVENTY_API int seventy_qsa_index_prep(void *q_out, void *idx_cache, const float *qk, int64_t qk_ld,
                                        const float *q_norm, const int *kv_slots, const float *cos, const float *sin,
-                                       int tokens, int heads, int dim, int half_rot, float eps,
+                                       int tokens, int heads, int dim, int half_rot, float eps, float scale,
                                        cudaStream_t stream) {
   using namespace seventy;
   if (q_out == nullptr || idx_cache == nullptr || qk == nullptr || q_norm == nullptr ||
@@ -916,7 +918,7 @@ SEVENTY_API int seventy_qsa_index_prep(void *q_out, void *idx_cache, const float
   if (tokens == 0) return SEVENTY_OK;
   qsa_index_prep_kernel<<<dim3(tokens, heads + 1), kIdx, 0, stream>>>(
       static_cast<half *>(q_out), static_cast<half *>(idx_cache), qk, qk_ld, q_norm, kv_slots, cos, sin, heads,
-      half_rot, eps);
+      half_rot, eps, scale);
   return launch_status();
 }
 

@@ -162,13 +162,14 @@ class GatedDeltaNetLayer:
         y_all = stash.get("y_all") if stash is not None else None
         y = self.in_proj(x, out=y_all[self.gdn_index] if y_all is not None else None)
         if y.is_cuda and step.max_query_len <= RECURRENT_MAX_TOKENS:
+            tiled = self.tiled_out if self.own is None else 0
             o = kernels.gdn_recurrent(y, self.conv_weight, cache.conv[layer], cache.state[layer], self.a_log,
                                       self.dt_bias, self.norm, step.query_start_t, step.context_lens_t,
                                       step.state_slots_t, self.hk, self.hv, self.eps, commit=stash is None,
-                                      sigmoid_gate=self.sigmoid_gate)
+                                      sigmoid_gate=self.sigmoid_gate, tiled=tiled)
             if stash is not None:
                 stash[layer] = y
-            return self.out_proj(self._owned(o))
+            return self.out_proj(o if tiled else self._owned(o))
         conv_dim = 2 * key + val
         fast = y.is_cuda and y.dtype == torch.float16 and self.dv == 128
         if fast:
