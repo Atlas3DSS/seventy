@@ -635,3 +635,29 @@ def test_gguf_gpu_bytes_counts_the_blocks_that_stay_on_the_gpu():
     assert gpu == 32 * 144 + 64 * 8 * 34 + 64 * 8 * 34 + 2 * 256 + 100 * 210
     tied, tied_host = q([("token_embd.weight", (256, 100), "Q8_0")])
     assert (tied, tied_host) == (100 * 8 * 34, 100 * 8 * 34)
+
+
+def test_expert_profile_check_takes_only_a_profile_of_the_model_or_a_new_file(moe_model_path, model_path, tmp_path):
+    """The panel uses an expert profile file only after this check: a profile of the selected model, or a new file in
+    a folder that can be written; not a folder, a file that is not a profile (it would stop the engine at start), a
+    profile of another model (it would be replaced), or a path in a missing folder."""
+    from seventy.config import load_config
+    from seventy.model.moe import PROFILE_VERSION, profile_key
+    from seventy.panel import models
+
+    cfg = load_config(moe_model_path).text
+    key = profile_key(cfg)
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps({"version": PROFILE_VERSION, "key": key,
+                                "counts": {"model.layers.0.mlp": [1] * cfg.num_experts}}))
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({"version": PROFILE_VERSION, "key": {**key, "experts": key["experts"] + 1},
+                                 "counts": {}}))
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json")
+    check = lambda p, m=moe_model_path: models.check_expert_profile(str(p), str(m))
+    assert check(good)["ok"] and check(good)["path"] == str(good)
+    assert check(tmp_path / "new.json")["ok"]
+    assert not check(other)["ok"] and "another model" in check(other)["message"]
+    assert not check(broken)["ok"] and not check(tmp_path)["ok"] and not check(tmp_path / "no" / "x.json")["ok"]
+    assert not check("")["ok"] and not check(good, model_path)["ok"]

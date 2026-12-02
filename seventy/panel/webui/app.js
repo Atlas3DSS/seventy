@@ -457,20 +457,25 @@ const field = {
   expert_profile: "f-profile", mtp_experts: "f-mtpx",
 };
 
+/* The plan's activation reserve (shown while the reserve is automatic) and the checked expert profile. */
+let planReserve = null, profileOk = null;
+
 /* ---------- sliders: every option with a range is a slider with its value in a small box beside it ---------- */
 const sliders = {};
 function slider(id, o) {
   const num = $(id);
   const range = el("input", { type: "range", min: o.min, max: o.max, step: o.step || 1, "aria-label": o.label });
   const wrap = el("span", { class: "slider" });
-  const pill = o.autoText ? el("span", { class: "slider-auto", title: "Move the slider to set a value" }, o.autoText) : null;
+  const pill = o.autoText ? el("span", { class: "slider-auto" }, o.autoText) : null;
   num.replaceWith(wrap);
   wrap.append(range, num);
   if (pill) wrap.append(pill);
   num.classList.add("slider-num");
   const s = { range, o };
   s.sync = () => {
-    const v = num.value === "" ? (o.empty === "max" ? range.max : o.empty === "min" ? range.min : range.min) : num.value;
+    const auto = num.value === "" && o.autoValue ? o.autoValue() : null;
+    if (o.autoValue) num.placeholder = auto ?? "";
+    const v = num.value === "" ? (auto ?? (o.empty === "max" ? range.max : range.min)) : num.value;
     range.value = v;
     range.disabled = num.disabled;
     wrap.classList.toggle("auto", !!pill && num.value === "");
@@ -493,7 +498,8 @@ slider("f-seqs", { min: 1, max: 64, label: "Concurrent streams" });
 slider("f-util", { min: 0.5, max: 1, step: 0.01, label: "GPU memory budget" });
 slider("f-offload", { min: 0, max: 95, step: 5, label: "Experts in host memory" });
 slider("f-prefill", { min: 512, max: 32768, step: 512, label: "Prompt tokens per step" });
-slider("f-reserve", { min: 0.25, max: 16, step: 0.25, empty: "min", autoText: "Measured at start", label: "Activation reserve" });
+slider("f-reserve", { min: 0.25, max: 16, step: 0.25, empty: "min", label: "Activation reserve",
+  autoValue: () => (planReserve ? Math.min(16, Math.max(0.25, planReserve / 2 ** 30)).toFixed(2) : null) });
 slider("f-images", { min: 0, max: 64, label: "Images per request" });
 slider("f-videos", { min: 0, max: 16, label: "Videos per request" });
 slider("f-pixels", { min: 262144, max: 16777216, step: 262144, empty: "max", autoText: "Model limit", label: "Largest image" });
@@ -529,6 +535,7 @@ async function loadStart() {
   if (!s.yarn_factor || s.yarn_factor <= 1) $("f-yarn").value = "";
   $("f-entries").value = s.cache_entries ? Math.min(8, Math.max(1, Math.round(s.cache_entries / (s.max_num_seqs || 8)))) : 3;
   keyState();
+  if ($("f-profile").value.trim()) checkProfile();
   nameByHand = !!s.served_model_name && s.served_model_name !== defaultName();
   if (!nameByHand) $("f-name").value = defaultName();
   yarnState();
@@ -614,6 +621,7 @@ function visionState() {
   $("f-offload").disabled = !off;
   $("f-offload-box").classList.toggle("disabled", !off);
   $("f-profile").disabled = !off;
+  $("btn-profile").disabled = !off;
   $("f-profile-box").classList.toggle("disabled", !off);
   const has = modelHasVision(), box = $("f-vision");
   box.disabled = !has;
@@ -667,7 +675,7 @@ function settingsFromForm() {
     api_key: $("f-key").value || null, cuda_graphs: $("f-graphs").checked, prefix_cache: $("f-prefix").checked,
     vision: modelHasVision() ? $("f-vision").checked : true,
     expert_offload: modelCanOffload() ? Math.min(95, Math.max(0, num("f-offload") || 0)) / 100 : 0,
-    expert_profile: modelCanOffload() ? $("f-profile").value.trim() || null : null,
+    expert_profile: modelCanOffload() && profileChecked() ? profileOk.path : null,
     yarn_factor: num("f-yarn") > 1 ? num("f-yarn") : null, activation_reserve: num("f-reserve"),
     cache_entries: entriesSetting(), max_tokens_default: num("f-maxtok") || null,
     chat_template_kwargs: templateKwargs(),
@@ -680,6 +688,36 @@ function entriesSetting() {
   const per = Math.min(8, Math.max(1, +$("f-entries").value || 3));
   return per === 3 ? 0 : per * (+$("f-seqs").value || 8);
 }
+
+/* The expert profile file: only a path that the panel checked for this model is used (a file that is not a profile
+   would stop the engine at start); any other path leaves the built-in profile. */
+function profileChecked() {
+  return !!profileOk && profileOk.input === $("f-profile").value.trim() && profileOk.model === $("f-model").value;
+}
+function profileNote(text, kind) {
+  const n = $("profile-note");
+  n.className = "field-note" + (kind ? " " + kind : "");
+  n.textContent = text;
+}
+async function checkProfile() {
+  const input = $("f-profile").value.trim();
+  if (!input) { profileOk = null; profileNote("The model's built-in profile."); schedulePlan(); return; }
+  profileNote("Checking…");
+  try {
+    const r = await api("/api/expert_profile", { body: { path: input, model: $("f-model").value } });
+    if (input !== $("f-profile").value.trim()) return;
+    profileOk = r.ok ? { input, model: $("f-model").value, path: r.path } : null;
+    profileNote((r.ok ? "✓ " : "✕ ") + r.message[0].toUpperCase() + r.message.slice(1) +
+      (r.ok ? "." : ". The built-in profile is used."), r.ok ? "ok" : "bad");
+  } catch (e) { profileOk = null; profileNote("✕ " + e.message, "bad"); }
+  schedulePlan();
+}
+$("btn-profile").addEventListener("click", checkProfile);
+$("f-profile").addEventListener("input", () => {
+  profileOk = null;
+  profileNote($("f-profile").value.trim() ? "Not checked yet: select Check. The built-in profile is used until then."
+    : "The model's built-in profile.");
+});
 
 function templateKwargs() {
   const t = $("f-ctk").value.trim();
@@ -845,6 +883,8 @@ for (const id of Object.values(field).concat(["f-think", "f-graphs", "f-prefix",
 $("f-model").addEventListener("change", () => {
   $("f-maxlen").value = "";
   if (!nameByHand) $("f-name").value = defaultName();
+  if ($("f-profile").value.trim()) checkProfile();
+  planReserve = null;
   modelNote(); mtpDefault(); renderDrafters($("f-draft").value); schedulePlan();
 });
 $("f-name").addEventListener("input", () => { nameByHand = $("f-name").value !== defaultName(); });
@@ -867,6 +907,7 @@ async function runPlan() {
   try { p = await api("/api/plan", { body: s }); } catch (e) { if (seq === planSeq) box.replaceChildren(el("div", { class: "error" }, e.message)); return; }
   if (seq !== planSeq) return;
   clearTimeout(planRetry);
+  if ($("f-reserve").value === "" && p.reserve) { planReserve = p.reserve; sliders["f-reserve"].sync(); }
   if (p.probe === "running") planRetry = setTimeout(() => { if (seq === planSeq) runPlan(); }, 3000);
   const issues = el("ul", { class: "warn-list" },
     ...p.errors.map((t) => el("li", { class: "e" }, el("span", { class: "ico" }, "✕"), el("span", {}, t))),

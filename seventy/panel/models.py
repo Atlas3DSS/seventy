@@ -144,6 +144,46 @@ def missing_files(p: Path) -> list[str]:
     return [n for n in names if not (p / n).is_file()]
 
 
+def check_expert_profile(path: str, model: str) -> dict:
+    """Whether path can be the expert profile of model (--expert-profile): a profile of this model (its counts order
+    the experts, and each run adds its counts), or a new file in a folder that can be written (the engine makes it
+    with the run's counts when it stops). A file that is not a profile would stop the engine at start, and a profile of
+    another model would be replaced. Returns {"ok", "message", "path" (absolute, as the engine takes it)}."""
+    from ..model.moe import PROFILE_VERSION, profile_key
+
+    if not path.strip():
+        return {"ok": False, "message": "enter the path of a profile file", "path": ""}
+    p = Path(path.strip()).expanduser().absolute()
+    out = lambda ok, message: {"ok": ok, "message": message, "path": str(p)}
+    try:
+        cfg = load_config(model)
+    except (OSError, ValueError) as e:
+        return out(False, f"the model cannot be read: {e}")
+    if not cfg.text.is_moe:
+        return out(False, "this model has no routed experts")
+    if p.is_dir():
+        return out(False, "this is a folder: give the path of a file")
+    if p.exists():
+        try:
+            data = json.loads(p.read_text())
+        except (OSError, ValueError) as e:
+            return out(False, f"not an expert profile ({type(e).__name__})")
+        if not isinstance(data, dict) or data.get("version") != PROFILE_VERSION:
+            return out(False, "not an expert profile of this version of seventy")
+        if data.get("key") != profile_key(cfg.text):
+            return out(False, "a profile of another model: the engine would replace it with this model's counts")
+        rows = data.get("counts", data.get("ranking"))
+        if not isinstance(rows, dict) or any(not isinstance(v, list) or len(v) != cfg.text.num_experts for v in rows.values()):
+            return out(False, "the profile's rows do not have one value for each expert")
+        uses = sum(sum(v) for v in data.get("counts", {}).values())
+        return out(True, f"a profile of this model, {len(rows)} layers" + (f", {uses:,} expert uses" if uses else ""))
+    if not p.parent.is_dir():
+        return out(False, f"the folder {p.parent} does not exist")
+    if not os.access(p.parent, os.W_OK):
+        return out(False, f"the folder {p.parent} cannot be written")
+    return out(True, "a new file: the engine makes it with the counts of the run when it stops")
+
+
 def check_remote(repo: str, revision: str | None = None, endpoint: str | None = None,
                  token: str | None = None, gpu_bytes: int = 0, gpu_count: int = 0) -> ModelInfo:
     """Whether seventy can serve a Hub repository, before its download: the file list, config.json and, for the MTP

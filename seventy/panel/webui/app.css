@@ -267,3 +267,7 @@ label:has(> input[type="checkbox"]:not(:checked)) .gname { color: var(--text-mut
   background: var(--surface-2, rgba(127, 127, 127, 0.15)); color: var(--text-secondary, inherit); }
 .state-pill.on { background: var(--accent-soft, rgba(42, 120, 214, 0.12)); color: var(--accent); }
 input.invalid { border-color: var(--critical, #d03b3b); outline-color: var(--critical, #d03b3b); }
+.field-note { display: block; font-size: 12px; margin-top: 4px; color: var(--text-secondary, inherit); }
+.field-note.ok { color: var(--good); }
+.field-note.bad { color: var(--critical); }
+.slider input.slider-num::placeholder { color: var(--text-secondary, #666); opacity: 1; }
