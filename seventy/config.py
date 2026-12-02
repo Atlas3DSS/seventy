@@ -181,14 +181,15 @@ def load_config(path: str | Path, yarn_factor: float | None = None) -> ModelConf
     context with YaRN by this factor over the checkpoint's original length (see parse_config). In a GGUF folder
     (GGUF files and no safetensors) the config.json comes from the Hugging Face model, so its quantization_config
     (of that model's files) does not apply, the GGUF metadata sets the expert counts (gguf.config_overrides), and the
-    model is served without its vision tower (seventy does not read the vision projector files, mmproj-*.gguf, yet)."""
+    vision tower comes from the folder's vision projector file (mmproj-*.gguf; without one, the model has none)."""
     path = Path(path)
     raw = json.loads((path / "config.json").read_text())
     if is_gguf_folder(path):
-        from .gguf import config_overrides
+        from .gguf import config_overrides, vision_file
 
         raw.pop("quantization_config", None)
-        raw["language_model_only"] = True
+        if vision_file(path) is None:
+            raw["language_model_only"] = True
         (raw.get("text_config") or raw).update(config_overrides(path))
     generation = None
     if (path / "generation_config.json").is_file():

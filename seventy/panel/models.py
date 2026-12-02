@@ -114,7 +114,9 @@ def check(path: str | Path) -> ModelInfo:
         raw = {k: v for k, v in raw.items() if k != "quantization_config"}
     info = classify(raw, str(p), name, checkpoint_bytes(p), (p / "tokenizer.json").is_file(), has_mtp(p), generation)
     if gguf and info.details:
-        info.details.update(weights="gguf", vision=False)
+        from ..gguf import vision_file
+
+        info.details.update(weights="gguf", vision=bool(info.details.get("vision")) and vision_file(p) is not None)
     if info.details and info.details.get("vision"):
         info.details["vision_bytes"] = vision_bytes(p)
     if info.details:
@@ -325,7 +327,12 @@ def check_gguf_remote(repo: str, info, files: dict, revision, endpoint, token, g
             pass
     reasons = [] if base else ["the model card names no base model with a config.json (for the configuration and "
                                "the tokenizer)"]
-    details = {"format": "gguf", "base_model": base, "variants": variants, "mtp_file": mtp}
+    projectors = sorted(f for f in files if Path(f).name.startswith("mmproj") and f.endswith(".gguf"))
+    projector = next((f for end in ("-F16.gguf", "-BF16.gguf", "-F32.gguf") for f in projectors if f.endswith(end)),
+                     projectors[0] if projectors else None)
+    details = {"format": "gguf", "base_model": base, "variants": variants, "mtp_file": mtp,
+               "mmproj_file": {"repo": repo, "file": projector} if projector else None,
+               "vision": bool(projector and raw and raw.get("vision_config"))}
     if raw is not None:
         raw = {k: v for k, v in raw.items() if k != "quantization_config"}
         base_info = classify(raw, repo, repo, max((v["size"] for v in variants), default=1) or 1, True, None)
@@ -350,19 +357,19 @@ RECOMMENDED = (
      "variant": None, "size": 20.6e9, "needs": "1 GPU of 32 GB, or 2 or more",
      "about": "NVFP4 weights trained for 4-bit (quantization-aware), images and video, with the DFlash2 drafter"},
     {"key": "35b-a3b", "flavor": "Qwen3.6-35B-A3B", "kind": "mixture of experts, 3B active",
-     "repo": "empero-ai/Qwen3.8-35B-A3B-Distill-GGUF", "variant": "Q4_K_M", "size": 21.7e9,
+     "repo": "empero-ai/Qwen3.8-35B-A3B-Distill-GGUF", "variant": "Q4_K_M", "size": 22.6e9,
      "needs": "1 GPU of 32 GB, or 2 or more",
      "about": "Qwen3.6-35B-A3B distilled from Qwen3.8 (so the repository name says 3.8): GGUF Q4_K_M with its MTP "
-              "layer; text only for now (seventy does not read GGUF vision projectors yet)"},
+              "layer, with its vision projector (images and video)"},
     {"key": "flash-next", "flavor": "Qwen3.8 Flash-Next", "kind": "mixture of experts, 512 experts",
      "repo": "nvidia/Qwen3.8-Flash-Next-FP4-Local", "variant": None, "size": 102.3e9,
      "needs": "4 GPUs of 32 GB, or 3 or 16 GB GPUs with experts in host memory",
      "about": "NVFP4 experts trained for 4-bit (quantization-aware distillation), images and video, MTP layer"},
     {"key": "flash-next-coder", "flavor": "Qwen3.8 Flash-Next Coder", "kind": "mixture of experts, half the experts",
-     "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF", "variant": "IQ1_M", "size": 62.5e9,
+     "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF", "variant": "IQ1_M", "size": 63.4e9,
      "needs": "1 GPU of 32 GB and 32 GB of free host memory, or 2 or more GPUs",
-     "about": "GGUF IQ1_M for code and agent work (ISTA-DASLab removed half of the experts), text only for now, with "
-              "ggml-org's MTP layer: Flash-Next on one GPU"},
+     "about": "GGUF IQ1_M for code and agent work (ISTA-DASLab removed half of the experts), images and video, "
+              "with ggml-org's MTP layer: Flash-Next on one GPU"},
 )
 """The recommended models of the Models page (a GGUF repository with the variant to get)."""
 
@@ -464,7 +471,8 @@ class Downloads:
         return d
 
     def _run_gguf(self, d: Download, token: str | None) -> None:
-        """gguf: {"variant": name, "files": [repo paths], "base": base model repo, "mtp": {"repo", "file"} or None}."""
+        """gguf: {"variant": name, "files": [repo paths], "base": base model repo, "mtp" and "mmproj": {"repo", "file"}
+        or None (an MTP file, a vision projector file)}."""
         from huggingface_hub import HfApi, hf_hub_download, snapshot_download
 
         d.state = "running"
@@ -475,11 +483,11 @@ class Downloads:
                                                                       files_metadata=True).siblings}
             base_files = [s.rfilename for s in api.model_info(g["base"]).siblings if s.rfilename in GGUF_BASE_FILES]
             d.total = sum(sizes.get(f, 0) for f in g["files"])
-            mtp = g.get("mtp")
-            if mtp:
-                d.total += next((s.size or 0 for s in api.model_info(mtp["repo"], files_metadata=True).siblings
-                                 if s.rfilename == mtp["file"]), 0)
-            repos = [d.repo, g["base"]] + ([mtp["repo"]] if mtp else [])
+            extra = [x for x in (g.get("mtp"), g.get("mmproj")) if x]
+            for x in extra:
+                d.total += next((s.size or 0 for s in api.model_info(x["repo"], files_metadata=True).siblings
+                                 if s.rfilename == x["file"]), 0)
+            repos = [d.repo, g["base"]] + [x["repo"] for x in extra]
             stop = threading.Event()
             watcher = threading.Thread(target=self._watch, args=(d, stop, repos), daemon=True)
             watcher.start()
@@ -489,10 +497,10 @@ class Downloads:
                 links = {Path(f).name: snap / f for f in g["files"]}
                 for f in base_files:
                     links[f] = Path(hf_hub_download(g["base"], f, endpoint=d.endpoint or None, token=token or None))
-                if mtp:
-                    links[Path(mtp["file"]).name] = Path(hf_hub_download(mtp["repo"], mtp["file"],
-                                                                         endpoint=d.endpoint or None,
-                                                                         token=token or None))
+                for x in extra:
+                    links[Path(x["file"]).name] = Path(hf_hub_download(x["repo"], x["file"],
+                                                                       endpoint=d.endpoint or None,
+                                                                       token=token or None))
             finally:
                 stop.set()
             folder = self.gguf_dir / f"{d.repo.split('/')[-1]}-{g['variant']}"

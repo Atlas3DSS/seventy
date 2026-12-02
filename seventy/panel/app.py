@@ -1,8 +1,8 @@
 """The control panel's HTTP interface and web UI. No PyTorch.
 
 The panel home (default $XDG_STATE_HOME/seventy, else ~/.local/state/seventy) holds the settings, run folders,
-error reports, measured profiles and the dashboard history. When the panel listens on an address other than
-loopback, every /api/ request needs the UI token (header X-Seventy-Token or ?token=), which the panel prints at
+error reports, measured profiles and the dashboard history. With require_token (seventy panel --require-token),
+every /api/ request needs the UI token (header X-Seventy-Token or ?token=), which the panel prints in its URL at
 start and keeps in ui_token in the home.
 
 On SIGINT or SIGTERM (Ctrl+C, systemctl stop) the panel answers the open requests for at most 10 seconds, then
@@ -13,7 +13,6 @@ that signals only the panel process (systemd KillMode=mixed) gets a clean stop o
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import os
 import secrets
@@ -42,15 +41,6 @@ def default_home() -> Path:
     return Path(state) / "seventy"
 
 
-def is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 class Prefs:
     DEFAULTS = {"hf_endpoint": "", "model_dirs": [], "instance_name": "", "autostart": True, "auto_restart": True,
                 "last_settings": None}
@@ -74,16 +64,17 @@ class Prefs:
             return data
 
 
-def create_app(host: str = "127.0.0.1", home: Path | None = None) -> FastAPI:
+def create_app(host: str = "127.0.0.1", home: Path | None = None, require_token: bool = False) -> FastAPI:
     home = Path(home or default_home())
     home.mkdir(parents=True, exist_ok=True)
     home.chmod(0o700)
-    token_file = home / "ui_token"
-    if not token_file.is_file():
-        token_file.write_text(secrets.token_urlsafe(24))
-        token_file.chmod(0o600)
-    token = token_file.read_text().strip()
-    need_token = not is_loopback(host)
+    token, need_token = "", require_token
+    if need_token:
+        token_file = home / "ui_token"
+        if not token_file.is_file():
+            token_file.write_text(secrets.token_urlsafe(24))
+            token_file.chmod(0o600)
+        token = token_file.read_text().strip()
     prefs = Prefs(home)
     sup = Supervisor(home, gpu_snapshot=lambda: [vars(g) for g in hardware.sample()])
     sup.auto_restart = bool(prefs.load()["auto_restart"])
@@ -330,7 +321,8 @@ def create_app(host: str = "127.0.0.1", home: Path | None = None) -> FastAPI:
             if variant["reasons"]:
                 raise HTTPException(422, f"variant {variant['name']}: " + "; ".join(variant["reasons"]))
             mtp = d.get("mtp_file") if body.get("mtp") and not variant.get("mtp") else None
-            gguf = {"variant": variant["name"], "files": variant["files"], "base": d["base_model"], "mtp": mtp}
+            gguf = {"variant": variant["name"], "files": variant["files"], "base": d["base_model"], "mtp": mtp,
+                    "mmproj": d.get("mmproj_file")}
         endpoint, hf_token = hub_access(body)
         try:
             d = downloads.start(str(body.get("repo", "")), body.get("revision") or None, endpoint, hf_token,
@@ -345,15 +337,15 @@ def create_app(host: str = "127.0.0.1", home: Path | None = None) -> FastAPI:
     return app
 
 
-def run(host: str, port: int, home: Path | None = None) -> None:
+def run(host: str, port: int, home: Path | None = None, require_token: bool = False) -> None:
     import uvicorn
 
-    app = create_app(host, home)
+    app = create_app(host, home, require_token)
     shown = host if host not in ("0.0.0.0", "::") else _lan_address()
     url = f"http://{shown}:{port}/" + (f"?token={app.state.token}" if app.state.need_token else "")
     print(f"seventy panel {__version__}: {url}", flush=True)
     if app.state.need_token:
-        print("seventy panel: open to the network; the UI token is in the URL above", flush=True)
+        print("seventy panel: every request needs the UI token, which is in the URL above", flush=True)
     uvicorn.run(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=10)
 
 

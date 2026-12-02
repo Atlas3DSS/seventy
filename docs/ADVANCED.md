@@ -73,7 +73,9 @@ To listen on all network interfaces for access from another computer:
 ~/seventy-env/bin/seventy panel --host 0.0.0.0
 ```
 
-Open the printed URL with its access token. Treat that URL as a password: anyone with the token and network access can use the panel. The panel token and the engine's API key are separate credentials.
+Open the printed URL. Anyone who can reach the port can use the panel. On a network that other people use, start
+the panel with `--require-token`: every request then needs the token in the printed URL, so treat that URL as a
+password. The panel token and the engine's API key are separate credentials.
 
 The panel downloads models, calculates the memory plan, starts and stops the engine, and displays generation speed, cache use, and GPU activity. If the engine fails, the panel saves an error report and attempts to restart it using the last good settings.
 
@@ -306,8 +308,8 @@ IQ4_NL and IQ4_XS, and F32, F16 and BF16.
   other weights are dequantized to FP16 for cuBLAS.
 - `--draft-model mtp` uses the MTP layer of the model file when it has one (for example unsloth's 27B files and
   empero-ai's 35B-A3B files), or an MTP file (`mtp-*.gguf`) in the same folder.
-- The vision tower of a GGUF model is in a separate vision projector file (`mmproj-*.gguf`). seventy does not read
-  these files yet, so it serves GGUF models with text only.
+- The vision tower of a GGUF model is in a separate vision projector file (`mmproj-*.gguf`, llama.cpp's
+  `qwen3vl_merger`). With that file in the model folder, the model reads images and videos; without it, text only.
 - A GGUF folder holds the GGUF files of one variant (all of its shards), and the `config.json` and the tokenizer files
   of the Hugging Face model. The `quantization_config` of that `config.json` does not apply.
 
@@ -319,19 +321,21 @@ one-click download.
 
 Without the panel, for example `unsloth/Qwen3.8-27B-GGUF` (variant UD-Q4_K_M, 16.6 GB, with its MTP layer):
 
-1. Download the GGUF file into a new folder:
+1. Download the GGUF file and its vision projector file into a new folder:
 
    ```bash
-   ~/seventy-env/bin/hf download unsloth/Qwen3.8-27B-GGUF Qwen3.8-27B-UD-Q4_K_M.gguf \
+   ~/seventy-env/bin/hf download unsloth/Qwen3.8-27B-GGUF Qwen3.8-27B-UD-Q4_K_M.gguf mmproj-F16.gguf \
      --local-dir "$HOME/models/seventy/qwen3.8-27b-gguf"
    ```
 
-2. Download the configuration and the tokenizer of the Hugging Face model into the same folder:
+   Without `mmproj-F16.gguf`, the model reads text only.
+
+2. Download the configuration, the tokenizer and the image settings of the Hugging Face model into the same folder:
 
    ```bash
    ~/seventy-env/bin/hf download Qwen/Qwen3.8-27B config.json generation_config.json tokenizer.json \
-     tokenizer_config.json vocab.json merges.txt chat_template.jinja \
-     --local-dir "$HOME/models/seventy/qwen3.8-27b-gguf"
+     tokenizer_config.json vocab.json merges.txt chat_template.jinja preprocessor_config.json \
+     video_preprocessor_config.json --local-dir "$HOME/models/seventy/qwen3.8-27b-gguf"
    ```
 
 3. Start the engine on one GPU with the MTP layer as the drafter:
@@ -420,7 +424,8 @@ systemctl --user enable --now seventy.service &&
 sudo loginctl enable-linger "$USER"
 ```
 
-The panel restores the last good engine settings when it starts. In network mode, retrieve its token URL from the service log:
+The panel restores the last good engine settings when it starts. The panel prints its URL in the service log (with
+the token, if you added `--require-token`):
 
 ```bash
 journalctl --user -u seventy.service -b -n 50 --no-pager

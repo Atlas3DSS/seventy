@@ -375,7 +375,9 @@ def test_panel_api(tmp_path, monkeypatch):
 
     monkeypatch.setattr(hardware, "inventory", lambda *a, **k: fake_inventory())
     monkeypatch.setattr(hardware, "sample", lambda: [])
-    open_app = panel.create_app("0.0.0.0", tmp_path / "net")
+    with TestClient(panel.create_app("0.0.0.0", tmp_path / "lan")) as c:
+        assert c.get("/api/state").json()["token_required"] is False
+    open_app = panel.create_app("0.0.0.0", tmp_path / "net", require_token=True)
     with TestClient(open_app) as c:
         assert c.get("/api/state").status_code == 401
         token = (tmp_path / "net" / "ui_token").read_text().strip()

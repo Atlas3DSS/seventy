@@ -338,6 +338,32 @@ def test_checkpoint_reads_a_separate_mtp_file(tmp_path):
     assert not any(n.startswith("model.") and "lm_head" in n for n in ckpt.names("mtp."))
 
 
+def test_checkpoint_reads_the_vision_projector_file(tmp_path):
+    """A vision projector file (mmproj-*.gguf, llama.cpp's qwen3vl_merger) in the folder gives the model.visual.*
+    tensors: the two frames of the patch embedding stacked on the time axis, the blocks and the merger under the
+    checkpoint's names, the LayerNorm weights as stored (no + 1), and the model keeps its vision_config."""
+    rng = np.random.default_rng(3)
+    main = [("blk.0.ssm_norm.weight", (4,), "F32", np.ones(4, np.float32).tobytes())]
+    meta = {"general.architecture": "qwen4exp", "qwen4exp.ssm.group_count": 2, "qwen4exp.ssm.time_step_rank": 2,
+            "qwen4exp.ssm.state_size": 4, "qwen4exp.ssm.inner_size": 8, "qwen4exp.block_count": 1}
+    _write_meta(tmp_path / "m.gguf", meta, main)
+    t0, t1 = rng.standard_normal((8, 3, 4, 4)).astype(np.float32), rng.standard_normal((8, 3, 4, 4)).astype(np.float32)
+    qkv, post = rng.standard_normal((24, 8)).astype(np.float32), rng.standard_normal(8).astype(np.float32)
+    fc2 = rng.standard_normal((6, 32)).astype(np.float32)
+    raw = {"v.patch_embd.weight": t0, "v.patch_embd.weight.1": t1, "v.blk.0.attn_qkv.weight": qkv,
+           "v.post_ln.weight": post, "mm.2.weight": fc2}
+    projector = {"general.architecture": "clip", "clip.projector_type": "qwen3vl_merger"}
+    _write_meta(tmp_path / "mmproj-m-F16.gguf", projector,
+                [(k, tuple(reversed(v.shape)), "F32", v.tobytes()) for k, v in raw.items()])
+    assert [f.name for f in gguf.model_files(tmp_path)[0]] == ["m.gguf"]
+    ckpt = gguf.GGUFCheckpoint(tmp_path)
+    np.testing.assert_array_equal(ckpt.tensor("model.visual.patch_embed.proj.weight").numpy(), np.stack((t0, t1), 2))
+    assert ckpt.shape("model.visual.patch_embed.proj.weight") == (8, 3, 2, 4, 4)
+    np.testing.assert_array_equal(ckpt.tensor("model.visual.blocks.0.attn.qkv.weight").numpy(), qkv)
+    np.testing.assert_array_equal(ckpt.tensor("model.visual.merger.norm.weight").numpy(), post)
+    np.testing.assert_array_equal(ckpt.tensor("model.visual.merger.linear_fc2.weight").numpy(), fc2)
+
+
 def test_gguf_folder_in_check_model_and_the_panel(tmp_path, capsys):
     """check-model and the panel's model check name a GGUF folder's weights GGUF (by bytes) and give no vision
     tower, though the Hugging Face config.json has a vision config and an NVFP4 quantization_config."""

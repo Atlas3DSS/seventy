@@ -195,13 +195,17 @@ def _index_files(index: str, size: int, mtime: int) -> tuple[str, ...]:
 
 def _gguf_tensors(path: Path) -> list[tuple[str, int, int]]:
     """(checkpoint-like name, values, bytes) of the tensors of a folder's GGUF files: routed experts as
-    *.mlp.experts.* (those of an MTP file as mtp.*), the PLE table as *.ngram_embedding.shard_0."""
-    from .gguf import header, model_files
+    *.mlp.experts.* (those of an MTP file as mtp.*), the PLE table as *.ngram_embedding.shard_0, the vision
+    projector's tensors as model.visual.*."""
+    from .gguf import header, model_files, vision_file
 
     out = []
     _, mtp = model_files(path)
+    vision = vision_file(path)
     for f in sorted(path.glob("*.gguf")):
-        prefix = "mtp." if f in mtp else ""
+        prefix = "mtp." if f in mtp else "model.visual." if f == vision else ""
+        if f.name.startswith("mmproj") and f != vision:
+            continue
         for name, dims, _, nbytes in header(f).tensors:
             like = (f"{prefix}{name}.mlp.experts." if "_exps" in name
                     else "per_layer.ngram_embedding.shard_0" if name.startswith("per_layer_token_embd") else name)
@@ -405,10 +409,13 @@ def checkpoint_bytes(path: str | Path) -> int:
     for its model files (not a separate MTP file)."""
     files = _shard_files(Path(path))
     if not files and any(Path(path).glob("*.gguf")):
-        from .gguf import header, model_files
+        from .gguf import header, model_files, vision_file
 
         main, _ = model_files(path)
-        return gguf_gpu_bytes([(n, dims, kind) for f in main for n, dims, kind, _ in header(f).tensors])[0]
+        vision = vision_file(path)
+        tensors = [(n, dims, kind) for f in main for n, dims, kind, _ in header(f).tensors]
+        tensors += [(f"model.visual.{n}", dims, kind) for n, dims, kind, _ in header(vision).tensors] if vision else []
+        return gguf_gpu_bytes(tensors)[0]
     total = sum(f.stat().st_size for f in files if f.is_file())
     return total - host_table_bytes(path) if total else total
 

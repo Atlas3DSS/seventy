@@ -78,7 +78,7 @@ def cmd_check_model(args: argparse.Namespace) -> int:
             for _, _, kind, nbytes in header(f).tensors:
                 kinds[kind] += nbytes
         weights = "GGUF (most bytes in " + ", ".join(k for k, _ in kinds.most_common(3)) + ")"
-        vision = "no (seventy does not read the vision projector file, mmproj-*.gguf, of GGUF models yet)"
+        vision = "yes (the vision projector file)" if cfg.vision else "no (no vision projector file, mmproj-*.gguf)"
     print(f"{cfg.architecture}: {t.num_layers} layers ({len(t.linear_layers)} Gated DeltaNet, "
           f"{len(t.attention_layers)} attention), hidden {t.hidden_size}, weights {weights}, vision {vision}")
     return 0
@@ -193,7 +193,7 @@ def cmd_panel(args: argparse.Namespace) -> int:
 
     from .panel.app import run
 
-    run(args.host, args.port, Path(args.home) if args.home else None)
+    run(args.host, args.port, Path(args.home) if args.home else None, args.require_token)
     return 0
 
 
@@ -264,7 +264,10 @@ def main(argv: list[str] | None = None) -> int:
     eng.add_argument("--max-videos-per-request", type=int, default=1)
     eng.set_defaults(fn=cmd_engine)
     pan = sub.add_parser("panel", help="the control panel: start, watch and stop the engine from a browser")
-    pan.add_argument("--host", default="127.0.0.1", help="0.0.0.0 opens the panel to the network (needs the UI token)")
+    pan.add_argument("--host", default="127.0.0.1", help="0.0.0.0 opens the panel to the network")
+    pan.add_argument("--require-token", action="store_true",
+                     help="every request needs the UI token, which the panel prints in its URL (for a network that "
+                          "other people use)")
     pan.add_argument("--port", type=int, default=8270)
     pan.add_argument("--home", help="settings, logs and history (default: $XDG_STATE_HOME/seventy)")
     pan.set_defaults(fn=cmd_panel)

@@ -41,9 +41,10 @@ any Hugging Face repository before you download it.
 | `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M) | Qwen3.6-35B-A3B distilled from Qwen3.8 (the repository name says 3.8 for that reason): mixture of experts, 1 to 4 GPUs, with its MTP layer as the drafter |
 | `nvidia/Qwen3.8-Flash-Next-FP4-Local` | mixture of experts (text, images), 4 GPUs, or 3 GPUs with `--expert-offload 0.25`, with its MTP layer as the drafter |
 | `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` (IQ3_XXS) | GGUF files of Flash-Next, 3 or 4 GPUs, with the MTP layer of `ggml-org/Qwen3.8-Flash-Next-GGUF` as the drafter |
-| `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF` (IQ1_M) | GGUF files of Flash-Next with 256 of the 512 experts of each layer, 1 to 4 GPUs (1 GPU: 1 or 2 streams, `--prefill-budget 2048`, `--expert-offload 0.05`), with the MTP layer of `ggml-org/Qwen3.8-Flash-Next-GGUF` as the drafter |
+| `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF` (IQ1_M) | GGUF files of Flash-Next with 256 of the 512 experts of each layer, 1 to 4 GPUs (1 GPU: 1 or 2 streams, `--prefill-budget 2048`, `--expert-offload 0.1` and `--max-image-pixels 4194304`, or `--no-vision` and `--expert-offload 0.05`), with the MTP layer of `ggml-org/Qwen3.8-Flash-Next-GGUF` as the drafter |
 
-seventy does not read the vision projector files of GGUF models (`mmproj-*.gguf`) yet, so it serves GGUF models with text only.
+A GGUF model reads images and videos through its vision projector file (`mmproj-*.gguf`) in the model folder; the
+panel downloads it with the model.
 
 </details>
 
@@ -241,7 +242,7 @@ If your browser is on another computer, use this command instead:
 ~/seventy-env/bin/seventy panel --host 0.0.0.0
 ```
 
-Open the URL printed in the terminal, including its access token.
+Open the URL printed in the terminal, with the address of the computer that runs seventy.
 
 In the panel:
 

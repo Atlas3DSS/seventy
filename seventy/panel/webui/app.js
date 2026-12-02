@@ -1037,9 +1037,9 @@ function ggufChooser(m) {
   const mtpBox = d.mtp_file ? el("label", { class: "check" }, el("input", { type: "checkbox", id: "m-mtp", checked: true }),
     ` Also download the MTP layer for faster decoding (${d.mtp_file.repo}: ${d.mtp_file.file})`) : "";
   return [el("span", { class: "badge ok" }, el("span", { class: "ico" }, "✓"), "compatible"), " ",
-    `GGUF files of ${d.architecture || "the model"} · configuration and tokenizer from ${d.base_model} · text only`,
+    `GGUF files of ${d.architecture || "the model"} · configuration and tokenizer from ${d.base_model} · ${d.vision ? `images and video (vision projector ${d.mmproj_file.file})` : "text only (the repository has no vision projector file)"}`,
     el("label", {}, "Variant (quantization)", sel), mtpBox,
-    el("div", { class: "note" }, "Download gets the chosen variant, the base model's configuration and tokenizer files and the MTP file, and makes a model folder for them.")];
+    el("div", { class: "note" }, `Download gets the chosen variant, the base model's configuration and tokenizer files${d.vision ? ", the vision projector file" : ""} and the MTP file, and makes a model folder for them.`)];
 }
 function checkLine(m) {
   const d = m.details || {};

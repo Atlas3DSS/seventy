@@ -89,11 +89,18 @@ The empero-ai checkpoints are Qwen3.6-35B-A3B distilled from Qwen3.8, so their r
      hf download ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF --include "IQ3_XXS/*" --local-dir ./flash-next-gguf
      ```
 
-  2. Download the configuration and the tokenizer of the Hugging Face model into the same folder:
+  2. Download the vision projector file (0.9 GB) and the configuration, the tokenizer and the image settings of the
+     Hugging Face model into the same folder (without the projector file, the model reads text only):
+
+     ```bash
+     hf download ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF mmproj-Qwen3.8-Flash-Next-BF16.gguf \
+       --local-dir ./flash-next-gguf/IQ3_XXS
+     ```
 
      ```bash
      hf download nvidia/Qwen3.8-Flash-Next-FP4-Local config.json generation_config.json tokenizer.json \
-       tokenizer_config.json vocab.json merges.txt chat_template.jinja --local-dir ./flash-next-gguf/IQ3_XXS
+       tokenizer_config.json vocab.json merges.txt chat_template.jinja preprocessor_config.json \
+       video_preprocessor_config.json --local-dir ./flash-next-gguf/IQ3_XXS
      ```
 
   3. For MTP, download the MTP file into the same folder (4.1 GB):
@@ -176,7 +183,5 @@ the experts take.
 
 - Experts in host memory are copied to the GPU when a step needs them; seventy does not compute them on the CPU.
 - Flash-Next drafts with its MTP layer; seventy has no DFlash2 drafter for Flash-Next.
-- seventy does not read the vision projector files of GGUF models (`mmproj-*.gguf`) yet, so it serves GGUF models
-  with text only.
 - seventy does not read AWQ or AutoRound INT4 checkpoints, or compressed-tensors checkpoints in the
   `mixed-precision` format (NVFP4 experts with FP8 attention).

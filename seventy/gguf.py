@@ -203,10 +203,20 @@ def _header(path: str, size: int, mtime: int) -> Header:
     return Header(meta, tuple((n, t.dims, t.type, t.data.nbytes) for n, t in g.tensors.items()))
 
 
+def vision_file(path: str | Path) -> Path | None:
+    """The vision projector file of a GGUF folder (llama.cpp's mmproj-*.gguf: the vision tower and its merger), the
+    first in name order, or None."""
+    p = Path(path)
+    found = sorted(p.glob("mmproj*.gguf")) if p.is_dir() else []
+    return found[0] if found else None
+
+
 def model_files(path: str | Path) -> tuple[list[Path], list[Path]]:
     """(the model's GGUF files, the MTP files) in a GGUF folder (or a single GGUF file), the first file of a split
-    model first. An MTP file is a single file with llama.cpp's nextn layer and few tensors."""
-    files = sorted(Path(path).glob("*.gguf")) if Path(path).is_dir() else [Path(path)]
+    model first. An MTP file is a single file with llama.cpp's nextn layer and few tensors. Vision projector files
+    (vision_file) are neither."""
+    files = ([f for f in sorted(Path(path).glob("*.gguf")) if not f.name.startswith("mmproj")]
+             if Path(path).is_dir() else [Path(path)])
     heads = {f: header(f) for f in files}
     mtp = [f for f, g in heads.items() if int(g.metadata.get(f"{g.metadata.get('general.architecture')}"
                                                               ".nextn_predict_layers", 0) or 0) > 0
@@ -503,6 +513,12 @@ _LAYER.update({
     "ffn_down.weight": "mlp.down_proj.weight",
 })
 _EXPERTS = {"ffn_gate_exps.weight": "gate", "ffn_up_exps.weight": "up", "ffn_down_exps.weight": "down"}
+_VISION_BLOCK = {"ln1": "norm1", "ln2": "norm2", "attn_qkv": "attn.qkv", "attn_out": "attn.proj",
+                 "ffn_up": "mlp.linear_fc1", "ffn_down": "mlp.linear_fc2"}
+"""A vision projector block's tensors (v.blk.N.<key>) by their checkpoint names (model.visual.blocks.N.<value>)."""
+_VISION_TOP = {"v.post_ln": "merger.norm", "mm.0": "merger.linear_fc1", "mm.2": "merger.linear_fc2",
+               "v.position_embd": "pos_embed", "v.patch_embd": "patch_embed.proj"}
+"""The vision projector's other tensors by their checkpoint names under model.visual."""
 ARCHITECTURES = {"qwen35": "Qwen3_5ForConditionalGeneration", "qwen35moe": "Qwen3_5MoeForConditionalGeneration",
                  "qwen4exp": "Qwen4ExpForConditionalGeneration"}
 
@@ -575,6 +591,10 @@ class GGUFCheckpoint:
             elif suffix in ("indexer.q_proj.weight", "indexer.k_proj.weight"):
                 q, k = f"blk.{block}.indexer.q_proj.weight", f"blk.{block}.indexer.k_proj.weight"
                 self.names_map[base + "self_attn.indexer.index_qk_proj.weight"] = (q, k)
+        self.stacks: dict[str, tuple[str, str]] = {}
+        vision = vision_file(path)
+        if vision is not None:
+            self._add_vision(GGUFFile(vision))
         self.meta_tensors: dict[str, np.ndarray] = {}
         for layer in np.asarray(m.get(a + "ple.layers", []), dtype=np.int64).tolist():
             pe = f"{p}layers.{layer}.ple.ple_embedding."
@@ -583,13 +603,37 @@ class GGUFCheckpoint:
                 values = m.get(f"{a}ple.{key}" if key != "multipliers" else f"{a}ple.layer_multipliers")
                 self.meta_tensors[pe + name] = np.asarray(values, dtype=np.int64)
         known = {r for v in self.names_map.values() for r in v} | {r for r, *_ in self.slices.values()} | {
-            "per_layer_token_embd.weight"} | self._skipped
+            r for v in self.stacks.values() for r in v} | {"per_layer_token_embd.weight"} | self._skipped
         experts = {id(t) for e in self.expert_map.values() for t in e.values()}
         unknown = sorted(r for r, t in self.raw.items() if r not in known and id(t) not in experts)
         if unknown:
             raise ValueError(f"GGUF tensors that seventy does not map: {unknown[:8]}")
 
     _skipped: set = set()
+
+    def _add_vision(self, g: "GGUFFile") -> None:
+        """The vision tower and merger of a vision projector file (llama.cpp's qwen3vl_merger, from the Qwen3.5 vision
+        tower) under the checkpoint's model.visual.* names. The converter splits the patch embedding's 3D convolution
+        into its two frames (v.patch_embd.weight and .weight.1); they are stacked again on the time axis."""
+        kind = g.metadata.get("clip.projector_type")
+        if kind != "qwen3vl_merger":
+            raise ValueError(f"{g.path}: vision projector type {kind!r} is not supported (qwen3vl_merger is)")
+        p = "model.visual."
+        for name, t in g.tensors.items():
+            raw = "vision:" + name
+            self.raw[raw] = t
+            parts = name.split(".")
+            if name == "v.patch_embd.weight":
+                self.stacks[p + "patch_embed.proj.weight"] = (raw, "vision:v.patch_embd.weight.1")
+            elif name == "v.patch_embd.weight.1":
+                continue
+            elif parts[:2] == ["v", "blk"] and parts[3] in _VISION_BLOCK:
+                self.names_map[f"{p}blocks.{parts[2]}.{_VISION_BLOCK[parts[3]]}.{parts[4]}"] = (raw,)
+            elif name.rsplit(".", 1)[0] in _VISION_TOP:
+                stem, end = name.rsplit(".", 1)
+                self.names_map[f"{p}{_VISION_TOP[stem]}.{end}"] = (raw,)
+            else:
+                raise ValueError(f"{g.path}: vision tensor that seventy does not map: {name}")
 
     def _add_mtp(self, tensors: dict, metadata: dict, mark: str) -> None:
         """The MTP layer (llama.cpp's nextn layer, the last block of tensors: a separate GGUF file with mark "mtp:",
@@ -641,10 +685,11 @@ class GGUFCheckpoint:
                 raise ValueError(f"GGUF MTP tensor that seventy does not map: {name}")
 
     def __contains__(self, name: str) -> bool:
-        return name in self.names_map or name in self.meta_tensors or name in self.slices
+        return name in self.names_map or name in self.meta_tensors or name in self.slices or name in self.stacks
 
     def names(self, prefix: str = "") -> list[str]:
-        return sorted(n for n in (*self.names_map, *self.meta_tensors, *self.slices) if n.startswith(prefix))
+        return sorted(n for n in (*self.names_map, *self.meta_tensors, *self.slices, *self.stacks)
+                      if n.startswith(prefix))
 
     @property
     def text_prefix(self) -> str:
@@ -684,6 +729,10 @@ class GGUFCheckpoint:
         return t.dequantize()
 
     def _restore(self, name: str) -> np.ndarray:
+        if name in self.stacks:
+            a, b = self.stacks[name]
+            frames = (self._dequantize(self.raw[a]), self._dequantize(self.raw[b]))
+            return np.ascontiguousarray(np.stack(frames, axis=2))
         if name in self.slices:
             raw, axis, a, b = self.slices[name]
             x = self._dequantize(self.raw[raw])
@@ -703,7 +752,7 @@ class GGUFCheckpoint:
             x = self._untile(x, 1, self.value_dim)
         if (name.endswith(("norm.weight", "ple.norm_key.weight", "ple.norm_query.weight", "ple.norm_conv.weight",
                            "pre_fc_norm_embedding.weight", "pre_fc_norm_hidden.weight"))
-                and not name.endswith("linear_attn.norm.weight")):
+                and not name.endswith("linear_attn.norm.weight") and not name.startswith("model.visual.")):
             x = x - 1.0
         if name.endswith("shared_expert_gate.weight") and x.ndim == 1:
             x = x[None]
@@ -719,6 +768,9 @@ class GGUFCheckpoint:
         return torch.from_numpy(np.array(self._value(name)))
 
     def shape(self, name: str) -> tuple[int, ...]:
+        if name in self.stacks:
+            first = self.raw[self.stacks[name][0]].shape
+            return (first[0], first[1], 2, *first[2:])
         if name in self.slices:
             raw, axis, a, b = self.slices[name]
             full = list(self.raw[raw].shape)
