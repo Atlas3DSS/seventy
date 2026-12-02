@@ -176,13 +176,15 @@ all options:
 | `--max-num-seqs` | `8` | The number of requests that run at the same time (streams). Each stream keeps a state in GPU memory. With the prefix cache, the engine keeps 3 more states for each stream. Fewer streams leave more memory for the KV cache. |
 | `--max-model-len` | the model's limit (262,144 tokens) | The maximum length of one request: the prompt and the output together. |
 | `--yarn-factor` | off | Extends the context with YaRN by this factor over the model's trained length, for example `2`: 262,144 to 524,288 tokens. The answers at short contexts can change a little. A model whose configuration already has YaRN does not need it. |
-| `--expert-offload` | `0` | Mixture-of-experts models with NVFP4 experts: the share (0 to 0.95) of each GPU's routed experts that stays in host memory. See [docs/MOE.md](MOE.md). |
+| `--expert-offload` | `0` | Mixture-of-experts models with NVFP4 or GGUF experts: the share (0 to 0.95) of each GPU's routed experts that stays in host memory. See [docs/MOE.md](MOE.md). |
 | `--expert-profile` | the model's built-in profile | With `--expert-offload`: a file of expert use counts. The most used experts stay on the GPU, and the engine adds the counts of each run to the file when it stops. |
 | `--gpu-memory-utilization` | `1.0` | The part of each GPU's memory that seventy can use. When it starts, the engine measures the memory that its largest steps need (a prompt step of the whole prefill budget, the largest image, the CUDA graphs) and keeps that free. The KV cache gets the memory that remains after the weights, the stream states and that reserve. Lower it only to leave memory to other programs on the same GPUs. |
 | `--activation-reserve` | measured at start | The memory, in GiB, that each GPU keeps free for activations and CUDA graphs. By default the engine measures it (the log shows `keeping ... GiB free on each GPU` and its parts). A smaller `--prefill-budget`, a smaller `--max-image-pixels` or `--no-vision` make it smaller. |
 | `--kv-cache-dtype` | `int8` | With `fp16`, the KV cache is in FP16. Each token then needs two times the memory. |
 | `--cache-entries` | three per stream | The number of earlier prompts and replies that the prefix cache keeps, besides the running requests. Each one keeps a state in GPU memory, like a stream. More entries help many clients that come back to their conversations. |
-| `--mtp-tokens` | `4` | With `--draft-model mtp`: the number of tokens that the MTP layer drafts for each step. |
+| `--mtp-tokens` | `5` for Flash-Next models, else `4` | With `--draft-model mtp`: the most tokens that the MTP layer drafts for each step. A step stops drafting after a draft whose probability is below 0.5. |
+| `--mtp-experts` | `model` | GGUF mixture-of-experts models with `--draft-model mtp`: `q2_0` stores the routed experts of the MTP layer in 2 bits, in about a quarter of the memory of 8 bits. The output does not change; fewer drafts can be accepted. |
+| `--gguf-int8` | off | GGUF models: multiplies the weights with activations rounded to 8 bits, as llama.cpp does. Faster on some shapes; the output can change a little. By default the products are exact. |
 | `--no-prefix-cache` | the prefix cache is on | Stops the reuse of earlier prompt text, for example a system prompt or the earlier turns of a chat. This releases the 3 extra states for each stream, but the engine must read repeated prompt text again. |
 | `--prefill-budget` | `8192` | The number of prompt tokens in one engine step. A smaller value needs less activation memory, but the engine reads long prompts more slowly. |
 | `--no-cuda-graphs` | CUDA graphs are on | Runs without CUDA graphs. Decoding is slower. Use it only to find a problem. |
@@ -257,7 +259,8 @@ To start on four GPUs with the MTP drafter:
 To use the MTP drafter in the control panel:
 
 1. On the **Start** page, in **2. Model**, set **Drafter** to **MTP layer of the model**.
-2. Optional: change **MTP draft tokens per step** (1 to 7, default 4). This is the same as `--mtp-tokens`.
+2. Optional: change **MTP draft tokens per step** (1 to 7; the default is 5 for Flash-Next models and 4 for the
+   others). This is the same as `--mtp-tokens`.
 
 If the model has no MTP layer, the panel disables this option.
 
@@ -295,11 +298,15 @@ experts pruned, for example `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF`)
 Q4_1, Q5_0, Q5_1, Q8_0, Q2_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
 IQ4_NL and IQ4_XS, and F32, F16 and BF16.
 
-- The routed experts, the projections and the embedding table stay in their GGUF blocks on the GPUs, so the weights
-  take about the size of the files. The output head, the output projection of the Gated DeltaNet layers (whose
-  columns llama.cpp's converter puts in another order) and the norms are in FP16.
-- Decoding uses llama.cpp's 4-way int8 dot product for the projections and a grouped GGUF kernel for the experts.
-  Prompts dequantize each weight to FP16 for cuBLAS.
+- The routed experts, the projections and the output head stay in their GGUF blocks on the GPUs, so the weights
+  take about the size of the files. A block-quantized embedding table stays in page-locked host memory: a step reads
+  only the rows of its tokens. The norms are in FP16. `--expert-offload` keeps a share of the routed experts in host
+  memory, as for NVFP4 experts.
+- Decoding multiplies the weights in their blocks with the FP16 activations on the tensor cores, with FP32 sums. The
+  results are exact (the same as the product of the dequantized weights) for Q8_0, Q2_0, Q4_K, Q5_K, Q6_K, IQ2_S,
+  IQ3_XXS, IQ3_S, IQ4_NL and IQ4_XS. The other formats use llama.cpp's 4-way int8 dot product, as all formats do
+  with `--gguf-int8`. In prompts, the experts of the exact formats use a tiled kernel of the same kind, and the
+  other weights are dequantized to FP16 for cuBLAS.
 - `--draft-model mtp` uses the MTP layer of the model file (most GGUF files of the 27B and the 35B-A3B have it), or
   an MTP file (`mtp-*.gguf`) in the same folder.
 - seventy does not read the vision projector files (`mmproj-*.gguf`): GGUF checkpoints are text only.

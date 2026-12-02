@@ -241,10 +241,6 @@ budget leave more memory for the KV cache.
   PCIe.
 - Flash-Next's DFlash2 drafter; context past 524,288 tokens (1,000,000 with `--yarn-factor 4` needs more KV cache
   than 4 GPUs have without offload).
-- GGUF: routed experts in host memory (`--expert-offload` reads NVFP4 experts only), the output head and the
-  Gated DeltaNet output projection in their GGUF blocks (FP16 now), and the int8 dot product for the experts too:
-  llama.cpp's product was slower than the FP32 grouped kernel for experts of Flash-Next size (rows of 640 and 2560
-  values: 23 against 11 us for one token with the Q8_1 step, 104 against 37 us for the down projection of 4 tokens).
 - Checkpoints in the compressed-tensors `mixed-precision` format (NVFP4 experts with FP8 attention).
 
 Tried or measured, and not kept:
