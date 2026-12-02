@@ -54,7 +54,7 @@ class SpecGraphs:
         self.layers = drafter.cfg.target_layers
         self.mtp = hasattr(drafter, "after_verify")
         self.buckets = tuple(sorted(buckets))
-        self.rows = {b: self.block if self.mtp else verify_rows(b, self.block) for b in self.buckets}
+        self.rows = {b: verify_rows(b, self.block) for b in self.buckets}
         self.graphs: dict[int, tuple] = {}
         self.packed: dict[int, tuple] = {}
         self.sent: dict[int, tuple] = {}

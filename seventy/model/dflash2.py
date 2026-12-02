@@ -177,7 +177,7 @@ class Drafter:
             pick = lambda name: DenseWeightFP8 if self.fp8 and name in fp8_extra else DenseWeight
             self.fc, self.kv_all = pick("fc")(self.fc), pick("kv_all")(self.kv_all)
             self.sel_hidden = pick("sel_hidden")(self.sel_hidden)
-            if self.fp8 and target.lm_head_packed is not None:
+            if self.fp8 and isinstance(target.lm_head_packed, DenseWeight):
                 self.cand_head = DenseWeightFP8.from_dense(target.lm_head_packed)
             torch.cuda.empty_cache()
         self.k_ring = self.v_ring = None

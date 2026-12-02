@@ -208,10 +208,11 @@ class MtpDrafter:
         )
 
     def chain(self, h: torch.Tensor, first: torch.Tensor, positions: torch.Tensor, tables: torch.Tensor,
-              delta: torch.Tensor, slots: torch.Tensor, cache) -> torch.Tensor:
-        """Drafts [b, k]: first (the draft from h) and k - 1 more one-row passes, the first at positions."""
+              delta: torch.Tensor, slots: torch.Tensor, cache, k: int | None = None) -> torch.Tensor:
+        """Drafts [b, k] (default k: the block's drafts): first (the draft from h) and k - 1 more one-row passes,
+        the first at positions."""
         drafts = [first]
-        k = self.cfg.block - 1
+        k = k or self.cfg.block - 1
         for j in range(1, k):
             step = self.one_row_step(tables, positions + (j - 1), delta, cache, slots)
             h = self.run(drafts[-1], h, step, cache)
@@ -220,23 +221,24 @@ class MtpDrafter:
 
     def after_rows(self, step: StepInput, hidden: torch.Tensor, row_tokens: torch.Tensor, last_rows: torch.Tensor,
                    positions: torch.Tensor, tables: torch.Tensor, delta: torch.Tensor, slots: torch.Tensor,
-                   cache) -> Draft:
-        """The next drafts after a verify step: one MTP pass over all its rows (row_tokens: the token after each
-        row; hidden: the target's final-normed rows), then the chain from each sequence's last accepted row
-        (last_rows), with the next pass at positions."""
+                   cache, k: int | None = None) -> Draft:
+        """The next k drafts (default: the block's) after a verify step: one MTP pass over all its rows
+        (row_tokens: the token after each row; hidden: the target's final-normed rows), then the chain from each
+        sequence's last accepted row (last_rows), with the next pass at positions."""
         out = self.run(row_tokens, hidden, step, cache)
         h = out[last_rows]
-        return self.one_hot(self.chain(h, self.argmax(h), positions, tables, delta, slots, cache))
+        return self.one_hot(self.chain(h, self.argmax(h), positions, tables, delta, slots, cache, k))
 
     def after_verify(self, step: StepInput, hidden: torch.Tensor, new: torch.Tensor, n: torch.Tensor,
                      starts: torch.Tensor, tables: torch.Tensor, delta: torch.Tensor, slots: torch.Tensor,
                      cache) -> Draft:
-        """after_rows for a verify step of block rows per sequence (CUDA graphs): new [b, block] (the accepted
-        drafts and the new token: the token after each row), n [b] (accepted drafts), starts [b] (anchor
-        positions)."""
+        """after_rows for a verify step of blk rows per sequence (CUDA graphs): new [b, blk] (the accepted drafts
+        and the new token: the token after each row), n [b] (accepted drafts), starts [b] (anchor positions). The
+        next step verifies as many rows, so the chain drafts blk - 1 tokens."""
         b, blk = new.shape
         rows = torch.arange(b, device=new.device) * blk + n
-        return self.after_rows(step, hidden, new.reshape(-1), rows, starts + n + 1, tables, delta, slots, cache)
+        return self.after_rows(step, hidden, new.reshape(-1), rows, starts + n + 1, tables, delta, slots, cache,
+                               blk - 1)
 
     def first(self, hidden: torch.Tensor, tokens: torch.Tensor, positions: torch.Tensor, tables: torch.Tensor,
               delta: torch.Tensor, slots: torch.Tensor, cache) -> Draft:

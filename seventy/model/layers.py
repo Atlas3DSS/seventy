@@ -18,11 +18,13 @@ from ..upload import to_device
 SMALL_BATCH = 64
 GGUF_COLS = 8
 GGUF_ROWS = 32
+GGUF_STEP_ROWS = 128
 GGUF_INT8 = os.environ.get("SEVENTY_GGUF_INT8", "0") == "1"
 """GGUF weights: up to GGUF_ROWS rows of x in one launch of the exact tensor-core kernel (csrc/gguf_gemv.cu) per
 part; with SEVENTY_GGUF_INT8=1 (engine option --gguf-int8, and for types that kernel does not have) llama.cpp's int8
-product (csrc/gguf_mmvq.cu: the activations in Q8_1 blocks, GGUF_COLS rows per launch). More rows (prefill) dequantize
-the weight to FP16 for cuBLAS."""
+product (csrc/gguf_mmvq.cu: the activations in Q8_1 blocks, GGUF_COLS rows per launch). Up to GGUF_STEP_ROWS rows (a
+verify step of several sequences) take the same kernels GGUF_ROWS rows at a time; more rows (prefill) dequantize the
+weight to FP16 for cuBLAS."""
 FP8_LINEAR = os.environ.get("SEVENTY_FP8_LINEAR", "1") != "0"
 MXFP8_ROWS = os.environ.get("SEVENTY_MXFP8_ROWS", "1") != "0"
 
@@ -290,6 +292,11 @@ class Linear:
         """x W^T, written to out when given (a contiguous [rows, out_features] tensor)."""
         if self.gguf is not None and 0 < x.shape[0] <= GGUF_ROWS:
             return self._gguf_call(x, out)
+        if self.gguf is not None and x.shape[0] <= GGUF_STEP_ROWS and x.is_cuda:
+            y = out if out is not None else torch.empty(x.shape[0], self.out_features, dtype=x.dtype, device=x.device)
+            for r in range(0, x.shape[0], GGUF_ROWS):
+                self._gguf_call(x[r : r + GGUF_ROWS], y[r : r + GGUF_ROWS])
+            return y
         if self.gemm is not None and 0 < x.shape[0] <= SMALL_BATCH and x.is_contiguous():
             return kernels.nvfp4_gemm(x, self.gemm, out=out)
         if self.packed is not None and 0 < x.shape[0] <= 4 * SMALL_BATCH:

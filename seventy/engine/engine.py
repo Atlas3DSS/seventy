@@ -648,15 +648,15 @@ class Engine:
         from .spec_graphs import eligible
 
         g = self.runner.spec_graphs
-        k = self.drafter.cfg.block - 1
         if g is None or g.bucket(len(work)) is None:
             return None
+        k = g.rows[g.bucket(len(work))] - 1
         rows = []
         for w in work:
             r = w.request
             p = r.params
             stop, limit = self._stops(r)
-            if (len(r.draft) != k or not eligible(p)
+            if (len(r.draft) < k or not eligible(p)
                     or len(r.output) < p.min_tokens or len(stop) > STOP_SLOTS):
                 return None
             row = {"tokens": [r.last_token] + r.draft, "start": w.start, "delta": r.rope_delta, "slot": r.slot,
@@ -667,7 +667,7 @@ class Engine:
                 gen = r.generator
                 row["u_accept"] = torch.rand(k, generator=gen)
                 row["u_residual"] = torch.rand(k + 1, generator=gen)
-                row["gumbel"] = -torch.log(-torch.log(torch.rand(k, g.top, generator=gen).clamp(1e-20, 1.0)))
+                row["gumbel"] = -torch.log(-torch.log(torch.rand(g.block - 1, g.top, generator=gen).clamp(1e-20, 1.0)))
             rows.append(row)
         return rows
 
@@ -698,8 +698,8 @@ class Engine:
                 if reason:
                     self.scheduler.finish(r, reason)
             g = self.runner.spec_graphs
-            unverified = self.drafter.cfg.block - g.rows[g.bucket(len(work))]
-            self.stats["drafted_tokens"] += sum(len(d) for d in drafts) - len(work) * unverified
+            verified = g.rows[g.bucket(len(work))] - 1
+            self.stats["drafted_tokens"] += sum(min(len(d), verified) for d in drafts)
             return
         logits = self.runner.verify(work)
         lens, rows, positions, slots, results, row = [], [], [], [], [], 0

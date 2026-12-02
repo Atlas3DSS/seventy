@@ -127,3 +127,21 @@ def test_planar_repack_round_trips():
         back, base = kernels.gguf_unplanar(kernels.gguf_planar(blocks, kind), kernels.GGUF_PLANAR[kind], k)
         assert base == kind
         assert torch.equal(back, blocks)
+
+
+def test_linear_rows_past_one_launch_match_single_rows():
+    """A GGUF Linear with 40 or 100 rows (a verify step of several sequences: GGUF_ROWS rows per launch) gives each
+    row bit for bit what that row gives alone, and the FP64 product of the dequantized weight."""
+    from seventy.model.layers import Linear
+
+    for kind in ("Q8_0", "Q4_K"):
+        n, k = 96, 512
+        w, wk, dense = weights(kind, False, 1, n, k, 7)
+        lin = Linear.from_gguf(w[0], wk, k)
+        g = torch.Generator().manual_seed(3)
+        for rows in (40, 100):
+            x = (torch.randn(rows, k, generator=g) * 0.3).half().cuda()
+            y = lin(x)
+            alone = torch.cat([lin(x[i : i + 1]) for i in range(rows)])
+            assert torch.equal(y, alone), (kind, rows)
+            close(y.float(), x.double().cpu() @ dense[0].T, rtol=2e-3)
