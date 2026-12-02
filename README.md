@@ -194,8 +194,8 @@ Mixture of experts `nvidia/Qwen3.8-Flash-Next-FP4-Local`, with its MTP layer as 
 - A stream is one request. With 4 streams, 4 requests run at the same time.
 - In the decode tests, the prompt is in the prefix cache. Thus the decode tests measure only the generation of tokens.
 - In the prefill test, the prompt is not in the cache.
-- Each test runs two times. The bar at a point shows the range of the runs. The speed of one stream changes most
-  from run to run, because the number of draft tokens that the model accepts changes with the text.
+- Each cell is one run. The speed of one stream changes from run to run, because the number of draft tokens that the
+  model accepts changes with the text.
 - To measure your own GPUs, see "Speed charts" in [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
 ## Quickstart
@@ -254,8 +254,8 @@ In the panel:
 
 The drafter is optional. With the 27B model, the Start page selects the DFlash2 drafter when it is on the machine.
 Or select **MTP layer of the model** as the drafter: it uses the MTP layer of the model, so you do not download a
-drafter. With many short requests at the same time, MTP is faster than DFlash2. For agent work, DFlash2 is faster.
-Refer to [Draft with the MTP layer of the model](docs/ADVANCED.md#draft-with-the-mtp-layer-of-the-model). The
+drafter. On 4 GPUs, the two drafters are about equally fast; see
+[Draft with the MTP layer of the model](docs/ADVANCED.md#draft-with-the-mtp-layer-of-the-model). The
 mixture-of-experts models start with their MTP layer as the drafter.
 
 To download another model, enter its Hugging Face repository under **Download from Hugging Face** and select
@@ -334,7 +334,7 @@ that uses it.
 | [1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM), a fork of [vLLM](https://github.com/vllm-project/vllm) | The push protocol of its tensor-parallel all-reduce for sm_70: the data in a slot is also its ready flag (`csrc/allreduce.cu`); the split-D structure of its sm_70 D256 prefill attention (`flash_attention_splitd` in `csrc/flash_attention.cu`) | Apache-2.0 |
 | [flash-linear-attention](https://github.com/fla-org/flash-linear-attention) | The split of the chunked gated delta rule into a sequential state recurrence and parallel chunk outputs (`csrc/gdn_chunk.cu`) | MIT |
 | [ggml](https://github.com/ggml-org/llama.cpp) (llama.cpp) | The GGUF file format, its block formats, their dequantization and the i-quant lookup tables (`seventy/gguf.py`, `seventy/gguf_tables.py`, `csrc/gguf.cu`, `csrc/gguf_tables.cuh`); the block definitions and the int8 dot products of its CUDA backend, copied with their license (`csrc/ggml/`), and the method of its `mul_mat_vec_q` kernel and its Q8_1 activations (`csrc/gguf_mmvq.cu`); the 16-entry table lookup of its `get_int_from_table_16` for 4-bit values (`csrc/gguf_gemv.cu`) | MIT |
-| [Strata](https://github.com/Niko1221/Strata) | The draft vocabulary of MTP drafting (`seventy/data/draft_vocab_qwen3.bin`, with Strata's license in `seventy/data/LICENSE.strata`); the confidence stop of MTP drafts (`seventy/engine/spec_graphs.py`); the Q2_0 quantization of the MTP layer's experts (`seventy/model/moe.py`); the warp sum of 8 values and the staged first product of hyper-connections (`csrc/hyper.cu`); the fused gate, up and SwiGLU of the int8 expert kernel (`csrc/gguf_mmvq.cu`) | MIT |
+| [Strata](https://github.com/Niko1221/Strata) | The draft vocabulary of MTP drafting (`seventy/data/draft_vocab_qwen3.bin`, with Strata's license in `seventy/data/LICENSE.strata`); the Q2_0 quantization of the MTP layer's experts (`seventy/model/moe.py`); the warp sum of 8 values and the staged first product of hyper-connections (`csrc/hyper.cu`); the fused gate, up and SwiGLU of the int8 expert kernel (`csrc/gguf_mmvq.cu`) | MIT |
 
 ## License
 

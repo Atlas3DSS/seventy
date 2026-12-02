@@ -2,12 +2,10 @@
 for several minimum split sizes."""
 
 import math
-import sys
 
 import torch
 
 from seventy.ops import kernels
-from seventy.ops import reference as R
 
 
 def timed(fn, iters=50):

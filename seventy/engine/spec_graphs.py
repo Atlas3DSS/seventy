@@ -30,26 +30,6 @@ from .step import StepInput
 
 ROW_BUDGET = 32
 MIN_ROWS = 4
-MTP_MIN_P_SET = os.environ.get("SEVENTY_MTP_MIN_P")
-MTP_MIN_P = float(MTP_MIN_P_SET or 0.5)
-"""MTP drafting with a confidence stop (Strata's --spec-min-p, github.com/Niko1221/Strata, MIT License): each step
-drafts the first token, then another while the last one's probability under the draft head is at least MTP_MIN_P (up
-to the drafter's block), and the next step verifies only those drafts. With tensor parallelism too unless
-SEVENTY_SPEC_CONF_TP is 0. By default for Flash-Next (Qwen4-Exp) models only (min_p_for); on models with shorter
-steps its extra launches and reads cost more than the drafts that it saves. SEVENTY_MTP_MIN_P sets it for every model
-(0 turns it off: every step drafts and verifies the whole block)."""
-
-
-def min_p_for(model) -> float:
-    """The confidence stop's MTP_MIN_P for model: Qwen4-Exp models only, unless SEVENTY_MTP_MIN_P is set (0: off)."""
-    if MTP_MIN_P_SET is not None:
-        return MTP_MIN_P
-    return MTP_MIN_P if getattr(getattr(model, "cfg", None), "exp", None) is not None else 0.0
-MTP_WEAK = os.environ.get("SEVENTY_MTP_WEAK", "1") == "1"
-"""The last draft of a step, the one below the confidence stop's probability, is verified too (SEVENTY_MTP_WEAK; 0
-drops it, as Strata does)."""
-
-
 def verify_rows(batch: int, block: int, budget: int | None = None) -> int:
     """Rows that a speculative step verifies for each of batch sequences: the anchor and the first drafts of the
     drafter's block. Up to budget rows in total (default ROW_BUDGET, SEVENTY_SPEC_ROW_BUDGET; 0: always the whole
@@ -66,7 +46,7 @@ def verify_rows(batch: int, block: int, budget: int | None = None) -> int:
 
 class SpecGraphs:
     def __init__(self, model, drafter, cache: ModelCache, device: torch.device, max_blocks_per_seq: int,
-                 buckets: tuple[int, ...], conf: bool = False):
+                 buckets: tuple[int, ...]):
         self.model, self.drafter, self.cache, self.device = model, drafter, cache, device
         self.width = max_blocks_per_seq
         self.block = drafter.cfg.block
@@ -75,11 +55,6 @@ class SpecGraphs:
         self.mtp = hasattr(drafter, "after_verify")
         self.buckets = tuple(sorted(buckets))
         self.rows = {b: self.block if self.mtp else verify_rows(b, self.block) for b in self.buckets}
-        self.min_p = min_p_for(model)
-        self.conf = conf and self.mtp and self.min_p > 0 and hasattr(drafter, "argmax_conf")
-        self.conf_graphs: dict[tuple[int, int], tuple] = {}
-        self.chain: dict[int, tuple] = {}
-        self.chain_state: dict[int, dict[str, torch.Tensor]] = {}
         self.graphs: dict[int, tuple] = {}
         self.packed: dict[int, tuple] = {}
         self.sent: dict[int, tuple] = {}
@@ -88,6 +63,7 @@ class SpecGraphs:
 
     def bucket(self, n: int) -> int | None:
         return next((b for b in self.buckets if b >= n), None)
+
 
     def _fields(self, b: int) -> list[tuple[str, tuple[int, ...], torch.dtype, float]]:
         """(name, shape, dtype, padding value) of the packed inputs of bucket b."""
@@ -167,82 +143,14 @@ class SpecGraphs:
                               x["gumbel"])
         return {"n": n, "new": new, "drafts": d.tokens, "probs": d.probs, "cand": d.candidates}
 
-    def _conf_body(self, b: int, x: dict[str, torch.Tensor], v: int):
-        """The verify step of the confidence mode: v rows per sequence (the anchor and up to v - 1 drafts; a
-        sequence's own limit cuts the rest), acceptance, the Gated DeltaNet commit, the MTP pass over the v rows and
-        the first draft with its probability from each sequence's last accepted row; the chain state (MTP output
-        row, next position, last draft) goes to chain_state[b] for the chain graph."""
-        bs, dev = self.cache.block_size, self.device
-        offs = torch.arange(v, device=dev)
-        pos = x["starts"][:, None] + offs
-        kv = x["tables"].gather(1, (pos // bs).int().long()).long() * bs + pos % bs
-        tokens = x["tokens"][:, :v].contiguous()
-        step = StepInput(
-            token_ids=tokens.view(-1),
-            positions=(pos + x["delta"][:, None]).reshape(1, -1).expand(3, -1).contiguous(),
-            block_tables=x["tables"], logit_rows=torch.arange(b * v, device=dev),
-            query_start=[i * v for i in range(b + 1)], context_lens=[0] * b, state_slots=[0] * b, block_size=bs,
-            query_start_t=torch.arange(b + 1, dtype=torch.int32, device=dev) * v,
-            context_lens_t=x["starts"].int(), state_slots_t=x["slots"].int(), kv_slots_t=kv.view(-1).int(),
-            max_blocks=0,
-        )
-        stash: dict = {}
-        (pred, vals, idx), cap = self.model.forward(step, self.cache, capture=self.layers, stash=stash, top=KMAX)
-        k = v - 1
-        if k >= 1 and vals.shape[-1] == KMAX and os.environ.get("SEVENTY_SPEC_ACCEPT") != "torch":
-            from ..ops import kernels
-
-            n, new = kernels.spec_accept(pred.view(b, v), vals.view(b, v, -1), idx.view(b, v, -1), tokens[:, 1:],
-                                         x["q"][:, :k], x["cand"][:, :k], x["temp"], x["top_k"], x["top_p"],
-                                         x["min_p"], x["u_accept"][:, :k], x["u_residual"][:, :v], x["stop"],
-                                         x["limit"])
-        else:
-            n, new = device_accept_top(pred.view(b, v), vals.view(b, v, -1), idx.view(b, v, -1), tokens[:, 1:],
-                                       x["q"][:, :k], x["cand"][:, :k], x["temp"], x["top_k"], x["top_p"],
-                                       x["min_p"], x["u_accept"][:, :k], x["u_residual"][:, :v])
-            n = cut_at_stops(n, new, x["stop"], x["limit"])
-        self.model.commit(step, self.cache, stash, (n + 1).int())
-        out = self.drafter.run(new.reshape(-1), cap[self.layers[0]], step, self.cache)
-        h = out[torch.arange(b, device=dev) * v + n]
-        tok, conf = self.drafter.argmax_conf(h, full=True)
-        st = self.chain_state.get(b)
-        if st is None:
-            st = self.chain_state[b] = {"h": torch.zeros_like(h), "pos": torch.zeros(b, dtype=torch.long, device=dev),
-                                        "tok": torch.zeros(b, dtype=torch.long, device=dev)}
-        st["h"].copy_(h)
-        st["pos"].copy_(x["starts"] + n + 1)
-        st["tok"].copy_(tok)
-        return {"n": n, "new": new, "tok": tok, "conf": conf}
-
-    def _chain_body(self, b: int, x: dict[str, torch.Tensor]):
-        """One more draft of the confidence mode: an MTP pass from chain_state[b], the draft and its probability,
-        and the state moved on by one position."""
-        st = self.chain_state[b]
-        step = self.drafter.one_row_step(x["tables"], st["pos"], x["delta"], self.cache, x["slots"])
-        h = self.drafter.run(st["tok"], st["h"], step, self.cache)
-        tok, conf = self.drafter.argmax_conf(h)
-        st["h"].copy_(h)
-        st["pos"].add_(1)
-        st["tok"].copy_(tok)
-        return {"tok": tok, "conf": conf}
-
-    def _capture_one(self, pool, fn):
-        side = torch.cuda.Stream(self.device)
-        side.wait_stream(torch.cuda.current_stream(self.device))
-        with torch.cuda.stream(side):
-            for _ in range(2):
-                fn()
-        torch.cuda.current_stream(self.device).wait_stream(side)
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, pool=pool):
-            out = fn()
-        return graph, out
-
     def capture(self) -> None:
+        """The graphs of every bucket, in one memory pool. The warm-up runs before each capture use one side stream,
+        and the allocator's cache is emptied at the end: the caching allocator reuses a freed block only on the
+        stream that allocated it, so warm-ups on many streams would keep their blocks reserved."""
         pool = torch.cuda.graph_pool_handle()
+        side = torch.cuda.Stream(self.device)
         for b in sorted(self.buckets, reverse=True):
             x = self._inputs(b)
-            side = torch.cuda.Stream(self.device)
             side.wait_stream(torch.cuda.current_stream(self.device))
             with torch.cuda.stream(side):
                 for _ in range(2):
@@ -252,11 +160,8 @@ class SpecGraphs:
             with torch.cuda.graph(graph, pool=pool):
                 out = self._body(b, x)
             self.graphs[b] = (graph, x, out)
-            if self.conf:
-                for v in range(self.block, 0, -1):
-                    self.conf_graphs[(b, v)] = (*self._capture_one(pool, lambda v=v: self._conf_body(b, x, v)), x)
-                self.chain[b] = self._capture_one(pool, lambda: self._chain_body(b, x))
         torch.cuda.synchronize(self.device)
+        torch.cuda.empty_cache()
 
     def pack(self, rows: list[dict]) -> tuple:
         """rows: per sequence {tokens [block], start, delta (rotary position minus token index), slot, table, temp,
@@ -336,59 +241,6 @@ class SpecGraphs:
     def run(self, rows: list[dict]) -> dict[str, torch.Tensor]:
         return self.run_packed(*self.pack(rows))
 
-    def pack_conf(self, rows: list[dict]) -> tuple:
-        """The packed step of the confidence mode for run_conf_packed: rows as pack takes them, with tokens [anchor] +
-        up to block - 1 drafts each; (b, n, data, updates, v) with v = 1 + the longest drafts."""
-        v = 1 + max(len(r["tokens"]) - 1 for r in rows)
-        for r in rows:
-            d = len(r["tokens"]) - 1
-            r["limit"] = min(r.get("limit", v), d + 1)
-            r["tokens"] = list(r["tokens"]) + [r["tokens"][-1]] * (self.block - 1 - d)
-        return (*self.pack(rows), v)
-
-    def run_conf(self, rows: list[dict]) -> tuple[list[int], list[list[int]], list[list[int]]]:
-        """A step of the confidence mode on this rank alone (run_conf_packed of pack_conf)."""
-        return self.run_conf_packed(*self.pack_conf(rows))
-
-    def run_conf_packed(self, b: int, n: int, data: bytes, updates: list, v: int
-                        ) -> tuple[list[int], list[list[int]], list[list[int]]]:
-        """A step of the confidence mode: verifies the v rows of each sequence (each sequence's limit stops at its own
-        drafts), then drafts from each sequence's last accepted row while the last draft's probability is at least
-        MTP_MIN_P. Every rank of a tensor-parallel group runs it with the same packed step: the drafts' probabilities
-        come from the gathered head, so the ranks stop their drafts at the same chain steps. Returns (accepted
-        drafts, new tokens, next drafts) per sequence."""
-        graph, out, x = self.conf_graphs[(b, v)]
-        dev_buf, host_buf, views, _ = self.packed[b]
-        host_buf.numpy()[:] = np.frombuffer(data, dtype=np.uint8)
-        dev_buf.copy_(host_buf, non_blocking=True)
-        self._apply_tables(updates)
-        slots = [int(s) for s in views["slots"][:n]]
-        width = max(self.slot_len[s] for s in slots)
-        table = np.full((b, width), self.cache.scratch_block, dtype=np.int32)
-        for i, s in enumerate(slots):
-            table[i, : self.slot_len[s]] = self.slot_tables[s][: self.slot_len[s]]
-        x["tables"][:, :width].copy_(torch.from_numpy(table), non_blocking=True)
-        graph.replay()
-        ns, news = out["n"][:n].tolist(), out["new"][:n].tolist()
-        tok, conf = out["tok"][:n].tolist(), out["conf"][:n].tolist()
-        if MTP_WEAK:
-            drafts = [[t] for t in tok]
-            active = [c >= self.min_p for c in conf]
-        else:
-            active = [c >= self.min_p for c in conf]
-            drafts = [[t] if a else [] for t, a in zip(tok, active)]
-        chain, cout = self.chain[b]
-        for _ in range(self.block - 2):
-            if not any(active):
-                break
-            chain.replay()
-            tok, conf = cout["tok"][:n].tolist(), cout["conf"][:n].tolist()
-            for i in range(n):
-                if active[i]:
-                    if MTP_WEAK or conf[i] >= self.min_p:
-                        drafts[i].append(tok[i])
-                    active[i] = conf[i] >= self.min_p
-        return ns, news, drafts
 
 
 def eligible(params, top_k_max: int = KMAX) -> bool:

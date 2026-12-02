@@ -766,7 +766,7 @@ class MoE:
         synchronization for their number). FP16 experts (BF16 checkpoints) take _loop: cuBLAS per expert."""
         from ..ops import kernels
 
-        t, k, n = x.shape[0], self.top_k, self.cfg.num_experts
+        k, n = self.top_k, self.cfg.num_experts
         logits, gate = self._logits(x)
         ids, weights = kernels.moe_route(logits, k, self.cfg.norm_topk_prob, experts=n)
         shared = self.shared_down(ops.silu_mul(self.shared_gate_up(x)))

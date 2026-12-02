@@ -62,10 +62,12 @@ class DecodeGraphs:
         )
 
     def capture(self) -> None:
+        """The graphs of every bucket, in one memory pool; the warm-ups use one side stream and the allocator's cache
+        is emptied at the end (see SpecGraphs.capture)."""
         pool = torch.cuda.graph_pool_handle()
+        side = torch.cuda.Stream(self.device)
         for b in sorted(self.buckets, reverse=True):
             static = self._static_step(b)
-            side = torch.cuda.Stream(self.device)
             side.wait_stream(torch.cuda.current_stream(self.device))
             with torch.cuda.stream(side):
                 for _ in range(2):
@@ -76,6 +78,7 @@ class DecodeGraphs:
                 logits, _ = self.model.forward(static, self.cache)
             self.graphs[b] = (graph, static, logits)
         torch.cuda.synchronize(self.device)
+        torch.cuda.empty_cache()
 
     def bucket(self, n: int) -> int | None:
         return next((b for b in self.buckets if b >= n), None)

@@ -6,7 +6,7 @@ network access, and the panel as a service.
 
 ## Requirements
 
-- Linux x86_64 with glibc 2.28 or later, for example Ubuntu 20.04 or later, Debian 11 or later, or RHEL 8 or later. The kernel library of version 1.1.1 was tested on Ubuntu 20.04, 22.04 and 24.04, and on Rocky Linux 8.10 (glibc 2.28). Version 1.3.0 was tested on Ubuntu 24.04 and Ubuntu 22.04; the tests of each version check that the library needs glibc 2.28 at most.
+- Linux x86_64 with glibc 2.28 or later, for example Ubuntu 20.04 or later, Debian 11 or later, or RHEL 8 or later. The release notes give the systems that each release was tested on. The tests of each release check that the kernel library needs glibc 2.28 at most.
 - 1, 2, 3 or 4 NVIDIA V100 or V100S GPUs (16 GB or 32 GB). On a machine with more GPUs, choose 1, 2, 3 or 4 of them with `--gpus`. For three GPUs, see [Three GPUs](#three-gpus). With more than one GPU, NVLink between the GPUs is recommended. Without NVLink or PCIe peer-to-peer access, tensor parallel uses NCCL for every all-reduce, which is slower. `seventy info` shows the peer access that the driver reports. Some PCIe hosts report peer access but do not deliver the peer writes. The engine checks this when it starts. If the check fails, the engine prints a message and uses NCCL without peer-to-peer transfers. GPUs with different memory sizes can work together. Each GPU then gets the KV cache size of the smallest GPU. GPUs other than the V100 are not supported: the engine and the panel stop with an error.
 - A working NVIDIA driver. `nvidia-smi` must be able to list the GPUs. Tested with drivers 580.178.04 (branch 580, the last branch for Volta) and 570.133.20. The CUDA 12.9 libraries need driver 525.60.13 or later; drivers before branch 570 are not tested.
 - Enough GPU memory for your model and settings. The panel calculates a memory plan before startup.
@@ -182,7 +182,7 @@ all options:
 | `--activation-reserve` | measured at start | The memory, in GiB, that each GPU keeps free for activations and CUDA graphs. By default the engine measures it (the log shows `keeping ... GiB free on each GPU` and its parts). A smaller `--prefill-budget`, a smaller `--max-image-pixels` or `--no-vision` make it smaller. |
 | `--kv-cache-dtype` | `int8` | With `fp16`, the KV cache is in FP16. Each token then needs two times the memory. |
 | `--cache-entries` | three per stream | The number of earlier prompts and replies that the prefix cache keeps, besides the running requests. Each one keeps a state in GPU memory, like a stream. More entries help many clients that come back to their conversations. |
-| `--mtp-tokens` | `5` for Flash-Next models, else `4` | With `--draft-model mtp`: the most tokens that the MTP layer drafts for each step. With Flash-Next models, a step stops drafting after a draft whose probability is below 0.5. |
+| `--mtp-tokens` | `4` | With `--draft-model mtp`: the tokens that the MTP layer drafts for each step. |
 | `--mtp-experts` | `model` | GGUF mixture-of-experts models with `--draft-model mtp`: `q2_0` stores the routed experts of the MTP layer in 2 bits, in about a quarter of the memory of 8 bits. The output does not change; fewer drafts can be accepted. |
 | `--gguf-int8` | off | GGUF models: multiplies the weights with activations rounded to 8 bits, as llama.cpp does. Faster on some shapes; the output can change a little. By default the products are exact. |
 | `--no-prefix-cache` | the prefix cache is on | Stops the reuse of earlier prompt text, for example a system prompt or the earlier turns of a chat. This releases the 3 extra states for each stream, but the engine must read repeated prompt text again. |
@@ -208,12 +208,9 @@ MLP and the vocabulary split in the same way into parts that are almost equal.
 
 - The KV cache of each GPU holds the same bytes per token as with 2 GPUs, but the weights take less memory, so the
   KV cache holds more tokens than on 2 GPUs.
-- Decoding is faster than on 2 GPUs and slower than on 4 GPUs. On 32 GB GPUs with NVLink at 250 W, 8 streams at
-  2,000 tokens of context made about 840 tokens per second in total (640 on 2 GPUs, 1,110 on 4 GPUs), and at
-  32,000 tokens about 570 (470 on 2 GPUs, 810 on 4 GPUs).
+- Decoding is faster than on 2 GPUs and slower than on 4 GPUs.
 - At long context, the gain over 2 GPUs is small: each GPU reads the keys and values of 2 KV heads, as with
-  2 GPUs. At 128,000 tokens, 1 stream made about 110 tokens per second on 3 GPUs and on 2 GPUs (150 on 4 GPUs), and
-  4 streams about 230 in total (210 on 2 GPUs, 360 on 4 GPUs).
+  2 GPUs.
 
 ### One GPU
 
@@ -236,15 +233,17 @@ To start on one 32 GB GPU with one stream:
 The Qwen3.8 27B model has its own MTP layer (multi-token prediction). The engine can use this layer as the
 drafter, in place of DFlash2. Then you do not download a drafter.
 
-On 4 V100 GPUs with NVLink, compared with DFlash2:
+On 4 V100 GPUs with NVLink at 250 W, the two drafters gave about the same speed (two runs of each cell, 512
+tokens, thinking on):
 
-- With 8 streams and contexts from 2K to 32K tokens, MTP gives approximately 15% to 35% more tokens per second
-  in total. At 100K tokens, the two drafters are approximately equal.
-- With 1 stream, DFlash2 is usually faster.
-- For agent work with long prompts (approximately 77K tokens), DFlash2 is faster: by approximately 30% with 4
-  agents, and by approximately 5% with 8 agents.
+| Context (tokens) | 1 stream, DFlash2 | 1 stream, MTP | 8 streams in total, DFlash2 | 8 streams in total, MTP |
+|---:|---:|---:|---:|---:|
+| 2,000 | 234 to 338 | 203 to 252 | 1,076 to 1,142 | 1,078 to 1,079 |
+| 32,000 | 202 to 217 | 216 to 238 | 823 to 825 | 836 to 848 |
+| 100,000 | 159 to 198 | 153 to 200 | 529 to 551 | 489 to 572 |
 
-Use MTP when many short requests run at the same time. For other work, use DFlash2.
+The speed of one stream changes much from run to run, because the number of accepted drafts changes with the text.
+MTP needs no separate drafter.
 
 To start on four GPUs with the MTP drafter:
 
@@ -258,8 +257,7 @@ To start on four GPUs with the MTP drafter:
 To use the MTP drafter in the control panel:
 
 1. On the **Start** page, in **2. Model**, set **Drafter** to **MTP layer of the model**.
-2. Optional: change **MTP draft tokens per step** (1 to 7; the default is 5 for Flash-Next models and 4 for the
-   others). This is the same as `--mtp-tokens`.
+2. Optional: change **MTP draft tokens per step** (1 to 7; the default is 4). This is the same as `--mtp-tokens`.
 
 If the model has no MTP layer, the panel disables this option.
 

@@ -128,7 +128,7 @@ tests need about 16 GB.
   .venv/bin/seventy panel
   ```
 
-- The control panel, open to the network. It prints a URL with the UI token:
+- The control panel, open to the network (add `--require-token` to require the UI token that it prints in its URL):
 
   ```
   .venv/bin/seventy panel --host 0.0.0.0
@@ -208,11 +208,7 @@ engine or for the tests. Without the variable, the default path runs.
 | `SEVENTY_FP8_LINEAR` | `1` | `0` loads FP8 and MXFP8 modules as FP16 instead of keeping them for the FP8 GEMM |
 | `SEVENTY_MXFP8_ROWS` | `1` | `0` loads MXFP8 modules as FP16 (exact) instead of FP8 with one scale per row |
 | `SEVENTY_SPEC_ROW_BUDGET` | a number of rows | Rows of a speculative step before each sequence verifies fewer drafts (default 32; `0`: every sequence verifies the whole drafter block) |
-| `SEVENTY_MTP_MIN_P` | a probability | MTP drafting goes on while the last draft's probability is at least this, for every model (default: 0.5 for Flash-Next models, off for the others; `0`: a fixed number of drafts per step) |
-| `SEVENTY_MTP_WEAK` | `0` | MTP drafting does not verify the last draft, the one below `SEVENTY_MTP_MIN_P` |
-| `SEVENTY_SPEC_CONF_TP` | `0` | MTP drafting with a fixed number of drafts on more than one GPU |
 | `SEVENTY_MTP_VOCAB` | `full` | MTP drafts of a GGUF model over the whole vocabulary (not the draft vocabulary) |
-| `SEVENTY_MTP_FIRST_FULL` | `0` | Every MTP draft of a GGUF model on the draft vocabulary (also the first one of a step) |
 | `SEVENTY_HC_SPLIT` | `0` | Hyper-connections without the sliced first product |
 | `SEVENTY_DENSE_WK_SPLIT` | `0` | Narrow FP16 GEMMs (fewer than 3200 columns, at most 16 rows) without the k split over blocks |
 | `SEVENTY_INDEXER_SIDE` | `0` | The indexer of each attention layer on the main stream (not beside the QKV product) |

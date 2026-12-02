@@ -19,7 +19,7 @@ from dataclasses import asdict
 import zmq
 import zmq.asyncio
 
-from ..engine.engine import EngineConfig, RequestOutput
+from ..engine.engine import EngineConfig
 from ..engine.sampling import SamplingParams
 
 

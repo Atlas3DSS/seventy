@@ -219,8 +219,6 @@ def _gguf_tensors(path: Path) -> list[tuple[str, int, int]]:
 def _tensor_bytes(path: str | Path, keep) -> int:
     """Bytes of the tensors whose names keep(name) accepts, from the headers of the checkpoint's files (GGUF files:
     _gguf_tensors)."""
-    import struct
-
     if any(Path(path).glob("*.gguf")) and not _shard_files(Path(path)):
         return sum(size for name, _, size in _gguf_tensors(Path(path)) if keep(name))
     total = 0

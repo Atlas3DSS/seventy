@@ -90,7 +90,7 @@ def classify(raw: dict, where: str, name: str, size: int, tokenizer: bool, mtp: 
         "architecture": cfg.architecture, "layers": t.num_layers, "hidden": t.hidden_size,
         "weights": cfg.quant.method, "vision": cfg.vision is not None,
         "max_context": t.max_context, "kv_heads": t.num_kv_heads, "mtp": mtp,
-        "mtp_tokens": 5 if t.exp is not None else 4,
+        "mtp_tokens": 4,
         "gpu_counts": [n for n in GPU_COUNTS if not split_problems(cfg, n)],
         "fits": fits(cfg, size, gpu_bytes, gpu_count) if gpu_bytes and size else None,
     })

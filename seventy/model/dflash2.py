@@ -44,7 +44,6 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-from .. import ops
 from ..checkpoint import Checkpoint
 from ..ops import reference as R
 from ..parallel import MLP_ALIGN, SINGLE, Parallel
@@ -404,7 +403,6 @@ class Drafter:
 
     def walk(self, anchors, values, ids, h, temps: torch.Tensor, gumbel: torch.Tensor | None) -> Draft:
         """The selector walk for a batch, on the device. gumbel: [B, positions, top_k] noise (or None: greedy)."""
-        cfg = self.cfg
         b, n, kk = ids.shape
         hid = self._mm(h, self.sel_hidden).view(b, n, -1)
         if (ids.is_cuda and kk <= 32 and self.pred.dtype == torch.float16 and self.pred.shape[1] % 32 == 0

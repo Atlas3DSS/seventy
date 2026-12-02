@@ -43,8 +43,7 @@ The empero-ai checkpoints are Qwen3.6-35B-A3B distilled from Qwen3.8, so their r
   NCCL). A QSA selection always puts the positions of each parity at entries of the same parity, so each GPU reads
   only its own entries. The pooled indexer keys stay on every GPU. `SEVENTY_KV_SPLIT=0` turns the split off.
 - The MTP drafter (`--draft-model mtp`) for both models (`seventy/model/mtp.py`, and `seventy/model/mtp_exp.py` for
-  Flash-Next's MTP layer, which works on hyper-connection streams). With Flash-Next, a step drafts while the last
-  draft's probability is at least 0.5, up to 5 drafts.
+  Flash-Next's MTP layer, which works on hyper-connection streams).
 - The Qwen4-Exp text model (`seventy/model/qwen4_exp.py`): hyper-connections (`csrc/hyper.cu`), the n-gram
   embeddings (PLE: `csrc/ple.cu`, hashing, the table rows read from pinned host memory, the convolution and its
   state), the QSA indexer and sparse attention (`csrc/qsa.cu`), the sigmoid gate of its Gated DeltaNet layers.

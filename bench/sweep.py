@@ -3,13 +3,15 @@
 For each context length, the sweep makes one prompt per stream of the largest cell from Python source code (the
 standard library of the Python that runs this script). It sends each prompt once with max_tokens 1: this is the
 cold prefill, and the prompt is then in the prefix cache. Then, for each number of streams N and each run, it
-sends the first N prompts at the same time and times the output tokens of each request (ignore_eos, thinking on,
-temperature 0.6, top_p 0.95). Per stream is the output rate of one request from its first to its last token;
-total is the output rate of all requests together while all of them run.
+sends the first N prompts again with max_tokens 1 (so that all N are in the prefix cache), then all N at the same
+time, and times the output tokens of each request (ignore_eos, thinking on, temperature 0.6, top_p 0.95). Per
+stream is the output rate of one request from its first to its last token; total is the output rate of all requests
+together while all of them run.
 
     python bench/sweep.py --url http://127.0.0.1:8000 --release 1.1.0 --out bench/results/1.1.0.json
 
-The server must have room in its KV cache for all streams of the largest cell: streams x (context + output tokens).
+A cell needs room in the KV cache for all of its streams: streams x (context + output tokens). The sweep does not
+measure a cell that needs more than the server's KV cache (kv_tokens of /info) and lists it under "omitted".
 """
 
 from __future__ import annotations
@@ -184,20 +186,33 @@ def main() -> None:
     except urllib.error.HTTPError:
         info = {}
     prompts = Prompts(url, key)
-    decode, prefill = {}, {}
+    decode, prefill, omitted = {}, {}, []
     started = None
     counts = [int(x) for x in args.streams.split(",")]
+    kv = info.get("kv_tokens")
     for ctx in (int(x) for x in args.contexts.split(",")):
+        need = {n: n * (ctx + args.output_tokens + 64) for n in counts}
+        cells = [n for n in counts if not kv or need[n] <= kv]
+        for n in counts:
+            if n not in cells:
+                omitted.append(f"{n} streams at {ctx:,} tokens of context need more KV cache than the server has "
+                               f"({need[n] / 1e6:.2f}M against {kv / 1e6:.2f}M tokens), so that cell is not "
+                               "measured.")
+                print(omitted[-1], flush=True)
+        if not cells:
+            continue
         msgs = [messages(prompts.body(ctx, 100_000 * args.seed + 7919 * i + ctx), i, args.seed)
-                for i in range(max(counts))]
+                for i in range(max(cells))]
         started = started or time.time()
         for m in msgs:
             warm = request(url, key, model, m, 1, think)
             if warm["ttft"]:
                 prefill.setdefault(ctx, []).append(round(warm["prompt"] / warm["ttft"]))
         print(f"context {ctx:>7,}: cold prefill {statistics.mean(prefill.get(ctx, [0])):,.0f} tok/s", flush=True)
-        for streams in counts:
+        for streams in cells:
             for rep in range(args.repeats):
+                for m in msgs[:streams]:
+                    request(url, key, model, m, 1, think)
                 res: list = [None] * streams
                 threads = [threading.Thread(target=lambda j=j: res.__setitem__(
                     j, request(url, key, model, msgs[j], args.output_tokens, think))) for j in range(streams)]
@@ -244,6 +259,8 @@ def main() -> None:
         "decode": [dict(context=c, streams=s, **v) for (c, s), v in sorted(decode.items())],
         "prefill": [{"context": c, "tokens_per_s": v} for c, v in sorted(prefill.items())],
     }
+    if omitted:
+        results["omitted"] = omitted
     write(results, args.out)
     print(args.out)
 

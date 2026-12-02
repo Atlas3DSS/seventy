@@ -82,10 +82,6 @@ DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "subset")
 tokens of the draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset Strata ships: English, code and whole
 scripts such as the CJK ones; github.com/Niko1221/Strata, MIT License) on those rows of the LM head; "full" over the
 whole vocabulary. A token outside the subset is never drafted; the output does not change."""
-FIRST_FULL = os.environ.get("SEVENTY_MTP_FIRST_FULL", "1") == "1"
-"""With the draft vocabulary, the first draft of a step stays on the whole vocabulary and only the later ones take the
-subset (SEVENTY_MTP_FIRST_FULL; 0: every draft on the subset): the subset's probabilities read high, so a chain that
-starts on it drafts on for longer."""
 
 
 def draft_vocab_head(target):
@@ -190,13 +186,6 @@ class MtpDrafter:
         if self.vocab_ids is not None:
             return self.target.head_top_conf(h, self.head, self.vocab_ids)[0]
         return self.target.head_top(h, 1, self.head)[0].long()
-
-    def argmax_conf(self, h: torch.Tensor, full: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
-        """(argmax, its probability under the draft head) of each row of MTP outputs h; full: over the whole
-        vocabulary on the target's LM head (the first draft of a step, the one most often accepted)."""
-        if full and FIRST_FULL and self.vocab_ids is not None:
-            return self.target.head_top_conf(h)
-        return self.target.head_top_conf(h, self.head, self.vocab_ids)
 
     @staticmethod
     def one_row_step(tables: torch.Tensor, positions: torch.Tensor, delta: torch.Tensor, cache,

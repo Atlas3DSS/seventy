@@ -134,7 +134,7 @@ class GatedDeltaNetLayer:
         dk, dv = cfg.gdn_k_dim, cfg.gdn_v_dim
         split = par.heads(cfg.gdn_v_heads, cfg.gdn_k_heads)
         (a0, a1), (b0, b1), (o0, o1) = split.kv, split.heads, split.own
-        ks, vs = cfg.gdn_key_size, cfg.gdn_value_size
+        ks = cfg.gdn_key_size
         self.hk, self.hv, self.dk, self.dv = a1 - a0, b1 - b0, dk, dv
         self.own = split.local_own if split.partial else None
         qkv_rows = ((a0 * dk, a1 * dk), (ks + a0 * dk, ks + a1 * dk), (2 * ks + b0 * dv, 2 * ks + b1 * dv))

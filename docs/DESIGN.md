@@ -11,8 +11,8 @@ that pair. This document is the reference for the code layout, the numerics and 
 | Architecture | `Qwen3_5ForConditionalGeneration` (`model_type: qwen3_5`): Qwen3.8-27B and dense Qwen3.5 models. Gated DeltaNet layers plus gated full-attention layers, and the vision tower. Also the mixture-of-experts architectures `Qwen3_5MoeForConditionalGeneration` (Qwen3.6-35B-A3B) and `Qwen4ExpForConditionalGeneration` (Qwen3.8 Flash-Next), see [MOE.md](MOE.md). |
 | Weights | NVFP4 (`compressed-tensors` `nvfp4-pack-quantized` and ModelOpt, used weight-only), FP8 and MXFP8 (ModelOpt), BF16 and FP16 (computed in FP16), and GGUF files in 20 block formats. |
 | Speculative decoding | DFlash2 drafters (`DFlash2DraftModel`), or the MTP layer of the model (`--draft-model mtp`). |
-| GPUs | V100 16 GB and 32 GB; 1, 2, 3 or 4 GPUs in tensor parallel; any set of GPU ids; NVLink or PCIe. Without peer-to-peer access between all GPUs, every all-reduce uses NCCL (identical requests in one batch can then differ at a near-tie). The engine also checks at start that peer writes arrive: if they do not on a host that reports peer access, every all-reduce uses NCCL without peer-to-peer transfers. The waits of the peer-to-peer all-reduce end after 30 s: the engine then stops with an error instead of a hang. |
-| API | OpenAI-compatible HTTP: chat completions (streaming, tools, thinking on or off, images), completions with logprobs and prompt logprobs, tokenize, models, Prometheus metrics. |
+| GPUs | V100 16 GB and 32 GB; 1, 2, 3 or 4 GPUs in tensor parallel; any set of GPU ids; NVLink or PCIe. Without peer-to-peer access between all GPUs, every all-reduce uses NCCL. The engine also checks at start that peer writes arrive: if they do not on a host that reports peer access, every all-reduce uses NCCL without peer-to-peer transfers. The waits of the peer-to-peer all-reduce end after 30 s: the engine then stops with an error instead of a hang. |
+| API | OpenAI-compatible HTTP: chat completions (streaming, tools, thinking on or off, images and videos), completions with logprobs and prompt logprobs, tokenize, models, Prometheus metrics. |
 | Control panel | Startup screen, GPU picker, memory plan, live dashboard with history, model downloads, engine log, crash reports, automatic restart, API key. |
 
 Other architectures are added as new model modules. The engine core does not assume one architecture.
@@ -97,8 +97,8 @@ API server process ──requests/tokens──────┘
 - Crash: an exit nobody asked for, a dead tensor-parallel worker (the engine ends itself), or 8 failed health
   checks. The panel kills what is left of the session, writes a report and, if allowed, starts the last good
   settings again (3 times in 10 minutes at most).
-- Access: on an address other than loopback, every `/api/` request needs the UI token (`ui_token` in the home);
-  the panel prints the URL with the token. The engine's API key goes to the engine in its environment, never
+- Access: with `--require-token`, every `/api/` request needs the UI token (`ui_token` in the home); the panel
+  prints the URL with the token. The engine's API key goes to the engine in its environment, never
   on the command line.
 - Downloads use the endpoint in the panel settings, or `HF_ENDPOINT`, or the public Hub.
 - Before a download, the panel reads `config.json`, the file list and, for the MTP layer, the safetensors index of the repository, and applies the checks of a local folder (`seventy.config`, the kernel head sizes, the split over 1, 2, 3, 4 and 8 GPUs). It estimates the GPU counts of the machine whose memory holds the weights with the memory model of the plan. A download of a checkpoint that fails the checks starts only on request (**Download anyway**). Compatible means that the checkpoint passes the checks; the README lists the tested models.

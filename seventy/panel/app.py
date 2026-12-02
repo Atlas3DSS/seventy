@@ -172,7 +172,8 @@ def create_app(host: str = "127.0.0.1", home: Path | None = None, require_token:
         return {"status": vars(st), "version": __version__, "instance_name": p["instance_name"],
                 "auto_restart": sup.auto_restart, "autostart": p["autostart"],
                 "last_good": good.public() if good else None, "last_settings": p["last_settings"],
-                "engine": dict(engine_info) if st.state == "ready" else None, "token_required": need_token}
+                "engine": dict(engine_info) if st.state == "ready" else None, "token_required": need_token,
+                "network": host not in ("127.0.0.1", "localhost", "::1")}
 
     @app.get("/api/inventory")
     async def inventory():

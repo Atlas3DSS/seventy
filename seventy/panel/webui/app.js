@@ -656,8 +656,8 @@ function draftNote() {
   $("f-mtp-box").hidden = v !== "mtp";
   $("f-mtpx-box").hidden = v !== "mtp" || !ggufMoe();
   $("draft-note").textContent = v === "mtp"
-    ? "The MTP layer of the model drafts the tokens. You do not download a drafter. With many short requests at the same time, MTP is faster than DFlash2. With one stream and for agent work with long prompts, DFlash2 is faster."
-    : v ? "DFlash2 is the fastest drafter for one stream and for agent work with long prompts."
+    ? "The MTP layer of the model drafts the tokens. You do not download a drafter. On 4 GPUs, MTP and DFlash2 are about equally fast."
+    : v ? "The DFlash2 drafter drafts the tokens. On 4 GPUs, MTP and DFlash2 are about equally fast."
       : "Without a drafter, each step makes one token for each stream.";
 }
 
@@ -757,7 +757,7 @@ const TIPS = {
   offload: null,
   mtp: ["MTP draft tokens per step",
     "How many tokens the model's MTP layer guesses ahead in each step. The model then checks all the guesses in one step and keeps the ones it agrees with, so a step can make several tokens.",
-    "More guesses help when the text is predictable (code, quoted text) and cost a little time when they are rejected. The model's own default suits most uses: 5 for Flash-Next models, 4 for the others. Flash-Next models stop guessing early in a step when they are unsure."],
+    "More guesses help when the text is predictable (code, quoted text) and cost a little time when they are rejected. The default, 4, suits most uses."],
   mtpexperts: ["MTP drafter's experts",
     "The MTP layer of a GGUF mixture-of-experts model has its own experts. 2-bit stores them in about a quarter of the memory of 8 bits: Flash-Next's MTP layer then takes 0.7 GB of GPU memory instead of 1.7 GB, which leaves more room for the model's own experts and the KV cache.",
     "The answers do not change: the model checks every guess. With 2-bit experts a few more guesses can be rejected. On one GPU, 2-bit is usually faster overall."],
@@ -1117,7 +1117,7 @@ async function loadSettings() {
   $("s-endpoint").value = p.hf_endpoint || "";
   $("s-autostart").checked = !!p.autostart;
   $("s-restart").checked = !!p.auto_restart;
-  $("about").textContent = `seventy ${state ? state.version : ""} · control panel${state && state.token_required ? " · open to the network (UI token required)" : " · this machine only"}`;
+  $("about").textContent = `seventy ${state ? state.version : ""} · control panel${!state ? "" : !state.network ? " · this machine only" : state.token_required ? " · open to the network (UI token required)" : " · open to the network"}`;
 }
 $("btn-save").addEventListener("click", async () => {
   await api("/api/prefs", { body: { instance_name: $("s-name").value, hf_endpoint: $("s-endpoint").value.trim(), autostart: $("s-autostart").checked, auto_restart: $("s-restart").checked } });

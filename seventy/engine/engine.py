@@ -148,13 +148,8 @@ def _check_weights_fit(config: EngineConfig, devices: list[int], cfg) -> None:
                            f"smallest GPU has {total / 2**30:.1f} GiB; use more GPUs (--gpus)")
 
 
-def default_mtp_tokens(model: str) -> int:
-    """Drafts per step of the MTP drafter when --mtp-tokens is not given: 5 for Qwen4-Exp (Flash-Next) models,
-    else 4."""
-    try:
-        return 5 if load_config(Path(model)).text.exp is not None else 4
-    except Exception:
-        return 4
+MTP_TOKENS = 4
+"""Drafts per step of the MTP drafter when --mtp-tokens is not given."""
 
 
 class Engine:
@@ -162,7 +157,7 @@ class Engine:
     def _draft_spec(config: EngineConfig) -> str | None:
         """What the ranks build the drafter from: "mtp:K" for the model's MTP layer, else the drafter folder."""
         if config.draft_model == "mtp":
-            return f"mtp:{config.mtp_tokens or default_mtp_tokens(config.model)}"
+            return f"mtp:{config.mtp_tokens or MTP_TOKENS}"
         return config.draft_model
 
     def __init__(self, config: EngineConfig):
@@ -661,7 +656,7 @@ class Engine:
             r = w.request
             p = r.params
             stop, limit = self._stops(r)
-            if (not (len(r.draft) == k or (g.conf and 0 <= len(r.draft) <= k)) or not eligible(p)
+            if (len(r.draft) != k or not eligible(p)
                     or len(r.output) < p.min_tokens or len(stop) > STOP_SLOTS):
                 return None
             row = {"tokens": [r.last_token] + r.draft, "start": w.start, "delta": r.rope_delta, "slot": r.slot,
@@ -680,39 +675,6 @@ class Engine:
         from .spec import accept, cut_host
 
         rows = self._spec_rows(work)
-        if rows is not None and self.runner.spec_graphs.conf:
-            k = self.drafter.cfg.block - 1
-            for row in rows:
-                d = len(row["tokens"]) - 1
-                if d < k:
-                    row["q"] = torch.cat((row["q"], torch.ones(k - d, *row["q"].shape[1:])))
-                    row["cand"] = torch.cat((row["cand"], torch.zeros(k - d, *row["cand"].shape[1:],
-                                                                      dtype=row["cand"].dtype)))
-            drafted = sum(len(row["tokens"]) - 1 for row in rows)
-            ns, news, drafts = self.runner.spec_conf(rows)
-            self.stats["verify_steps"] += len(work)
-            self.stats["drafted_tokens"] += drafted
-            for i, w in enumerate(work):
-                r, n = w.request, ns[i]
-                self._count_accepted(n)
-                r.computed = w.start + n + 1
-                d = drafts[i]
-                r.draft = d
-                r.draft_q = torch.ones(len(d), 1)
-                r.draft_cand = torch.tensor(d, dtype=torch.long)[:, None]
-                o = outputs.setdefault(r.id, RequestOutput(r.id, [], False, None))
-                reason = None
-                for j, t in enumerate(news[i][: n + 1]):
-                    r.output.append(t)
-                    o.new_tokens.append(t)
-                    reason = self._stop_reason(r, t)
-                    if reason:
-                        if j < n:
-                            r.cacheable = False
-                        break
-                if reason:
-                    self.scheduler.finish(r, reason)
-            return
         if rows is not None:
             out = self.runner.spec_step(rows)
             ns, news = out["n"].tolist(), out["new"].tolist()
