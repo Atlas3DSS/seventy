@@ -191,8 +191,8 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
         errors.append(f"the model allows at most {t.max_context} tokens of context")
     offload = s.expert_offload
     if offload and not memory.can_offload(cfg, s.model):
-        errors.append("only the NVFP4 routed experts of a mixture-of-experts model can stay in host memory; set "
-                      "Experts in host memory to 0")
+        errors.append("only the NVFP4 or GGUF routed experts of a mixture-of-experts model can stay in host memory; "
+                      "set Experts in host memory to 0")
     if not 0 <= offload <= 0.95:
         errors.append("Experts in host memory is a share from 0 to 95 %")
     if errors:

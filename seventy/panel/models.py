@@ -173,7 +173,8 @@ def check_expert_profile(path: str, model: str) -> dict:
         if data.get("key") != profile_key(cfg.text):
             return out(False, "a profile of another model: the engine would replace it with this model's counts")
         rows = data.get("counts", data.get("ranking"))
-        if not isinstance(rows, dict) or any(not isinstance(v, list) or len(v) != cfg.text.num_experts for v in rows.values()):
+        width = cfg.text.num_experts
+        if not isinstance(rows, dict) or any(not isinstance(v, list) or len(v) != width for v in rows.values()):
             return out(False, "the profile's rows do not have one value for each expert")
         uses = sum(sum(v) for v in data.get("counts", {}).values())
         return out(True, f"a profile of this model, {len(rows)} layers" + (f", {uses:,} expert uses" if uses else ""))
@@ -347,22 +348,23 @@ def check_gguf_remote(repo: str, info, files: dict, revision, endpoint, token, g
 RECOMMENDED = (
     {"key": "27b", "flavor": "Qwen3.8-27B", "kind": "dense model", "repo": "QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4",
      "variant": None, "size": 20.6e9, "needs": "1 GPU of 32 GB, or 2 or more",
-     "about": "NVFP4 weights trained for 4-bit (quantization-aware), images and video, the fastest drafters"},
-    {"key": "35b-a3b", "flavor": "Qwen3.8-35B-A3B", "kind": "mixture of experts, 3B active",
+     "about": "NVFP4 weights trained for 4-bit (quantization-aware), images and video, with the DFlash2 drafter"},
+    {"key": "35b-a3b", "flavor": "Qwen3.6-35B-A3B", "kind": "mixture of experts, 3B active",
      "repo": "empero-ai/Qwen3.8-35B-A3B-Distill-GGUF", "variant": "Q4_K_M", "size": 21.7e9,
-     "needs": "1 GPU of 32 GB, or 2 or more", "about": "GGUF Q4_K_M with its MTP layer, text only"},
-    {"key": "flash-next", "flavor": "Qwen3.8 Flash-Next", "kind": "mixture of experts, 125B",
+     "needs": "1 GPU of 32 GB, or 2 or more",
+     "about": "Qwen3.6-35B-A3B distilled from Qwen3.8 (so the repository name says 3.8): GGUF Q4_K_M with its MTP "
+              "layer; text only for now (seventy does not read GGUF vision projectors yet)"},
+    {"key": "flash-next", "flavor": "Qwen3.8 Flash-Next", "kind": "mixture of experts, 512 experts",
      "repo": "nvidia/Qwen3.8-Flash-Next-FP4-Local", "variant": None, "size": 102.3e9,
      "needs": "4 GPUs of 32 GB, or 3 or 16 GB GPUs with experts in host memory",
      "about": "NVFP4 experts trained for 4-bit (quantization-aware distillation), images and video, MTP layer"},
     {"key": "flash-next-coder", "flavor": "Qwen3.8 Flash-Next Coder", "kind": "mixture of experts, half the experts",
      "repo": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF", "variant": "IQ1_M", "size": 62.5e9,
      "needs": "1 GPU of 32 GB and 32 GB of free host memory, or 2 or more GPUs",
-     "about": "GGUF IQ1_M for code and agent work (ISTA-DASLab removed half of the experts), text only, with "
+     "about": "GGUF IQ1_M for code and agent work (ISTA-DASLab removed half of the experts), text only for now, with "
               "ggml-org's MTP layer: Flash-Next on one GPU"},
 )
-"""One recommended model of each Qwen3.8 flavor for the Models page (a GGUF repository with the variant to get), and
-the Flash-Next Coder that fits one GPU."""
+"""The recommended models of the Models page (a GGUF repository with the variant to get)."""
 
 RECOMMENDED_DRAFTERS = (
     {"key": "dflash2-27b", "flavor": "DFlash2 drafter", "kind": "for Qwen3.8-27B", "repo": "incoai/Qwen3.8-27B-DFlash2",

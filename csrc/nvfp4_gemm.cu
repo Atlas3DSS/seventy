@@ -92,7 +92,7 @@ __device__ __forceinline__ void store_activations(uint4 *stage, const uint4 (&r)
  * One 64-k step for MT m-tiles: decode the lane's 64 codes and multiply them with the staged activations. From 6
  * m-tiles the step runs as two passes of 4 k-groups (the same order of products per accumulator), so that the loop
  * body fits the instruction cache: the fully unrolled body of 8 groups x MT m-tiles stalls on instruction fetch
- * there (V100: 48 to 64 rows 2 to 12% faster this way, below 48 rows slower).
+ * there.
  */
 template <int MT>
 __device__ __forceinline__ void step_mma(float (&acc)[MT][8], const uint4 *stage, uint4 w0, uint4 w1, uint32_t sw,

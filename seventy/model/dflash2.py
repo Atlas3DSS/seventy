@@ -19,11 +19,8 @@ projection, the convolutions' kernel projections and the candidate head (a copy 
 FP8 E4M3 with one scale per output row: half the weight traffic, and half the drafter's memory, which goes to the
 KV cache. SEVENTY_DRAFTER_FP8=0 keeps them all FP16; SEVENTY_DRAFTER_FP8_EXTRA lists which of fc, kv_all,
 sel_hidden and conv are FP8 (none: only the layers and the candidate head). Acceptance uses this drafter's own
-draft probabilities, so the target's output distribution is unchanged whatever the drafter's precision. Measured
-with sampling (thinking on, temperature 0.6, 2K and 32K prompts, 4 streams): 31.9% of the drafted tokens accepted
-with FP16 layers and 32.0% with FP8 (two runs each; runs of one setting differ by about 3 points). Greedy, 4
-streams: 2.47 / 2.38 accepted drafts per step and sequence at 2K / 32K with fc, kv_all, sel_hidden and conv in
-FP16, 2.48 / 2.38 with them in FP8, 1.3 to 1.5% faster.
+draft probabilities, so the target's output distribution is unchanged whatever the drafter's precision; FP8
+drafter weights accept about as many drafts as FP16 ones.
 
 Tensor parallel: the layers split by heads and the MLP by its inner size, with FP32 all-reduces. fc splits by its
 input columns (each rank reads a quarter of the weight at TP4, then an FP32 all-reduce adds the parts;

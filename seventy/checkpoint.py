@@ -169,8 +169,7 @@ class Checkpoint:
                    cols: tuple[int, int] | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """An "mxfp8" module as FP8 E4M3 with one scale per row: (E4M3 bytes uint8, FP32 row scale = the row's
         largest block scale). Each block's values move by its exponent below the largest, which rounds the smallest
-        values of the lower blocks to E4M3 subnormals: on Flash-Next's weights 0.01 to 0.02 % of the values change,
-        and the weights move by 3e-7 to 6e-7 relative."""
+        values of the lower blocks to E4M3 subnormals."""
         weight = self.dense_part(f"{module}.weight", rows=rows, cols=cols).view(torch.float8_e4m3fn).float()
         scale = self.tensor(f"{module}.weight_scale").view(torch.uint8)
         r0, r1 = rows if rows is not None else (0, scale.shape[0])

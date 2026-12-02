@@ -1,5 +1,4 @@
-"""The mixture-of-experts MLP of the qwen3_5_moe architecture (the Qwen3.8-35B-A3B models) and of Qwen3.8
-Flash-Next.
+"""The mixture-of-experts MLP of the qwen3_5_moe architecture (Qwen3.6-35B-A3B) and of Qwen3.8 Flash-Next.
 
 A router picks experts_per_token of num_experts experts for each token: a softmax over all experts in FP32, the top
 k, and the k weights divided by their sum (unless norm_topk_prob is false). Each expert is a SwiGLU MLP of width

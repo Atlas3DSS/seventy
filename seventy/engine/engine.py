@@ -149,8 +149,8 @@ def _check_weights_fit(config: EngineConfig, devices: list[int], cfg) -> None:
 
 
 def default_mtp_tokens(model: str) -> int:
-    """Drafts per step of the MTP drafter when --mtp-tokens is not given: 5 for Qwen4-Exp models (Flash-Next: on
-    the Coder IQ1_M, 6% more decode speed on repetitive output than 4 and the same on open-ended output), else 4."""
+    """Drafts per step of the MTP drafter when --mtp-tokens is not given: 5 for Qwen4-Exp (Flash-Next) models,
+    else 4."""
     try:
         return 5 if load_config(Path(model)).text.exp is not None else 4
     except Exception:

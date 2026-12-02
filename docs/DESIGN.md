@@ -1,22 +1,21 @@
 # seventy design
 
-seventy is an inference engine for one model family on one GPU generation: the Qwen3.8 models on NVIDIA
-V100 (sm_70) GPUs. Every part is chosen for that pair. This document is the reference for the code layout, the
-numerics, the memory model, and the milestones.
+seventy is an inference engine for one model family on one GPU generation: Qwen models (Qwen3.8-27B,
+Qwen3.6-35B-A3B, Qwen3.8 Flash-Next and dense Qwen3.5 models) on NVIDIA V100 (sm_70) GPUs. Every part is chosen for
+that pair. This document is the reference for the code layout, the numerics and the memory model.
 
-## Scope of version 1
+## Scope
 
-| Area | Version 1 |
+| Area | What seventy does |
 |---|---|
-| Architecture | `Qwen3_5ForConditionalGeneration` (`model_type: qwen3_5`): Qwen3.8-27B and the dense Qwen3.8 distills. Gated DeltaNet layers plus gated full-attention layers, and the vision tower. Since version 1.2.0 also the mixture-of-experts architectures of Qwen3.8 (see [MOE.md](MOE.md)). |
-| Weights | NVFP4 (`compressed-tensors`, format `nvfp4-pack-quantized`, used weight-only) and BF16 (computed in FP16). |
+| Architecture | `Qwen3_5ForConditionalGeneration` (`model_type: qwen3_5`): Qwen3.8-27B and dense Qwen3.5 models. Gated DeltaNet layers plus gated full-attention layers, and the vision tower. Also the mixture-of-experts architectures `Qwen3_5MoeForConditionalGeneration` (Qwen3.6-35B-A3B) and `Qwen4ExpForConditionalGeneration` (Qwen3.8 Flash-Next), see [MOE.md](MOE.md). |
+| Weights | NVFP4 (`compressed-tensors` `nvfp4-pack-quantized` and ModelOpt, used weight-only), FP8 and MXFP8 (ModelOpt), BF16 and FP16 (computed in FP16), and GGUF files in 20 block formats. |
 | Speculative decoding | DFlash2 drafters (`DFlash2DraftModel`), or the MTP layer of the model (`--draft-model mtp`). |
 | GPUs | V100 16 GB and 32 GB; 1, 2, 3 or 4 GPUs in tensor parallel; any set of GPU ids; NVLink or PCIe. Without peer-to-peer access between all GPUs, every all-reduce uses NCCL (identical requests in one batch can then differ at a near-tie). The engine also checks at start that peer writes arrive: if they do not on a host that reports peer access, every all-reduce uses NCCL without peer-to-peer transfers. The waits of the peer-to-peer all-reduce end after 30 s: the engine then stops with an error instead of a hang. |
 | API | OpenAI-compatible HTTP: chat completions (streaming, tools, thinking on or off, images), completions with logprobs and prompt logprobs, tokenize, models, Prometheus metrics. |
 | Control panel | Startup screen, GPU picker, memory plan, live dashboard with history, model downloads, engine log, crash reports, automatic restart, API key. |
 
-Other architectures (for example a Qwen4 that changes the layer structure, or a mixture-of-experts model) are
-added as new model modules. The engine core does not assume one architecture.
+Other architectures are added as new model modules. The engine core does not assume one architecture.
 
 ## Stack
 
@@ -161,19 +160,3 @@ The planner and the engine use one memory model. Per GPU:
 - Exactness proofs use one stream, where the engine is deterministic. With more streams, compare against a rerun
   of the same settings.
 - Speed claims come from step timings in the real server, never from microbenchmarks alone.
-
-## Milestones of version 1
-
-1. Repository, build, wheel, test harness, configuration and checkpoint reading.
-2. Correct output of the text model on one GPU, without CUDA graphs, checked against the reference.
-3. Kernels: NVFP4 GEMMs for every batch size, Gated DeltaNet prefill and decode, paged attention with INT8 KV,
-   norms, rotary, convolution.
-4. Tensor parallel on 2 and 4 GPUs, CUDA graphs, continuous batching, prefix cache with state snapshots.
-5. DFlash2 drafting and verification, sparse sampling.
-6. HTTP API, parsers, vision, metrics, then the control panel.
-7. Side-by-side comparison with a known-good server: decode at 1 to 8 streams near 100K context, replay
-   throughput, time to first token, draft acceptance, API features, vision.
-8. Release: wheel with precompiled kernels on a GitHub release.
-
-A small slowdown of one part against the comparison server is acceptable for version 1. If a part is within a few
-percent and more gain needs a long effort, the work moves to the next part and comes back in a later round.

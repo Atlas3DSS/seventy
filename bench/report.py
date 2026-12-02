@@ -412,7 +412,7 @@ def run_block(run: dict, prev: dict | None, history: list[dict], latest: bool) -
     bps = "<th>Best per stream</th>" if history else ""
     btt = "<th>Best total</th>" if history else ""
     how = ("measured with bench/sweep.py" if method(run) == 2 else
-           "measured with an earlier lab sweep (method 1: total is the sum of the per-stream rates)")
+           "measured with an earlier sweep (method 1: total is the sum of the per-stream rates)")
     if history:
         compare = (f"Lighter lines in the charts are {html.escape(prev['name'])}. Changes and best values compare "
                    f"only with releases measured the same way ({len(history)} earlier).")

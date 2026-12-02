@@ -14,7 +14,7 @@
  *   2. writes its rows of the local partial sums into slot `rank` of every rank's data area (epoch parity),
  *   3. sets signal[b][rank] = epoch in every rank's buffer with a system-scope release store (after the block's
  *      barrier, so it orders the whole block's pushes) and waits with system-scope acquire loads until its own
- *      signal[b][p] == epoch for every p (a full system fence on each side cost about 4 us per call),
+ *      signal[b][p] == epoch for every p (cheaper than a full system fence on each side),
  *   4. adds the world slots of its rows in FP32 (rounded once to FP16), adds the residual, and writes the residual
  *      and the RMS-normed row. One block of 1024 threads per row; each thread holds 16-byte slices of the row in
  *      registers from the push to the norm (rows of up to 16384 values).
@@ -663,8 +663,8 @@ __global__ void __launch_bounds__(kThreads) ar_norm_push_all_kernel(ArContext ct
 }
 
 /*
- * ar_norm_push_one_kernel: the one-shot form of ar_norm_push_all_kernel for up to kOneShotRows rows (V100, 4 GPUs,
- * 2 NVLinks per pair: 0.5 to 0.9 us faster per call from 1 to 8 rows, slower from 16): every rank writes its row b
+ * ar_norm_push_one_kernel: the one-shot form of ar_norm_push_all_kernel for up to kOneShotRows rows (faster for few
+ * rows, slower for many): every rank writes its row b
  * into slot `rank` of every rank's phase-1 area at once, waits for all world slots of its own area, adds them in
  * FP32 in rank order, rounds once to FP16 and goes on as ar_norm_push_all_kernel. The sum is the same as the home
  * rank's there (bitwise the same output), with one NVLink write per call instead of two; each rank clears its own

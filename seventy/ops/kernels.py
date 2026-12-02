@@ -84,7 +84,7 @@ def _sm_count(device: torch.device) -> int:
 
 
 def nvfp4_gemm_config(w: GemmWeight, m: int, device: torch.device) -> tuple[int, int]:
-    """(k splits, warps per block) for a weight and batch size, from sweeps on V100 (bench/bench_gemm.py --sweep):
+    """(k splits, warps per block) for a weight and batch size (bench/bench_gemm.py --sweep compares the choices):
     about 1100 warps in flight up to 16 rows, about 900 above, and at least 4 (up to 16 rows) or 8 k steps per split."""
     tiles = w.n_padded // 32
     ksteps = w.k // 64
@@ -546,11 +546,10 @@ def verify_attention(q: torch.Tensor, qkv: torch.Tensor, k_cache: torch.Tensor, 
                      tokens: int, scale: float, k_scale: torch.Tensor, v_scale: torch.Tensor) -> torch.Tensor:
     """Gated causal attention [T, hq * 256] over INT8 caches for steps with the same number of new tokens per
     sequence, at most 48 rows per KV head (speculative verify, and decode steps of one token per sequence, where it
-    is 4 to 6 times faster than the decode kernel from 2K to 100K): seventy_verify_attention_hybrid, which runs the
+    is faster than the decode kernel): seventy_verify_attention_hybrid, which runs the
     sequences with at least VERIFY_SPLITD_CONTEXT cached keys on the split-D kernel and the others on the verify
     kernel, with a fixed number of key splits (about one block per SM), so the launch suits CUDA graphs. The tiles
-    of a shape are made once and kept (graphs hold their addresses). In the engine (TP4, 4 streams) the split-D
-    kernel is 13% slower at 8K, even at 32K and 4 to 7% faster from 78K to 200K."""
+    of a shape are made once and kept (graphs hold their addresses). The split-D kernel is faster at long context."""
     t, hq, _ = q.shape
     hkv, block_size = k_cache.shape[2], k_cache.shape[1]
     seqs = context_lens_t.numel()
@@ -729,15 +728,14 @@ def _tile_counters(device: torch.device, tiles: int) -> torch.Tensor:
 DENSE_WK_SPLIT = os.environ.get("SEVENTY_DENSE_WK_SPLIT", "1") == "1"
 """FP16 weights of fewer than 100 column tiles (3200 columns) with at most 16 rows take seventy_dense_gemm_wk: 4 warps
 per 32-column tile and k split over about 80 / tiles blocks (at most k / 256), the last block of a tile adding the
-partials, no reduce kernel (from sweeps of the Coder's router, alpha/beta, indexer and MTP shapes on V100: 1.3 to 2
-times faster; wider weights keep the older choice, 1 to 8 % faster there). 0: the older choice everywhere
+partials, no reduce kernel; other shapes take the other dense_gemm kernels. 0: the other kernels everywhere
 (SEVENTY_DENSE_WK_SPLIT)."""
 
 
 def fp8_wk_config(m: int, tiles: int, ksteps: int) -> tuple[int, int] | None:
     """(warps per block, k splits) for seventy_dense_gemm_fp8_wk, or None where the block-staged kernel
     (seventy_dense_gemm_fp8) is faster: from 32 rows up on wide weights, where the warp-split kernel reads the
-    activations once per 32-column tile. From sweeps of the drafter's shapes on V100 (lab fp8_wk_bench)."""
+    activations once per 32-column tile."""
     if m > 16 and (ksteps >= 200 or tiles >= 1000 or (m > 32 and tiles >= 200)):
         return None
     if tiles <= 64 and m > 16 and ksteps >= 12:

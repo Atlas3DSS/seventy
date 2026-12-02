@@ -39,9 +39,8 @@ def test_probe_weights_match_what_the_engine_measured_for_flash_next():
 def test_probe_scales_to_the_whole_shard(flash_next_path):
     """The probe (the first layers up to one of each kind) scaled by memory.probe_weights gives what the whole shard
     of rank 0 of 4 takes on the GPU to 1%, without experts in host memory and with half of them there (slots and
-    banks). The bound is the allocator's: how it packs the tensors of 1 to 10 MiB into its 20 MiB segments moves the
-    whole shard by up to about 0.6% between builds with and without experts in host memory, which a probe without
-    them cannot see (the engine sizes its KV cache from the memory it measures, so the plan is a prediction)."""
+    banks). How the allocator packs tensors of 1 to 10 MiB into its 20 MiB segments changes with the experts in host
+    memory, which a probe without them cannot see."""
     moe_model_path = flash_next_path
     measured = probe.probe(str(moe_model_path), 4)
     gc.collect()

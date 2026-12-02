@@ -78,7 +78,7 @@ def cmd_check_model(args: argparse.Namespace) -> int:
             for _, _, kind, nbytes in header(f).tensors:
                 kinds[kind] += nbytes
         weights = "GGUF (most bytes in " + ", ".join(k for k, _ in kinds.most_common(3)) + ")"
-        vision = "no (GGUF files have no vision tower)"
+        vision = "no (seventy does not read the vision projector file, mmproj-*.gguf, of GGUF models yet)"
     print(f"{cfg.architecture}: {t.num_layers} layers ({len(t.linear_layers)} Gated DeltaNet, "
           f"{len(t.attention_layers)} attention), hidden {t.hidden_size}, weights {weights}, vision {vision}")
     return 0

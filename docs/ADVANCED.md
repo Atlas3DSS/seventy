@@ -95,8 +95,8 @@ Start on one 32 GB GPU without a drafter. For a larger KV cache on one GPU, see 
 
 ### 16 GB GPUs
 
-The 27B model does not fit on one 16 GB GPU. Two 16 GB GPUs run it with the default options (about 56,000 tokens of
-KV cache, 8 streams):
+The 27B model does not fit on one 16 GB GPU. Two 16 GB GPUs run it with the default options (8 streams). The
+memory plan of the control panel gives the size of the KV cache for your GPUs and settings before the start:
 
 ```bash
 ~/seventy-env/bin/seventy engine \
@@ -104,8 +104,7 @@ KV cache, 8 streams):
   --gpus 0,1
 ```
 
-With the DFlash2 drafter on two 16 GB GPUs, use 2 streams (about 33,000 tokens of KV cache). With the default of 8
-streams, the state of the streams and of their prefix-cache entries leaves no memory for the KV cache, and the engine
+With the DFlash2 drafter on two 16 GB GPUs, use 2 streams. With the default of 8 streams, the state of the streams and of their prefix-cache entries leaves no memory for the KV cache, and the engine
 stops with a message that names the options to change:
 
 ```bash
@@ -116,10 +115,10 @@ stops with a message that names the options to change:
   --max-num-seqs 2
 ```
 
-Four 16 GB GPUs run the 27B model with DFlash2 and the default options (about 676,000 tokens of KV cache).
+Four 16 GB GPUs run the 27B model with DFlash2 and the default options.
 
-One 16 GB GPU runs a smaller model, for example `empero-ai/Qwen3.8-4B-Distill` (BF16): about 48,000 tokens of KV
-cache with the default 8 streams, and about 130,000 with 2 streams:
+One 16 GB GPU runs a smaller model, for example `empero-ai/Qwen3.8-4B-Distill` (BF16, Qwen3.5-4B distilled from
+Qwen3.8). Fewer streams leave more memory for the KV cache:
 
 ```bash
 ~/seventy-env/bin/seventy engine \
@@ -128,10 +127,9 @@ cache with the default 8 streams, and about 130,000 with 2 streams:
   --max-num-seqs 2
 ```
 
-The MTP drafter also takes KV cache memory: `empero-ai/Qwen3.8-9B-Distill` on two 16 GB GPUs holds about 361,000
-tokens without a drafter and about 256,000 with `--draft-model mtp`. The GGUF files of the mixture-of-experts model
-`empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M, see [docs/MOE.md](MOE.md)) run on two 16 GB GPUs with their MTP
-layer, with about 281,000 tokens of KV cache.
+The MTP drafter also takes KV cache memory (its layer and its own KV cache). The GGUF files of the
+mixture-of-experts model `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M, see [docs/MOE.md](MOE.md)) run on two
+16 GB GPUs with their MTP layer.
 
 ### More GPUs
 
@@ -206,9 +204,8 @@ GPU 0 keeps heads 0 and 1, GPU 1 keeps heads 1 and 2, and GPU 2 keeps heads 2 an
 heads of its KV heads, but adds only its own 8 of the 24 query heads to the output. The Gated DeltaNet heads, the
 MLP and the vocabulary split in the same way into parts that are almost equal.
 
-- The KV cache of each GPU holds the same bytes per token as with 2 GPUs, but the weights take less memory. On
-  three 32 GB GPUs with DFlash2 and the default settings, the KV cache holds about 938,000 tokens (about 665,000
-  on two GPUs).
+- The KV cache of each GPU holds the same bytes per token as with 2 GPUs, but the weights take less memory, so the
+  KV cache holds more tokens than on 2 GPUs.
 - Decoding is faster than on 2 GPUs and slower than on 4 GPUs. On 32 GB GPUs with NVLink at 250 W, 8 streams at
   2,000 tokens of context made about 840 tokens per second in total (640 on 2 GPUs, 1,110 on 4 GPUs), and at
   32,000 tokens about 570 (470 on 2 GPUs, 810 on 4 GPUs).
@@ -220,8 +217,8 @@ MLP and the vocabulary split in the same way into parts that are almost equal.
 
 On one GPU, the stream states use a large part of the memory. Each stream needs about 147 MiB on one GPU
 (73 MiB on each of 2 GPUs, 37 MiB on each of 4 GPUs). With the prefix cache, each stream needs four times that.
-On one 32 GB V100, the KV cache holds about 60,000 tokens with the default settings, and about 190,000 tokens
-with one stream. The numbers change a little with the driver and with other programs on the GPU.
+On one 32 GB V100, the KV cache is small with the default 8 streams and about three times larger with one
+stream. The memory plan of the control panel gives the size for your settings.
 
 To start on one 32 GB GPU with one stream:
 
@@ -292,8 +289,8 @@ To keep a model in a named directory:
 
 ## GGUF checkpoints
 
-seventy reads the GGUF files of llama.cpp for the three architectures of the Qwen3.8 models: `qwen35` (Qwen3.8-27B
-and the dense distills), `qwen35moe` (Qwen3.8-35B-A3B) and `qwen4exp` (Qwen3.8 Flash-Next, also with some of its
+seventy reads the GGUF files of llama.cpp for three Qwen architectures: `qwen35` (Qwen3.8-27B and dense Qwen3.5
+models), `qwen35moe` (Qwen3.6-35B-A3B) and `qwen4exp` (Qwen3.8 Flash-Next, also with some of its
 experts pruned, for example `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF`). It reads the block formats Q4_0,
 Q4_1, Q5_0, Q5_1, Q8_0, Q2_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
 IQ4_NL and IQ4_XS, and F32, F16 and BF16.
@@ -307,16 +304,17 @@ IQ4_NL and IQ4_XS, and F32, F16 and BF16.
   IQ3_XXS, IQ3_S, IQ4_NL and IQ4_XS. The other formats use llama.cpp's 4-way int8 dot product, as all formats do
   with `--gguf-int8`. In prompts, the experts of the exact formats use a tiled kernel of the same kind, and the
   other weights are dequantized to FP16 for cuBLAS.
-- `--draft-model mtp` uses the MTP layer of the model file (most GGUF files of the 27B and the 35B-A3B have it), or
-  an MTP file (`mtp-*.gguf`) in the same folder.
-- seventy does not read the vision projector files (`mmproj-*.gguf`): GGUF checkpoints are text only.
+- `--draft-model mtp` uses the MTP layer of the model file when it has one (for example unsloth's 27B files and
+  empero-ai's 35B-A3B files), or an MTP file (`mtp-*.gguf`) in the same folder.
+- The vision tower of a GGUF model is in a separate vision projector file (`mmproj-*.gguf`). seventy does not read
+  these files yet, so it serves GGUF models with text only.
 - A GGUF folder holds the GGUF files of one variant (all of its shards), and the `config.json` and the tokenizer files
   of the Hugging Face model. The `quantization_config` of that `config.json` does not apply.
 
 In the control panel, on **Models**, enter the repository, select **Check**, choose a variant and select
 **Download**. The variant list gives the size of each variant on the GPUs and in host memory, and on how many of your
 GPUs it fits. The panel downloads the variant, the configuration and tokenizer files of the base model, and an MTP
-file when the variant has no MTP layer, and makes the model folder. **Recommended models** has one GGUF model with a
+file when the variant has no MTP layer, and makes the model folder. **Recommended models** has GGUF models with a
 one-click download.
 
 Without the panel, for example `unsloth/Qwen3.8-27B-GGUF` (variant UD-Q4_K_M, 16.6 GB, with its MTP layer):

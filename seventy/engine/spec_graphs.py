@@ -35,10 +35,9 @@ MTP_MIN_P = float(MTP_MIN_P_SET or 0.5)
 """MTP drafting with a confidence stop (Strata's --spec-min-p, github.com/Niko1221/Strata, MIT License): each step
 drafts the first token, then another while the last one's probability under the draft head is at least MTP_MIN_P (up
 to the drafter's block), and the next step verifies only those drafts. With tensor parallelism too unless
-SEVENTY_SPEC_CONF_TP is 0. By default for Flash-Next (Qwen4-Exp) models only (min_p_for): there it was faster in every
-measured case (1 to 15 %); on the 27B and the 35B-A3B, whose steps are shorter, its extra launches and reads cost up to
-6 % with 8 streams. SEVENTY_MTP_MIN_P sets it for every model (0 turns it off: every step drafts and verifies the
-whole block)."""
+SEVENTY_SPEC_CONF_TP is 0. By default for Flash-Next (Qwen4-Exp) models only (min_p_for); on models with shorter
+steps its extra launches and reads cost more than the drafts that it saves. SEVENTY_MTP_MIN_P sets it for every model
+(0 turns it off: every step drafts and verifies the whole block)."""
 
 
 def min_p_for(model) -> float:
@@ -47,8 +46,8 @@ def min_p_for(model) -> float:
         return MTP_MIN_P
     return MTP_MIN_P if getattr(getattr(model, "cfg", None), "exp", None) is not None else 0.0
 MTP_WEAK = os.environ.get("SEVENTY_MTP_WEAK", "1") == "1"
-"""The last draft of a step, the one below the confidence stop's probability, is verified too (SEVENTY_MTP_WEAK; 0 drops it, as Strata
-does)."""
+"""The last draft of a step, the one below the confidence stop's probability, is verified too (SEVENTY_MTP_WEAK; 0
+drops it, as Strata does)."""
 
 
 def verify_rows(batch: int, block: int, budget: int | None = None) -> int:
@@ -57,9 +56,7 @@ def verify_rows(batch: int, block: int, budget: int | None = None) -> int:
     block), each sequence gets the whole block; above it, budget // batch rows, but at least MIN_ROWS.
 
     The verify GEMMs of a step cost about as much as the rows they compute, while the drafts late in a block are
-    seldom accepted. Greedy probes of DFlash2 (block 8) on 4 V100s, 2K to 100K tokens of context, gave the most
-    tokens per second at 8 rows for 1 and 2 streams, about the same from 5 to 8 rows for 4 streams, 5 rows for 6
-    streams (+13 % to +19 %) and 4 rows for 8 streams (+15 % to +22 %): about 32 rows per step."""
+    seldom accepted, so with many sequences each one verifies fewer drafts (about 32 rows per step in total)."""
     if budget is None:
         budget = int(os.environ.get("SEVENTY_SPEC_ROW_BUDGET", ROW_BUDGET))
     if budget <= 0:

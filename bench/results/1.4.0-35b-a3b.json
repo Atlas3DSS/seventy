@@ -4,7 +4,7 @@
   "release": "1.4.0",
   "key": "35b-a3b",
   "name": "1.4.0",
-  "note": "Qwen3.8-35B-A3B GGUF Q4_K_M, MTP drafter",
+  "note": "Qwen3.6-35B-A3B GGUF Q4_K_M, MTP drafter",
   "commit": "9d22f85",
   "date": "2026-12-02T03:44Z",
   "setup": {

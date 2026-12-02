@@ -81,8 +81,7 @@ DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "subset")
 """The MTP draft head of a GGUF model (SEVENTY_MTP_VOCAB): "subset" (default) computes the drafts over the 106,299
 tokens of the draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset Strata ships: English, code and whole
 scripts such as the CJK ones; github.com/Niko1221/Strata, MIT License) on those rows of the LM head; "full" over the
-whole vocabulary. A token outside the subset is never drafted; the output does not change. On 12 varied prompts the
-Flash-Next Coder IQ1_M (one V100) takes 32.1 ms per verify step with the subset, 32.6 ms without."""
+whole vocabulary. A token outside the subset is never drafted; the output does not change."""
 FIRST_FULL = os.environ.get("SEVENTY_MTP_FIRST_FULL", "1") == "1"
 """With the draft vocabulary, the first draft of a step stays on the whole vocabulary and only the later ones take the
 subset (SEVENTY_MTP_FIRST_FULL; 0: every draft on the subset): the subset's probabilities read high, so a chain that

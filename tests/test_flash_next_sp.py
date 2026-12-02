@@ -4,7 +4,7 @@ DeltaNet layers, the PLE layer, a QSA attention layer, the experts; with the KV 
 prefills 1500 tokens with the split, sequence B the same tokens without it. Each layer's streams must agree in every
 row to 0.05; the last row's logits, and those of four decode steps after it (the caches, the Gated DeltaNet and PLE
 states of both prefills), must pick the same token and agree to 0.5: the head and the QSA layer's choice of key
-blocks (a discrete top-k) turn stream differences of 0.0002 (median) to 0.02 into logit differences of up to 0.4."""
+blocks (a discrete top-k) make small stream differences larger in the logits."""
 
 import pytest
 import torch

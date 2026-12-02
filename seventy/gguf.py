@@ -508,9 +508,9 @@ ARCHITECTURES = {"qwen35": "Qwen3_5ForConditionalGeneration", "qwen35moe": "Qwen
 
 
 class GGUFCheckpoint:
-    """A llama.cpp GGUF model of the architectures of the Qwen3.8 models (ARCHITECTURES: qwen35 for the dense models
-    such as Qwen3.8-27B, qwen35moe for the mixture-of-experts models such as the Qwen3.8-35B-A3B distills, qwen4exp for
-    Qwen3.8-Flash-Next) read like a Hugging Face checkpoint (Checkpoint): its tensors under the checkpoint's names,
+    """A llama.cpp GGUF model of the Qwen architectures of ARCHITECTURES (qwen35 for the dense models such as
+    Qwen3.8-27B, qwen35moe for the mixture-of-experts models such as Qwen3.6-35B-A3B, qwen4exp for Qwen3.8
+    Flash-Next) read like a Hugging Face checkpoint (Checkpoint): its tensors under the checkpoint's names,
     dequantized to FP32 and back in the checkpoint's layout. The MTP layer is llama.cpp's nextn block: the last block of
     the model file (nextn_predict_layers), or a separate MTP file. The converter's changes that this undoes (as
     1Cat-vLLM's GGUF adapter for the format does): norm weights stored as 1 + w (all RMS norms but the Gated DeltaNet
