@@ -1269,6 +1269,280 @@ __global__ void __launch_bounds__(32 * kGemmWarps, kGemmBlocks) gguf_moe_gemm_ke
   }
 }
 
+
+/*
+ * Q8_0T (gguf_tile in seventy/ops/kernels.py): dense Q8_0 weights in tiles of 32 rows. The k values of a tile are cut
+ * into steps of 64 values (two Q8_0 blocks) of 2176 bytes: first the int8 values in 4 groups of 32 lanes x 16 bytes
+ * (group v: values 16 v .. 16 v + 15 of the step for the lane's row), then 4 bytes per lane (the d of the two
+ * blocks). Lane l holds row 8 qp + i of the tile, qp = (l >> 2) & 3, i = (l & 3) + 4 (l >> 4): the row of A that the
+ * lane holds in the m8n8k4 product of quad pair qp. A warp loads 512 contiguous bytes at a time, and its 4 quad pairs
+ * use the same activations (the same k).
+ *
+ * gguf_q8t_kernel and gguf_q8t_staged_kernel: out[c][j] = W[j] . x[c] for up to 32 activation rows. A block of
+ * kQ8tWarps warps takes kQ8tWarps / splits tiles; a warp takes one tile and the steps split, split + splits, ...
+ * (splits follows n and k only, q8t_splits). For each block of 32 values the 8 products of a quad pair add in FP32
+ * (mma.m8n8k4, exact products), and the block's d scales the sum in FP32 (first block of the step first). The
+ * splits of a tile add in shared memory in order (split 0 first). The sums of an activation row do not depend on the
+ * other rows, their number or the kernel (the staged kernel only reads x from shared memory).
+ */
+constexpr int kQ8tStep = 2176;
+constexpr int kQ8tWarps = 8;
+constexpr int kQ8tTarget = 2048;
+constexpr int kQ8tStagedMax = 96 * 1024;
+
+/* Splits of a tile's steps for n rows of k values: the least power of 2 (at most kQ8tWarps and the steps) that gives
+   kQ8tTarget warps. */
+int q8t_splits(int n, int k) {
+  const int tiles = n / 32, steps = k / 64;
+  int s = 1;
+  while (s < kQ8tWarps && 2 * s <= steps && tiles * s < kQ8tTarget) s *= 2;
+  return s;
+}
+
+/* The lane's values and the d of its row of step st of tile tl. */
+__device__ __forceinline__ void q8t_load(const uint8_t *w, int steps, int tl, int st, int lane, uint4 (&q)[4],
+                                         uint32_t &d) {
+  const uint8_t *p = w + (static_cast<int64_t>(tl) * steps + st) * kQ8tStep;
+#pragma unroll
+  for (int v = 0; v < 4; ++v) q[v] = __ldcg(reinterpret_cast<const uint4 *>(p) + lane + 32 * v);
+  d = __ldcg(reinterpret_cast<const uint32_t *>(p + 2048) + lane);
+}
+
+/* The lane's values of a step as exact FP16 pairs, A of the 8 products of each block. */
+__device__ __forceinline__ void q8t_decode(const uint4 (&q)[4], uint32_t (&a)[2][16]) {
+#pragma unroll
+  for (int r = 0; r < 2; ++r) {
+    const uint32_t wv[8] = {q[2 * r].x, q[2 * r].y, q[2 * r].z, q[2 * r].w,
+                            q[2 * r + 1].x, q[2 * r + 1].y, q[2 * r + 1].z, q[2 * r + 1].w};
+#pragma unroll
+    for (int u = 0; u < 8; ++u) i8x4_h2(wv[u], a[r][2 * u], a[r][2 * u + 1]);
+  }
+}
+
+/* tot += the two blocks of a step: the 8 products of each block (two independent chains, side by side) times the d
+   of rows ra (e0) and ra + 2 (e1), block 0 first. b: B of the two blocks. */
+__device__ __forceinline__ void q8t_mma(float (&tot)[8], const uint32_t (&a)[2][16], const uint32_t (&b)[2][16],
+                                        uint32_t e0, uint32_t e1) {
+  float c[2][8];
+  mma_zero(c[0], a[0][0], a[0][1], b[0][0], b[0][1]);
+  mma_zero(c[1], a[1][0], a[1][1], b[1][0], b[1][1]);
+#pragma unroll
+  for (int u = 1; u < 8; ++u) {
+    mma_m8n8k4(c[0], a[0][2 * u], a[0][2 * u + 1], b[0][2 * u], b[0][2 * u + 1]);
+    mma_m8n8k4(c[1], a[1][2 * u], a[1][2 * u + 1], b[1][2 * u], b[1][2 * u + 1]);
+  }
+#pragma unroll
+  for (int r = 0; r < 2; ++r) {
+    const float s0 = h2f(e0 >> (16 * r)), s1 = h2f(e1 >> (16 * r));
+#pragma unroll
+    for (int j = 0; j < 8; ++j) tot[j] = fmaf((j & 2) ? s1 : s0, c[r][j], tot[j]);
+  }
+}
+
+/* Element j of lane ln's sums in n-tile t of tile otile: out[c][row]. */
+__device__ __forceinline__ void q8t_put(void *out, int out_ld, int fp32, int tiles, int cols, int otile, int ln, int j,
+                                        int t, float v) {
+  const int oq = (ln >> 2) & 3, oi = (ln & 3) + 4 * (ln >> 4);
+  const int row = 32 * otile + 8 * oq + (oi & 1) + 4 * (oi >> 2) + 2 * ((j >> 1) & 1);
+  const int c = 8 * t + (j & 1) + 2 * ((oi >> 1) & 1) + 4 * (j >> 2);
+  if (otile >= tiles || c >= cols) return;
+  if (fp32)
+    static_cast<float *>(out)[static_cast<int64_t>(c) * out_ld + row] = v;
+  else
+    static_cast<half *>(out)[static_cast<int64_t>(c) * out_ld + row] = __float2half_rn(v);
+}
+
+/* The sums of the block's tiles (first tile tile0) for n-tile t: with one split each warp writes its own, else the
+   splits add in part (kQ8tWarps x 256 floats) in order. Every thread of the block calls it. */
+__device__ __forceinline__ void q8t_finish(void *out, int out_ld, int fp32, int tiles, int cols, int tile0,
+                                           int splits, int t, const float (&tot)[8], float *part) {
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  if (splits == 1) {
+#pragma unroll
+    for (int j = 0; j < 8; ++j) q8t_put(out, out_ld, fp32, tiles, cols, tile0 + warp, lane, j, t, tot[j]);
+    return;
+  }
+  float *mine = part + warp * 256;
+#pragma unroll
+  for (int j = 0; j < 8; ++j) mine[32 * j + lane] = tot[j];
+  __syncthreads();
+  for (int o = threadIdx.x; o < kQ8tWarps / splits * 256; o += 32 * kQ8tWarps) {
+    const float *pp = part + (o >> 8) * splits * 256 + (o & 255);
+    float v = pp[0];
+    for (int sp = 1; sp < splits; ++sp) v += pp[256 * sp];
+    q8t_put(out, out_ld, fp32, tiles, cols, tile0 + (o >> 8), o & 31, (o >> 5) & 7, t, v);
+  }
+  __syncthreads();
+}
+
+/* Up to 8 NT activation rows, read from global memory (L1 cached). Dynamic shared memory: kQ8tWarps x 256 floats
+   when splits > 1. */
+template <int NT>
+__global__ void __launch_bounds__(32 * kQ8tWarps) gguf_q8t_kernel(void *out, int out_ld, const half *x, int k, int n,
+                                                                    int cols, const uint8_t *w, int splits,
+                                                                    int fp32) {
+  extern __shared__ float q8t_part[];
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, per_block = kQ8tWarps / splits;
+  const int split = warp % splits, tiles = n / 32, steps = k / 64;
+  const int tile = blockIdx.x * per_block + warp / splits;
+  const int qp = (lane >> 2) & 3, i = (lane & 3) + 4 * (lane >> 4);
+  const int ra = (i & 1) + 4 * (i >> 2);
+  const int src0 = (ra & 3) + 4 * qp + 16 * (ra >> 2), src1 = ((ra + 2) & 3) + 4 * qp + 16 * ((ra + 2) >> 2);
+  float tot[NT][8];
+#pragma unroll
+  for (int t = 0; t < NT; ++t)
+#pragma unroll
+    for (int j = 0; j < 8; ++j) tot[t][j] = 0.0f;
+  if (tile < tiles) {
+    const half *xr[NT];
+#pragma unroll
+    for (int t = 0; t < NT; ++t) xr[t] = x + static_cast<int64_t>((8 * t + i) % cols) * k;
+    const uint8_t *tw = w + static_cast<int64_t>(tile) * steps * kQ8tStep;
+    const uint4 *qs = reinterpret_cast<const uint4 *>(tw) + lane;
+    const uint32_t *ds = reinterpret_cast<const uint32_t *>(tw + 2048) + lane;
+    uint4 q[4];
+    uint32_t d;
+#pragma unroll
+    for (int v = 0; v < 4; ++v) q[v] = __ldcg(qs + split * (kQ8tStep / 16) + 32 * v);
+    d = __ldcg(ds + split * (kQ8tStep / 4));
+    for (int s = split; s < steps; s += splits) {
+      uint4 nq[4];
+      uint32_t nd = 0;
+      if (s + splits < steps) {
+#pragma unroll
+        for (int v = 0; v < 4; ++v) nq[v] = __ldcg(qs + (s + splits) * (kQ8tStep / 16) + 32 * v);
+        nd = __ldcg(ds + (s + splits) * (kQ8tStep / 4));
+      }
+      const uint32_t e0 = __shfl_sync(0xffffffffu, d, src0), e1 = __shfl_sync(0xffffffffu, d, src1);
+#pragma unroll
+      for (int t = 0; t < NT; ++t) {
+        uint32_t b[2][16], a[2][16];
+#pragma unroll
+        for (int r = 0; r < 2; ++r) {
+          const uint4 *xp = reinterpret_cast<const uint4 *>(xr[t] + 64 * s + 32 * r);
+#pragma unroll
+          for (int u = 0; u < 4; ++u) {
+            const uint4 v = __ldg(xp + u);
+            b[r][4 * u] = v.x;
+            b[r][4 * u + 1] = v.y;
+            b[r][4 * u + 2] = v.z;
+            b[r][4 * u + 3] = v.w;
+          }
+        }
+        q8t_decode(q, a);
+        q8t_mma(tot[t], a, b, e0, e1);
+      }
+#pragma unroll
+      for (int v = 0; v < 4; ++v) q[v] = nq[v];
+      d = nd;
+    }
+  }
+#pragma unroll
+  for (int t = 0; t < NT; ++t)
+    q8t_finish(out, out_ld, fp32, tiles, cols, blockIdx.x * per_block, splits, t, tot[t], q8t_part);
+}
+
+/* Bytes of shared memory of gguf_q8t_staged_kernel: x (each split's steps, kQ8tStagedRows rows of 8 chunks of 8
+   values) and the sums of the splits. */
+__host__ __device__ __forceinline__ size_t q8t_staged_bytes(int k, int cols, int splits) {
+  return static_cast<size_t>(splits) * ((k / 64 + splits - 1) / splits) * 8 * cols * 16 + kQ8tWarps * 1024;
+}
+
+/*
+ * 2 to kQ8tStagedRows activation rows (faster there than gguf_q8t_kernel; the same sums): the block puts x in shared
+ * memory once (per split its steps, per step 8 chunks of 8 values with the rows of a chunk side by side, so that a
+ * warp's 16-byte loads are free of bank conflicts) and then takes tile groups blockIdx.x, blockIdx.x + gridDim.x, ...
+ * The next tile's first step loads during the last step of a tile.
+ */
+constexpr int kQ8tStagedRows = 6;
+
+__global__ void __launch_bounds__(32 * kQ8tWarps) gguf_q8t_staged_kernel(void *out, int out_ld, const half *x, int k,
+                                                                           int n, int cols, const uint8_t *w,
+                                                                           int splits, int fp32) {
+  extern __shared__ uint4 q8t_smem[];
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, per_block = kQ8tWarps / splits;
+  const int tb = warp / splits, split = warp % splits;
+  const int tiles = n / 32, steps = k / 64, groups = (tiles + per_block - 1) / per_block;
+  const int J = (steps + splits - 1) / splits, kc8 = k / 8;
+  float *part = reinterpret_cast<float *>(q8t_smem + splits * J * 8 * cols);
+  const int qp = (lane >> 2) & 3, i = (lane & 3) + 4 * (lane >> 4);
+  const int ra = (i & 1) + 4 * (i >> 2);
+  const int src0 = (ra & 3) + 4 * qp + 16 * (ra >> 2), src1 = ((ra + 2) & 3) + 4 * qp + 16 * ((ra + 2) >> 2);
+  uint4 q[4];
+  uint32_t d = 0;
+  int g = blockIdx.x;
+  if (g * per_block + tb < tiles) q8t_load(w, steps, g * per_block + tb, split, lane, q, d);
+  const uint4 *x4 = reinterpret_cast<const uint4 *>(x);
+  for (int e = threadIdx.x; e < cols * kc8; e += 32 * kQ8tWarps) {
+    const int kc = e / cols, c = e - kc * cols, st = kc >> 3;
+    q8t_smem[((st % splits) * J * 8 + (st / splits) * 8 + (kc & 7)) * cols + c] =
+        __ldg(x4 + static_cast<int64_t>(c) * kc8 + kc);
+  }
+  __syncthreads();
+  const uint4 *xl = q8t_smem + split * J * 8 * cols + i % cols;
+  for (; g < groups; g += gridDim.x) {
+    const int tile = g * per_block + tb;
+    float tot[8];
+#pragma unroll
+    for (int j = 0; j < 8; ++j) tot[j] = 0.0f;
+    if (tile < tiles) {
+      for (int s = split; s < steps; s += splits) {
+        uint4 nq[4];
+        uint32_t nd = 0;
+        const bool more = s + splits < steps;
+        const int next = more ? tile : tile + static_cast<int>(gridDim.x) * per_block;
+        if (next < tiles) q8t_load(w, steps, next, more ? s + splits : split, lane, nq, nd);
+        const uint32_t e0 = __shfl_sync(0xffffffffu, d, src0), e1 = __shfl_sync(0xffffffffu, d, src1);
+        uint32_t a[2][16], b[2][16];
+#pragma unroll
+        for (int r = 0; r < 2; ++r)
+#pragma unroll
+          for (int u = 0; u < 4; ++u) {
+            const uint4 v = xl[((s / splits) * 8 + 4 * r + u) * cols];
+            b[r][4 * u] = v.x;
+            b[r][4 * u + 1] = v.y;
+            b[r][4 * u + 2] = v.z;
+            b[r][4 * u + 3] = v.w;
+          }
+        q8t_decode(q, a);
+        q8t_mma(tot, a, b, e0, e1);
+#pragma unroll
+        for (int v = 0; v < 4; ++v) q[v] = nq[v];
+        d = nd;
+      }
+    }
+    q8t_finish(out, out_ld, fp32, tiles, cols, g * per_block, splits, 0, tot, part);
+  }
+}
+
+/* gguf_q8t_staged_kernel with one block group per resident block (blocks per SM from the occupancy of its shared
+   memory). False when x does not fit in shared memory. */
+bool q8t_staged(void *out, int out_ld, const half *x, int k, int n, int cols, const uint8_t *w, int splits, int fp32,
+                cudaStream_t stream) {
+  const size_t smem = q8t_staged_bytes(k, cols, splits);
+  if (smem > kQ8tStagedMax) return false;
+  constexpr int kDevices = 64;
+  static int sms[kDevices] = {0};
+  static int resident[kDevices][kQ8tStagedMax / 1024 + 1] = {{0}};
+  int dev = 0;
+  cudaGetDevice(&dev);
+  if (dev < 0 || dev >= kDevices) return false;
+  if (!sms[dev]) {
+    cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev);
+    cudaFuncSetAttribute(gguf_q8t_staged_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kQ8tStagedMax);
+  }
+  const int kb = static_cast<int>((smem + 1023) / 1024);
+  if (!resident[dev][kb]) {
+    int nb = 0;
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb, gguf_q8t_staged_kernel, 32 * kQ8tWarps, 1024 * kb);
+    resident[dev][kb] = nb > 0 ? nb : 1;
+  }
+  const int groups = (n / 32 + kQ8tWarps / splits - 1) / (kQ8tWarps / splits);
+  gguf_q8t_staged_kernel<<<min(groups, sms[dev] * resident[dev][kb]), 32 * kQ8tWarps, smem, stream>>>(
+      out, out_ld, x, k, n, cols, w, splits, fp32);
+  return true;
+}
+
 template <class F>
 bool fits(int k) {
   return k % F::kValues == 0 && k % 64 == 0;
@@ -1302,6 +1576,7 @@ int gemv_dispatch(int type, Fn &&f) {
 
 SEVENTY_API int seventy_gguf_gemv_type(int type, int k) {
   using namespace seventy;
+  if (type == 208) return k > 0 && k % 64 == 0;
   int ok = 0;
   if (gemv_dispatch(type, [&](auto f) { ok = fits<decltype(f)>(k); }) != SEVENTY_OK) return 0;
   return ok;
@@ -1319,6 +1594,20 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
       (!planned && (cols < 1 || cols > 32 || wbase == nullptr || pair_weight != nullptr)))
     return SEVENTY_ERR_INVALID_ARGUMENT;
   if (!aligned(x, 16) || (k % 8)) return SEVENTY_ERR_MISALIGNED;
+  if (type == 208) {
+    if (planned || n % 32 || k % 64) return SEVENTY_ERR_INVALID_ARGUMENT;
+    if (!aligned(wbase, 16)) return SEVENTY_ERR_MISALIGNED;
+    const auto *xh = static_cast<const half *>(x);
+    const auto *wb = static_cast<const uint8_t *>(wbase);
+    const int splits = q8t_splits(n, k), fp32 = (compact & 4) ? 1 : 0;
+    if (cols >= 2 && cols <= kQ8tStagedRows && q8t_staged(out, out_ld, xh, k, n, cols, wb, splits, fp32, stream))
+      return launch_status();
+    const dim3 grid((n / 32 + kQ8tWarps / splits - 1) / (kQ8tWarps / splits));
+    const auto kernel = cols <= 8 ? gguf_q8t_kernel<1> : cols <= 16 ? gguf_q8t_kernel<2> : gguf_q8t_kernel<4>;
+    kernel<<<grid, 32 * kQ8tWarps, splits > 1 ? kQ8tWarps * 1024 : 0, stream>>>(out, out_ld, xh, k, n, cols, wb,
+                                                                               splits, fp32);
+    return launch_status();
+  }
   int bad = 0;
   const int code = gemv_dispatch(type, [&](auto f) {
     using F = decltype(f);

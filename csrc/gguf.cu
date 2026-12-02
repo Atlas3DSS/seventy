@@ -426,6 +426,28 @@ __global__ void __launch_bounds__(256) gguf_dequant_kernel(half *out, const uint
   reinterpret_cast<uint4 *>(out + row * k)[gi] = packed;
 }
 
+/* gguf_dequant_kernel for dense Q8_0 in tiles of 32 rows (type 208, Q8_0T: csrc/gguf_gemv.cu): row 32 t + 8 qp +
+   4 h + j is lane 16 h + 4 qp + j of tile t; per step of 64 values its 16-byte groups v sit at 512 v + 16 lane and its
+   two d at 2048 + 4 lane. */
+__global__ void __launch_bounds__(256) gguf_dequant_q8t_kernel(half *out, const uint8_t *rows, int64_t nrows, int k) {
+  const int groups = k / 8;
+  const int64_t i = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= nrows * groups) return;
+  const int64_t row = i / groups;
+  const int gi = static_cast<int>(i % groups), r = static_cast<int>(row & 31);
+  const int lane = 16 * ((r >> 2) & 1) + 4 * (r >> 3) + (r & 3), vo = 8 * (gi & 7);
+  const uint8_t *step = rows + ((row >> 5) * (k / 64) + gi / 8) * 2176;
+  const float d = half_at(step + 2048 + 4 * lane + 2 * (vo >> 5));
+  const uint8_t *q = step + 512 * (vo >> 4) + 16 * lane + (vo & 15);
+  uint4 packed;
+  half2 *h = reinterpret_cast<half2 *>(&packed);
+#pragma unroll
+  for (int t = 0; t < 4; ++t)
+    h[t] = __floats2half2_rn(d * static_cast<float>(static_cast<int8_t>(q[2 * t])),
+                             d * static_cast<float>(static_cast<int8_t>(q[2 * t + 1])));
+  reinterpret_cast<uint4 *>(out + row * k)[gi] = packed;
+}
+
 template <class B>
 __global__ void gguf_gather_kernel(half *out, const int64_t *ids, int ids_ld, int h0, int heads, const uint8_t *rows,
                                    int64_t row_base, int dim) {
@@ -517,6 +539,15 @@ SEVENTY_API int seventy_gguf_moe(void *out, int out_ld, const void *x, int row_d
 SEVENTY_API int seventy_gguf_dequant(void *out, const void *rows, int64_t nrows, int k, int type,
                                      cudaStream_t stream) {
   using namespace seventy;
+  if (type == 208) {
+    if (out == nullptr || rows == nullptr || nrows < 0 || nrows % 32 || k <= 0 || k % 64)
+      return SEVENTY_ERR_INVALID_ARGUMENT;
+    if (nrows == 0) return SEVENTY_OK;
+    const int64_t total = nrows * (k / 8);
+    gguf_dequant_q8t_kernel<<<static_cast<unsigned>((total + 255) / 256), 256, 0, stream>>>(
+        static_cast<half *>(out), static_cast<const uint8_t *>(rows), nrows, k);
+    return launch_status();
+  }
   if (out == nullptr || rows == nullptr || nrows < 0 || k <= 0 || k % 8 || seventy_gguf_row_bytes(type, k) < 0)
     return SEVENTY_ERR_INVALID_ARGUMENT;
   if (nrows == 0) return SEVENTY_OK;

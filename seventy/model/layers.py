@@ -151,7 +151,10 @@ class Linear:
                 self.gguf.append((w, kind, w.k if isinstance(w, kernels.DenseWeight) else w.shape[1]))
             else:
                 w = to_device(torch.from_numpy(np.concatenate(d) if len(d) > 1 else d[0]), device)
-                if kind in kernels.GGUF_PLANAR and w.is_cuda and not GGUF_INT8 and kernels.gguf_gemv_fits(kind, k):
+                if (kind == "Q8_0" and w.is_cuda and not GGUF_INT8 and w.shape[0] % 32 == 0
+                        and kernels.gguf_gemv_fits("Q8_0T", k)):
+                    w, kind = kernels.gguf_tile(w, k), "Q8_0T"
+                elif kind in kernels.GGUF_PLANAR and w.is_cuda and not GGUF_INT8 and kernels.gguf_gemv_fits(kind, k):
                     w, kind = kernels.gguf_planar(w, kind), kernels.GGUF_PLANAR[kind]
                 self.gguf.append((w, kind, k))
         self.gguf_exact = [kind != "F16" and not GGUF_INT8 and torch.device(device).type == "cuda"

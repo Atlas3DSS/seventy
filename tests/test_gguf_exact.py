@@ -1,6 +1,7 @@
 """The exact GGUF products (csrc/gguf_gemv.cu) against FP64 products of the CPU-dequantized weights: gguf_gemv on
 dense rows and on expert plans, the fused gate, up and SwiGLU (gguf_gemv_swiglu), and the prefill expert GEMM
-(gguf_moe_gemm) in each of its input and output orders; the planar repacks (gguf_planar, gguf_unplanar) round-trip."""
+(gguf_moe_gemm) in each of its input and output orders; the planar repacks (gguf_planar, gguf_unplanar) and the Q8_0
+tiles (gguf_tile, gguf_untile, gguf_select) round-trip."""
 
 import numpy as np
 import pytest
@@ -134,10 +135,12 @@ def test_linear_rows_past_one_launch_match_single_rows():
     row bit for bit what that row gives alone, and the FP64 product of the dequantized weight."""
     from seventy.model.layers import Linear
 
-    for kind in ("Q8_0", "Q4_K"):
+    from seventy.ops import kernels
+
+    for kind in ("Q8_0", "Q8_0T", "Q4_K"):
         n, k = 96, 512
-        w, wk, dense = weights(kind, False, 1, n, k, 7)
-        lin = Linear.from_gguf(w[0], wk, k)
+        w, wk, dense = weights("Q8_0" if kind == "Q8_0T" else kind, False, 1, n, k, 7)
+        lin = Linear.from_gguf(kernels.gguf_tile(w[0], k) if kind == "Q8_0T" else w[0], kind, k)
         g = torch.Generator().manual_seed(3)
         for rows in (40, 100):
             x = (torch.randn(rows, k, generator=g) * 0.3).half().cuda()
@@ -145,3 +148,51 @@ def test_linear_rows_past_one_launch_match_single_rows():
             alone = torch.cat([lin(x[i : i + 1]) for i in range(rows)])
             assert torch.equal(y, alone), (kind, rows)
             close(y.float(), x.double().cpu() @ dense[0].T, rtol=2e-3)
+
+
+@pytest.mark.parametrize("n,k", [(96, 320), (64, 64), (2048, 512), (256, 8192)])
+def test_q8_0_tiles_match_fp64_in_any_rows(n, k):
+    """Dense Q8_0 in tiles (Q8_0T): the FP64 product of the dequantized weight for 32 rows, and each row bit for bit
+    the same alone and in 2 to 31 rows (the staged kernel up to 6 rows, the other above; k 8192 does not fit the
+    staged kernel); an FP16 output is the FP32 output rounded."""
+    from seventy.ops import kernels
+
+    w, _, dense = weights("Q8_0", False, 1, n, k, n + k)
+    t = kernels.gguf_tile(w[0], k)
+    g = torch.Generator().manual_seed(k)
+    x = (torch.randn(32, k, generator=g) * 0.3).half().cuda()
+    full = torch.zeros(32, n, dtype=torch.float32, device="cuda")
+    kernels.gguf_gemv(x, t, "Q8_0T", k, full)
+    close(full, x.double().cpu() @ dense[0].T)
+    for rows in (1, 2, 5, 6, 7, 8, 9, 16, 17, 31):
+        part = torch.zeros(rows, n, dtype=torch.float32, device="cuda")
+        kernels.gguf_gemv(x[:rows], t, "Q8_0T", k, part)
+        assert torch.equal(part, full[:rows]), rows
+        alone = torch.zeros(1, n, dtype=torch.float32, device="cuda")
+        kernels.gguf_gemv(x[rows - 1 : rows], t, "Q8_0T", k, alone)
+        assert torch.equal(alone[0], full[rows - 1]), rows
+    half = torch.zeros(5, n, dtype=torch.float16, device="cuda")
+    kernels.gguf_gemv(x[:5], t, "Q8_0T", k, half)
+    assert torch.equal(half, full[:5].half())
+
+
+def test_q8_0_tiles_round_trip():
+    """gguf_untile undoes gguf_tile, gguf_select takes rows in any order (several parts), and gguf_dequant reads the
+    tiles as the Q8_0 rows."""
+    from seventy.ops import kernels
+
+    n, k = 160, 192
+    w, _, _ = weights("Q8_0", False, 1, n, k, 5)
+    t = kernels.gguf_tile(w[0], k)
+    assert t.shape == w[0].shape
+    assert torch.equal(kernels.gguf_untile(t, k), w[0])
+    order = torch.randperm(n, generator=torch.Generator().manual_seed(1)).cuda()
+    assert torch.equal(kernels.gguf_untile(t, k, order[:40]), w[0][order[:40]])
+    old = kernels.GGUF_SELECT_ROWS
+    try:
+        kernels.GGUF_SELECT_ROWS = 64
+        picked = kernels.gguf_select(t, "Q8_0T", k, order)
+    finally:
+        kernels.GGUF_SELECT_ROWS = old
+    assert torch.equal(picked, kernels.gguf_tile(w[0][order], k))
+    assert torch.equal(kernels.gguf_dequant(t, "Q8_0T", k), kernels.gguf_dequant(w[0], "Q8_0", k))

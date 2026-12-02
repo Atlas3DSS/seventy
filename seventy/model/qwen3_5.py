@@ -406,15 +406,15 @@ class Qwen35TextModel:
             self.lm_head_packed = gemm_rows(w, order)
         else:
             rows, kind, k = w.gguf[0]
-            self.lm_head_packed = Linear.from_gguf(rows.index_select(0, order).contiguous(), kind, k)
+            self.lm_head_packed = Linear.from_gguf(kernels.gguf_select(rows, kind, k, order), kind, k)
         self.vocab_order = (order, inv, (order + self.vocab_span[0]).int())
         if dev.type == "cuda":
             torch.cuda.empty_cache()
         return int(first.numel())
 
     def head_prefix(self, rows: int):
-        """(a view of the first rows of the permuted LM head shard, at least rows (whole 32-row tiles of an NVFP4
-        head), their token ids) for a drafter (permute_head)."""
+        """(a view of the first rows of the permuted LM head shard, at least rows (whole 32-row tiles of an NVFP4 or
+        Q8_0T head), their token ids) for a drafter (permute_head)."""
         from ..nvfp4 import GemmWeight
 
         w, order = self.lm_head_packed, self.vocab_order[0]
@@ -424,7 +424,7 @@ class Qwen35TextModel:
             view = GemmWeight(wpk=w.wpk[:t], wsc=w.wsc[:t], alpha=w.alpha[: 32 * t], n=n, k=w.k)
         else:
             part, kind, k = w.gguf[0]
-            n = rows
+            n = min(32 * -(-rows // 32), part.shape[0]) if kind == "Q8_0T" else rows
             view = Linear.from_gguf(part[:n], kind, k)
         return view, order[:n] + self.vocab_span[0]
 
