@@ -46,6 +46,9 @@ MTP_EXPERTS = os.environ.get("SEVENTY_MTP_EXPERTS", "model")
 """GGUF MTP drafter's routed experts: "model" keeps the checkpoint's type; "q2_0" (engine option --mtp-experts q2_0)
 requantizes them to Q2_0 at load (requantize_q2_0): about a quarter of Q8_0's memory. The drafter only proposes
 tokens that the model verifies, so this changes how many drafts are accepted, never the output."""
+GGUF_TILE_EXPERTS = 16
+"""GGUF experts of the exact kernel that load as 32-row tiles (Q4_K, Q5_K: kernels.gguf_tile_k) are tiled in place,
+this many experts at a time (the size of the extra GPU memory while loading)."""
 EXPERT_POOL = 8
 """GPU slots per layer and rank for copies of offloaded experts (ExpertCache), taken from the GPU share
 (memory.expert_pool)."""
@@ -466,7 +469,9 @@ class MoE:
 
     def _load_gguf(self, experts: dict, device) -> None:
         """Routed experts in GGUF blocks (gguf.GGUFCheckpoint.experts): this rank's experts e0 .. e1 - 1 of each of
-        gate, up and down as uint8 [experts, rows, bytes per row] on the device, with their GGUF type and k."""
+        gate, up and down as uint8 [experts, rows, bytes per row] on the device, with their GGUF type and k. On the
+        exact kernel, the types of kernels.GGUF_PLANAR load repacked into planes and those of kernels.GGUF_TILED
+        (Q4_K, Q5_K) as 32-row tiles."""
         import numpy as np
 
         self.gguf = {}
@@ -496,6 +501,11 @@ class MoE:
                 if kind in kernels.GGUF_PLANAR:
                     self.gguf[name] = (kernels.gguf_planar(w, kind), kernels.GGUF_PLANAR[kind], k)
                     del w
+                elif kind in kernels.GGUF_TILED and w.shape[1] % 32 == 0 and kernels.gguf_gemv_fits(
+                        kernels.GGUF_TILED[kind], k):
+                    for a in range(0, w.shape[0], GGUF_TILE_EXPERTS):
+                        w[a : a + GGUF_TILE_EXPERTS] = kernels.gguf_tile_k(w[a : a + GGUF_TILE_EXPERTS], kind)
+                    self.gguf[name] = (w, kernels.GGUF_TILED[kind], k)
             torch.cuda.empty_cache()
             offload = EXPERT_OFFLOAD if not self.prefix.startswith("mtp.") else 0.0
             local = self.e1 - self.e0

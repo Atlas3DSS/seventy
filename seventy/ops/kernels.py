@@ -1069,7 +1069,7 @@ def moe_mma(x: torch.Tensor, row_div: int, stack, plan: tuple, out: torch.Tensor
 GGUF_TYPE_IDS = {"Q4_0": 2, "Q4_1": 3, "Q5_0": 6, "Q5_1": 7, "Q8_0": 8, "Q2_K": 10, "Q3_K": 11, "Q4_K": 12,
                  "Q5_K": 13, "Q6_K": 14, "IQ2_XXS": 16, "IQ2_XS": 17, "IQ3_XXS": 18, "IQ1_S": 19, "IQ4_NL": 20,
                  "IQ3_S": 21, "IQ2_S": 22, "IQ4_XS": 23, "IQ1_M": 29, "MXFP4": 39, "Q2_0": 42, "Q6_KP": 114,
-                 "Q8_0P": 108, "IQ4_NLP": 120, "Q2_0P": 142, "Q8_0T": 208}
+                 "Q8_0P": 108, "IQ4_NLP": 120, "Q2_0P": 142, "Q8_0T": 208, "Q4_KT": 212, "Q5_KT": 213}
 
 
 def gguf_planar(rows: torch.Tensor, kind: str) -> torch.Tensor:
@@ -1132,6 +1132,42 @@ def gguf_untile(rows: torch.Tensor, k: int, index: torch.Tensor | None = None) -
     return torch.cat((d, q), dim=2).reshape(q.shape[0], k // 32 * 34)
 
 
+GGUF_TILED = {"Q4_K": "Q4_KT", "Q5_K": "Q5_KT"}
+"""K-quant types of routed experts that load as 32-row tiles (gguf_tile_k), and the tiled type names."""
+GGUF_TILED_CHUNKS = {"Q4_K": 9, "Q5_K": 11}
+"""16-byte chunks per block of each type of GGUF_TILED (the first: d, dmin and the scales; Q5_K: then qh)."""
+
+
+def _kt_words(b: torch.Tensor) -> torch.Tensor:
+    """b [..., chunks, 4, 4] (16-byte chunks as 4-byte words) with the bytes of each word of chunks 1 .. in the order
+    0, 2, 1, 3 (the order is its own inverse)."""
+    return torch.cat((b[..., :1, :, :], b[..., 1:, :, :][..., [0, 2, 1, 3]]), dim=-3)
+
+
+def gguf_tile_k(rows: torch.Tensor, kind: str) -> torch.Tensor:
+    """Q4_K or Q5_K rows (uint8 [..., n, k / 256 * block bytes], n a multiple of 32) as the tiles of type
+    GGUF_TILED[kind] (csrc/gguf_gemv.cu, GQ4_KT and GQ5_KT): per tile of 32 rows and block of 256 values, the 16-byte
+    chunks of the block one after the other, each as the chunks of the 32 rows in the order of the lanes that hold them
+    (row 32 t + 8 qp + 4 h + j at lane 16 h + 4 qp + j), the bytes of each 4-byte word of qh and qs in the order
+    0, 2, 1, 3. Same shape; lossless (gguf_untile_k)."""
+    c = GGUF_TILED_CHUNKS[kind]
+    n, width = rows.shape[-2:]
+    nb = width // (16 * c)
+    b = _kt_words(rows.reshape(-1, n, nb, c, 4, 4))
+    b = b.reshape(-1, n // 32, 4, 2, 4, nb, c, 16).permute(0, 1, 5, 6, 3, 2, 4, 7)
+    return b.reshape(rows.shape)
+
+
+def gguf_untile_k(rows: torch.Tensor, kind: str) -> tuple[torch.Tensor, str]:
+    """The GGUF rows of rows tiled by gguf_tile_k (kind: the tiled type), and their GGUF type."""
+    base = next(b for b, t in GGUF_TILED.items() if t == kind)
+    c = GGUF_TILED_CHUNKS[base]
+    n, width = rows.shape[-2:]
+    nb = width // (16 * c)
+    b = rows.reshape(-1, n // 32, nb, c, 2, 4, 4, 16).permute(0, 1, 5, 4, 6, 2, 3, 7)
+    return _kt_words(b.reshape(-1, n, nb, c, 4, 4)).reshape(rows.shape), base
+
+
 def gguf_select(rows: torch.Tensor, kind: str, k: int, index: torch.Tensor) -> torch.Tensor:
     """The weight rows index (in that order) of GGUF rows of kind, in the same layout. Q8_0T tiles are taken apart
     and tiled again GGUF_SELECT_ROWS rows at a time (index: a multiple of 32 rows)."""
@@ -1169,9 +1205,12 @@ def gguf_unplanar(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
 
 def gguf_dequant(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
     """FP16 [rows, k] of GGUF blocks rows (uint8 [rows, bytes per row] on the GPU, type kind) (seventy_gguf_dequant,
-    which also reads Q8_0T tiles; the planar types (Q6_KP, ...) go back to their GGUF type first)."""
+    which also reads Q8_0T tiles; the planar types (Q6_KP, ...) and the K-quant tiles (Q4_KT, Q5_KT) go back to their
+    GGUF type first)."""
     if kind in GGUF_PLANAR.values():
         rows, kind = gguf_unplanar(rows, kind, k)
+    elif kind in GGUF_TILED.values():
+        rows, kind = gguf_untile_k(rows, kind)
     out = torch.empty(rows.shape[0], k, dtype=torch.float16, device=rows.device)
     check("gguf_dequant", lib().seventy_gguf_dequant(out.data_ptr(), rows.data_ptr(), rows.shape[0], k,
                                                      GGUF_TYPE_IDS[kind], _stream(rows)))
@@ -1185,7 +1224,8 @@ GGUF_PLANES = {"Q6_K": (210, ((0, 128), (128, 192), (192, 208), (208, 210))),
 """Per type of GGUF_PLANAR: (bytes per block, the byte ranges of a block in plane order). A repacked row holds plane
 by plane the ranges of all its blocks, padded to a multiple of 16 bytes (the kernel's GQ6_KP and GPlanarHeadD traits
 read them)."""
-GGUF_MMVQ_TYPE_IDS = {k: v for k, v in GGUF_TYPE_IDS.items() if k not in GGUF_PLANAR.values() and k != "Q8_0T"}
+GGUF_MMVQ_TYPE_IDS = {k: v for k, v in GGUF_TYPE_IDS.items()
+                      if k not in GGUF_PLANAR.values() and k not in GGUF_TILED.values() and k != "Q8_0T"}
 
 
 def gguf_q8_1(x: torch.Tensor) -> torch.Tensor:

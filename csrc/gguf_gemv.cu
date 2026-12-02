@@ -1,6 +1,8 @@
 #include "common.cuh"
 #include "gguf_tables.cuh"
 
+#include <type_traits>
+
 
 /*
  * Exact products of GGUF weights with up to 32 FP16 activation rows on the tensor cores: the dense projections and
@@ -31,6 +33,11 @@
  * gguf_gemv_kernel computes out[c][j] = W[j] . x[c] for the activation rows c of one product: without a plan, x rows
  * 0 .. cols - 1 and the weight rows of wbase; with a plan (seventy_moe_plan, slots of up to 8 pairs), one product per
  * slot (expert slot_expert[slot] at wptrs[e], or wbase + e * w_stride, and the slot's pairs), as seventy_gguf_mmvq.
+ *
+ * Routed experts in Q4_K and Q5_K load as 32-row tiles (Q4_KT, Q5_KT: gguf_tile_k in seventy/ops/kernels.py), and a
+ * plan's products on them run on gguf_kt_kernel: each lane holds one weight row and the 4 quad pairs of a warp share
+ * the activations. The other kernels read the tiles through the traits GQ4_KT and GQ5_KT, with the values and sums of
+ * Q4_K and Q5_K.
  */
 
 namespace seventy {
@@ -160,12 +167,17 @@ struct GQ4_K {
   }
   static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16],
                                                 const uint32_t *grid) {
+    decode_bytes<0x4140, 0x4342>(raw, r, a);
+  }
+  /* decode with the byte selectors S0 (values 0, 1 of a word) and S1 (values 2, 3). */
+  template <uint32_t S0, uint32_t S1>
+  static __device__ __forceinline__ void decode_bytes(const Raw &raw, int r, uint32_t (&a)[16]) {
     const uint32_t q[8] = {raw.q0.x, raw.q0.y, raw.q0.z, raw.q0.w, raw.q1.x, raw.q1.y, raw.q1.z, raw.q1.w};
     const uint32_t mask = r ? 0x00F000F0u : 0x000F000Fu;
 #pragma unroll
     for (int w = 0; w < 8; ++w) {
-      a[2 * w] = hsub2_bits((__byte_perm(q[w], 0, 0x4140) & mask) | kMagic, kMagic);
-      a[2 * w + 1] = hsub2_bits((__byte_perm(q[w], 0, 0x4342) & mask) | kMagic, kMagic);
+      a[2 * w] = hsub2_bits((__byte_perm(q[w], 0, S0) & mask) | kMagic, kMagic);
+      a[2 * w + 1] = hsub2_bits((__byte_perm(q[w], 0, S1) & mask) | kMagic, kMagic);
     }
   }
 };
@@ -302,6 +314,10 @@ struct GQ5_K {
   }
   static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16],
                                                 const uint32_t *grid) {
+    decode_bytes<0x5140, 0x5342>(raw, l, r, a);
+  }
+  template <uint32_t S0, uint32_t S1>
+  static __device__ __forceinline__ void decode_bytes(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16]) {
     const uint32_t q[8] = {raw.q0.x, raw.q0.y, raw.q0.z, raw.q0.w, raw.q1.x, raw.q1.y, raw.q1.z, raw.q1.w};
     const uint32_t h[8] = {raw.h0.x, raw.h0.y, raw.h0.z, raw.h0.w, raw.h1.x, raw.h1.y, raw.h1.z, raw.h1.w};
     const int sh = 2 * l.p + r;
@@ -309,9 +325,54 @@ struct GQ5_K {
     for (int w = 0; w < 8; ++w) {
       const uint32_t lo = r == 0 ? q[w] : q[w] >> 4;
       const uint32_t v = (lo & 0x0F0F0F0Fu) | (((h[w] >> sh) & 0x01010101u) << 4);
-      a[2 * w] = hsub2_bits(__byte_perm(v, 0x64646464u, 0x5140), kMagic);
-      a[2 * w + 1] = hsub2_bits(__byte_perm(v, 0x64646464u, 0x5342), kMagic);
+      a[2 * w] = hsub2_bits(__byte_perm(v, 0x64646464u, S0), kMagic);
+      a[2 * w + 1] = hsub2_bits(__byte_perm(v, 0x64646464u, S1), kMagic);
     }
+  }
+};
+
+/*
+ * Q4_KT and Q5_KT: Q4_K and Q5_K matrices of n rows (a multiple of 32) in tiles of 32 rows (gguf_tile_k): the 16-byte
+ * chunk c of block b of row 32 t + 8 qp + 4 h + j is at ((t nb + b) C + c) 512 + 16 (16 h + 4 qp + j) (nb blocks per
+ * row, C = 9 or 11 chunks per block), so the 32 rows of a tile give each chunk as 512 bytes in a row, in the order of
+ * the lanes that hold them as rows of A (gguf_kt_kernel). The bytes of each 4-byte word of qh and qs are stored in the
+ * order 0, 2, 1, 3. These traits read the tiles for the other kernels; the values are those of Q4_K and Q5_K.
+ */
+__host__ __device__ __forceinline__ int kt_lane(int r) { return 16 * ((r >> 2) & 1) + 4 * (r >> 3) + (r & 3); }
+
+template <int C>
+struct GKTiled {
+  static __host__ __device__ __forceinline__ int64_t row_bytes(int k) { return static_cast<int64_t>(k / 256) * 16 * C; }
+  static __device__ __forceinline__ const uint8_t *row(const uint8_t *w, int r, int k) {
+    return w + static_cast<int64_t>(r >> 5) * 32 * row_bytes(k) + 16 * kt_lane(r & 31);
+  }
+  static __device__ __forceinline__ uint4 chunk(const uint8_t *row, int b, int c) {
+    return __ldg(reinterpret_cast<const uint4 *>(row + (b * C + c) * 512));
+  }
+};
+
+struct GQ4_KT : GQ4_K, GKTiled<9> {
+  static constexpr bool kPlanar = true;
+  using GKTiled<9>::row_bytes;
+  static __device__ __forceinline__ Raw load(const uint8_t *row, int b, const Lane &l, int k) {
+    return {chunk(row, b, 0), chunk(row, b, 1 + 2 * l.p), chunk(row, b, 2 + 2 * l.p)};
+  }
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
+    decode_bytes<0x4240, 0x4341>(raw, r, a);
+  }
+};
+
+struct GQ5_KT : GQ5_K, GKTiled<11> {
+  static constexpr bool kPlanar = true;
+  using GKTiled<11>::row_bytes;
+  static __device__ __forceinline__ Raw load(const uint8_t *row, int b, const Lane &l, int k) {
+    return {chunk(row, b, 0), chunk(row, b, 1), chunk(row, b, 2), chunk(row, b, 3 + 2 * l.p),
+            chunk(row, b, 4 + 2 * l.p)};
+  }
+  static __device__ __forceinline__ void decode(const Raw &raw, const Lane &l, int r, uint32_t (&a)[16],
+                                                const uint32_t *grid) {
+    decode_bytes<0x5240, 0x5341>(raw, l, r, a);
   }
 };
 
@@ -784,6 +845,21 @@ __host__ __device__ __forceinline__ int64_t format_row_bytes(int k) {
   }
 }
 
+template <class F, class = void>
+struct is_tiled : std::false_type {};
+template <class F>
+struct is_tiled<F, std::void_t<decltype(&F::row)>> : std::true_type {};
+
+/* Row r of a matrix of rows of k values at w. */
+template <class F>
+__device__ __forceinline__ const uint8_t *format_row(const uint8_t *w, int r, int k) {
+  if constexpr (is_tiled<F>::value) {
+    return F::row(w, r, k);
+  } else {
+    return w + static_cast<int64_t>(r) * format_row_bytes<F>(k);
+  }
+}
+
 template <class F>
 __device__ __forceinline__ typename F::Raw format_load(const uint8_t *row, int b, const typename F::Lane &l, int k) {
   if constexpr (F::kPlanar) {
@@ -876,7 +952,6 @@ __device__ __forceinline__ void gguf_gemv_body(
     }
   }
   const int steps = (k + 255) / 256;
-  const int64_t row_bytes = format_row_bytes<F>(k);
   const uint8_t *w = order == nullptr      ? wbase
                      : wptrs != nullptr ? wptrs[e]
                                         : wbase + static_cast<int64_t>(e) * w_stride;
@@ -886,11 +961,11 @@ __device__ __forceinline__ void gguf_gemv_body(
     const uint8_t *w2 = order == nullptr      ? wbase2
                         : wptrs2 != nullptr ? wptrs2[e]
                                             : wbase2 + static_cast<int64_t>(e) * w_stride;
-    rows[0] = w + static_cast<int64_t>(min(row0 + i, n - 1)) * row_bytes;
-    rows[R - 1] = w2 + static_cast<int64_t>(min(row0 + i, n - 1)) * row_bytes;
+    rows[0] = format_row<F>(w, min(row0 + i, n - 1), k);
+    rows[R - 1] = format_row<F>(w2, min(row0 + i, n - 1), k);
   } else {
 #pragma unroll
-    for (int g = 0; g < R; ++g) rows[g] = w + static_cast<int64_t>(min(row0 + 8 * g + i, n - 1)) * row_bytes;
+    for (int g = 0; g < R; ++g) rows[g] = format_row<F>(w, min(row0 + 8 * g + i, n - 1), k);
   }
   float tot[R][NT][8];
 #pragma unroll
@@ -1129,10 +1204,9 @@ __global__ void __launch_bounds__(32 * kGemmWarps, kGemmBlocks) gguf_moe_gemm_ke
     pw_s[tid] = pair_weight != nullptr ? pair_weight[pr] : 1.0f;
   }
   __syncthreads();
-  const int64_t row_bytes = format_row_bytes<F>(k);
   const uint8_t *w = wptrs != nullptr ? wptrs[e] : wbase + static_cast<int64_t>(e) * w_stride;
   const int row0 = blockIdx.x * kGemmRows;
-  const uint8_t *rowp = w + static_cast<int64_t>(min(row0 + 32 * warp + 8 * p + i, n - 1)) * row_bytes;
+  const uint8_t *rowp = format_row<F>(w, min(row0 + 32 * warp + 8 * p + i, n - 1), k);
   const int units = k / 64;
   const int xc = tid >> 3, xr = (tid >> 2) & 1, xo = 8 * (tid & 3);
   uint4 xn[4];
@@ -1543,6 +1617,260 @@ bool q8t_staged(void *out, int out_ld, const half *x, int k, int n, int cols, co
   return true;
 }
 
+
+/* Warps of a gguf_kt_kernel block. */
+constexpr int kKtWarps = 8;
+
+/* (a & b) | c in one LOP3 (b an immediate, c a register). */
+template <uint32_t B>
+__device__ __forceinline__ uint32_t and_or(uint32_t a, uint32_t c) {
+  uint32_t r;
+  asm("lop3.b32 %0, %1, %2, %3, 0xEA;" : "=r"(r) : "r"(a), "n"(B), "r"(c));
+  return r;
+}
+
+/* (a & b) | c | (d & e) in two LOP3s. */
+template <uint32_t B, uint32_t E>
+__device__ __forceinline__ uint32_t and_or_and(uint32_t a, uint32_t c, uint32_t d) {
+  uint32_t r;
+  asm("lop3.b32 %0, %1, %2, %3, 0xEA;" : "=r"(r) : "r"(d), "n"(E), "r"(and_or<B>(a, c)));
+  return r;
+}
+
+/* d scale and dmin min of sub-blocks 2 p (lo) and 2 p + 1 (hi) of a Q4_K or Q5_K block header (llama.cpp's
+   get_scale_min_k4), the hi scale over 16 (gguf_kt_kernel decodes the high halves as 16 q). */
+__device__ __forceinline__ void kt_scales(const uint4 &hdr, int p, float &s0, float &m0, float &s1, float &m1) {
+  const int sh = 16 * (p & 1);
+  const uint32_t y = hdr.y >> sh, z = hdr.z >> sh, w = hdr.w >> sh;
+  uint32_t sc, mn;
+  if (p < 2) {
+    sc = y & 0x3f3fu;
+    mn = z & 0x3f3fu;
+  } else {
+    sc = (w & 0x0f0fu) | ((y >> 2) & 0x3030u);
+    mn = ((w >> 4) & 0x0f0fu) | ((z >> 2) & 0x3030u);
+  }
+  const float d = h2f(hdr.x), dm = h2f(hdr.x >> 16);
+  s0 = d * ubyte_f(sc & 0xffu);
+  s1 = d * 0.0625f * ubyte_f((sc >> 8) & 0xffu);
+  m0 = dm * ubyte_f(mn & 0xffu);
+  m1 = dm * ubyte_f((mn >> 8) & 0xffu);
+}
+
+/* Q4_KT in gguf_kt_kernel: head chunk 0 (d, dmin, scales); qs chunks 1 .. 8, chunks 2 p + 1, 2 p + 2 holding
+   sub-blocks 2 p (low halves) and 2 p + 1 (high halves, decoded as 16 q). */
+struct KtQ4 {
+  static constexpr int kChunks = 9, kHead = 1;
+  template <int Hi>
+  static __device__ __forceinline__ void decode(const uint4 (&qs)[2], const uint4 (&head)[kHead], int p,
+                                                uint32_t magic, uint32_t (&a)[16]) {
+    constexpr uint32_t kMask = Hi ? 0x00F000F0u : 0x000F000Fu;
+    const uint32_t q[8] = {qs[0].x, qs[0].y, qs[0].z, qs[0].w, qs[1].x, qs[1].y, qs[1].z, qs[1].w};
+#pragma unroll
+    for (int w = 0; w < 8; ++w) {
+      a[2 * w] = hsub2_bits(and_or<kMask>(q[w], magic), kMagic);
+      a[2 * w + 1] = hsub2_bits(and_or<kMask>(q[w] >> 8, magic), kMagic);
+    }
+  }
+};
+
+/* Q5_KT: head chunks 0 (d, dmin, scales), 1 and 2 (qh); qs chunks 3 .. 10; as KtQ4 with the fifth bits (bit 2 p + Hi
+   of each qh byte) at bit 4 (low halves) or 8 (high halves). */
+struct KtQ5 {
+  static constexpr int kChunks = 11, kHead = 3;
+  template <int Hi>
+  static __device__ __forceinline__ void decode(const uint4 (&qs)[2], const uint4 (&head)[kHead], int p,
+                                                uint32_t magic, uint32_t (&a)[16]) {
+    constexpr uint32_t kMask = Hi ? 0x00F000F0u : 0x000F000Fu, kBit = Hi ? 0x01000100u : 0x00100010u;
+    const uint32_t q[8] = {qs[0].x, qs[0].y, qs[0].z, qs[0].w, qs[1].x, qs[1].y, qs[1].z, qs[1].w};
+    const uint32_t h[8] = {head[1].x, head[1].y, head[1].z, head[1].w, head[2].x, head[2].y, head[2].z, head[2].w};
+#pragma unroll
+    for (int w = 0; w < 8; ++w) {
+      const uint32_t hq = h[w] >> (2 * p);
+      a[2 * w] = hsub2_bits(and_or_and<kMask, kBit>(q[w], magic, Hi ? hq << 7 : hq << 4), kMagic);
+      a[2 * w + 1] = hsub2_bits(and_or_and<kMask, kBit>(q[w] >> 8, magic, Hi ? hq >> 1 : hq >> 4), kMagic);
+    }
+  }
+};
+
+/* tot += sub-block 2 p + Hi of the lane's block (qs: chunks 2 p + 1, 2 p + 2 of the qs; hd: the head chunks) times x
+   (xs: the run's 32 activations of the lane's column) with scale s and min m of the lane's row. sx: sum_run x of the
+   run for the lane's columns. */
+template <class K, int Hi>
+__device__ __forceinline__ void kt_run(float (&tot)[8], const uint4 (&qs)[2], const uint4 (&hd)[K::kHead], int p,
+                                       const uint4 *xs, const float *sx, float s, float m, uint32_t magic, int src0,
+                                       int src1) {
+  uint32_t b[16];
+#pragma unroll
+  for (int v = 0; v < 4; ++v) {
+    const uint4 q = __ldg(xs + v);
+    b[4 * v] = q.x;
+    b[4 * v + 1] = q.y;
+    b[4 * v + 2] = q.z;
+    b[4 * v + 3] = q.w;
+  }
+  uint32_t a[16];
+  K::template decode<Hi>(qs, hd, p, magic, a);
+  float c[8];
+  mma_run<8>(c, a, b);
+  const float s0 = __shfl_sync(0xffffffffu, s, src0), s1 = __shfl_sync(0xffffffffu, s, src1);
+  const float m0 = __shfl_sync(0xffffffffu, m, src0), m1 = __shfl_sync(0xffffffffu, m, src1);
+  const float2 sa = *reinterpret_cast<const float2 *>(sx), sb = *reinterpret_cast<const float2 *>(sx + 4);
+#pragma unroll
+  for (int j = 0; j < 8; ++j) {
+    const float v = (j & 4) ? ((j & 1) ? sb.y : sb.x) : ((j & 1) ? sa.y : sa.x);
+    tot[j] = fmaf(-((j & 2) ? m1 : m0), v, fmaf((j & 2) ? s1 : s0, c[j], tot[j]));
+  }
+}
+
+/* Splits of the steps of a row of k values: half the steps (each warp takes 2 steps), at most 4 per matrix with kDual
+   (2 matrices of 4 warps) or kKtWarps. */
+int kt_splits(int k, bool dual) {
+  const int half = max(1, k / 512), cap = dual ? kKtWarps / 2 : kKtWarps;
+  int s = 1;
+  while (2 * s <= half && 2 * s <= cap) s *= 2;
+  return s;
+}
+
+/*
+ * gguf_kt_kernel: the routed experts of a decode step (a plan of slots of up to 8 pairs) on tiled K-quants (Q4_KT,
+ * Q5_KT). A warp takes the 32 rows of a tile of one matrix (lane l holds row 8 qp + i of the tile as a row of A,
+ * qp = (l >> 2) & 3, i = (l & 3) + 4 (l >> 4)) over 256-value steps s, s + splits, ...; the 4 quad pairs take different
+ * rows at the same k, so the lanes of a column share its activations, and each lane decodes the blocks of its row, two
+ * qs chunks (512 bytes per warp load, two sub-blocks) at a time while the next two load. A block of kKtWarps warps
+ * takes kKtWarps / splits tiles, or with kDual tile t of gate and of up (out = silu(gate) up as
+ * seventy_gguf_gemv_swiglu), and adds the sums of the splits in shared memory, split 0 first. sum_run x of each
+ * activation row comes from FP32 sums in the block (as in gguf_moe_gemm_kernel). splits follows k only, so each pair's
+ * sums come out the same in any step.
+ */
+template <class K, bool kDual>
+__global__ void __launch_bounds__(32 * kKtWarps) gguf_kt_kernel(
+    void *out, int out_ld, const half *x, int row_div, int k, int n, const uint8_t *const *wptrs,
+    const uint8_t *wbase, const uint8_t *const *wptrs2, const uint8_t *wbase2, int64_t w_stride,
+    const int32_t *order, const int32_t *slot_expert, const int32_t *slot_start, const int32_t *slot_count,
+    const int32_t *num_slots, const float *pair_weight, int compact, int splits) {
+  constexpr int C = K::kChunks, H = K::kHead, kThreads = 32 * kKtWarps;
+  extern __shared__ float kt_smem[];
+  const int slot = blockIdx.y;
+  if (slot >= *num_slots) return;
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  const int g = kDual ? warp / (kKtWarps / 2) : 0, wg = kDual ? warp % (kKtWarps / 2) : warp;
+  const int e = slot_expert[slot], start = slot_start[slot], m = min(slot_count[slot], 8);
+  const int steps = k / 256, runs = k / 32, per = (kDual ? kKtWarps / 2 : kKtWarps) / splits;
+  const int tile = blockIdx.x * per + wg / splits, split = wg % splits;
+  const int64_t tile_bytes = static_cast<int64_t>(steps) * C * 512;
+  const int64_t toff = static_cast<int64_t>(min(tile, n / 32 - 1)) * tile_bytes;
+  const uint8_t *wm = (kDual && g) ? (wptrs2 != nullptr ? wptrs2[e] : wbase2 + static_cast<int64_t>(e) * w_stride)
+                                   : (wptrs != nullptr ? wptrs[e] : wbase + static_cast<int64_t>(e) * w_stride);
+  const uint4 *wt = reinterpret_cast<const uint4 *>(wm + toff) + lane;
+  const int units = 4 * ((steps - split + splits - 1) / splits);
+  uint4 hd[H], hn[H], q[2], qn[2];
+#pragma unroll
+  for (int c = 0; c < H; ++c) hd[c] = __ldcg(wt + (split * C + c) * 32);
+#pragma unroll
+  for (int c = 0; c < 2; ++c) qn[c] = __ldcg(wt + (split * C + H + c) * 32);
+  float *sxs = kt_smem, *part = kt_smem + runs * 8;
+  for (int u = threadIdx.x; u < runs * 8; u += kThreads) {
+    const int c = (u & 7) % m;
+    const int64_t xrow = (compact & 1) ? start + c : order[start + c] / row_div;
+    const uint4 *src = reinterpret_cast<const uint4 *>(x + xrow * k + 32 * (u >> 3));
+    float sum = 0.0f;
+#pragma unroll
+    for (int v = 0; v < 4; ++v) {
+      const uint4 qv = __ldg(src + v);
+      const uint32_t wv[4] = {qv.x, qv.y, qv.z, qv.w};
+#pragma unroll
+      for (int h = 0; h < 4; ++h) {
+        const float2 f = __half22float2(*reinterpret_cast<const __half2 *>(&wv[h]));
+        sum += f.x + f.y;
+      }
+    }
+    sxs[u] = sum;
+  }
+  __syncthreads();
+  const int i = (lane & 3) + 4 * (lane >> 4), ci = i % m;
+  const uint4 *xi = reinterpret_cast<const uint4 *>(
+      x + static_cast<int64_t>((compact & 1) ? start + ci : order[start + ci] / row_div) * k);
+  const int src0 = lane & ~2, src1 = lane | 2, c0 = lane & 2;
+  uint32_t magic;
+  asm("mov.b32 %0, %1;" : "=r"(magic) : "n"(kMagic));
+  float tot[8];
+#pragma unroll
+  for (int j = 0; j < 8; ++j) tot[j] = 0.0f;
+#pragma unroll 1
+  for (int u = 0; u < units; ++u) {
+    const int st = split + (u >> 2) * splits, p = u & 3;
+    q[0] = qn[0];
+    q[1] = qn[1];
+    if (u + 1 < units) {
+      const int un = u + 1, sn = split + (un >> 2) * splits, pn = un & 3;
+      if (pn == 0) {
+#pragma unroll
+        for (int c = 0; c < H; ++c) hn[c] = __ldcg(wt + (sn * C + c) * 32);
+      }
+#pragma unroll
+      for (int c = 0; c < 2; ++c) qn[c] = __ldcg(wt + (sn * C + H + 2 * pn + c) * 32);
+    }
+    float s0, m0, s1, m1;
+    kt_scales(hd[0], p, s0, m0, s1, m1);
+    const uint4 *xs = xi + 32 * st + 8 * p;
+    const float *sx = sxs + (8 * st + 2 * p) * 8 + c0;
+    kt_run<K, 0>(tot, q, hd, p, xs, sx, s0, m0, magic, src0, src1);
+    kt_run<K, 1>(tot, q, hd, p, xs + 4, sx + 8, s1, m1, magic, src0, src1);
+    if (p == 3) {
+#pragma unroll
+      for (int c = 0; c < H; ++c) hd[c] = hn[c];
+    }
+  }
+  auto put = [&](int t, int ln, int j, float gv, float uv) {
+    const int qp = (ln >> 2) & 3, ii = (ln & 3) + 4 * (ln >> 4);
+    const int row = 32 * t + 8 * qp + (ii & 1) + 4 * (ii >> 2) + 2 * ((j >> 1) & 1);
+    const int c = (j & 1) + (ln & 2) + 4 * (j >> 2);
+    if (t >= n / 32 || c >= m) return;
+    const int pr = order[start + c];
+    const int64_t orow = (compact & 2) ? start + c : pr;
+    if constexpr (kDual) {
+      const float g16 = __half2float(__float2half_rn(gv)), u16 = __half2float(__float2half_rn(uv));
+      static_cast<half *>(out)[orow * out_ld + row] = __float2half_rn(g16 / (1.0f + expf(-g16)) * u16);
+    } else if (pair_weight != nullptr) {
+      static_cast<float *>(out)[orow * n + row] = gv * pair_weight[pr];
+    } else if (compact & 4) {
+      static_cast<float *>(out)[orow * out_ld + row] = gv;
+    } else {
+      static_cast<half *>(out)[orow * out_ld + row] = __float2half_rn(gv);
+    }
+  };
+  if (!kDual && splits == 1) {
+#pragma unroll
+    for (int j = 0; j < 8; ++j) put(tile, lane, j, tot[j], 0.0f);
+    return;
+  }
+#pragma unroll
+  for (int j = 0; j < 8; ++j) part[(warp * 8 + j) * 32 + lane] = tot[j];
+  __syncthreads();
+  for (int u = threadIdx.x; u < per * 256; u += kThreads) {
+    const int tb = u >> 8, j = (u >> 5) & 7, ln = u & 31;
+    float v[2] = {0.0f, 0.0f};
+#pragma unroll
+    for (int gg = 0; gg < (kDual ? 2 : 1); ++gg)
+      for (int sp = 0; sp < splits; ++sp)
+        v[gg] += part[((gg * (kKtWarps / 2) + tb * splits + sp) * 8 + j) * 32 + ln];
+    put(blockIdx.x * per + tb, ln, j, v[0], v[1]);
+  }
+}
+
+template <class K, bool kDual>
+void kt_launch(void *out, int out_ld, const half *x, int row_div, int k, int n, const uint8_t *const *wptrs,
+               const uint8_t *wbase, const uint8_t *const *wptrs2, const uint8_t *wbase2, int64_t w_stride,
+               const int32_t *order, const int32_t *slot_expert, const int32_t *slot_start, const int32_t *slot_count,
+               const int32_t *num_slots, int max_slots, const float *pair_weight, int compact, cudaStream_t stream) {
+  const int splits = kt_splits(k, kDual), per = (kDual ? kKtWarps / 2 : kKtWarps) / splits;
+  const size_t smem = (static_cast<size_t>(k / 32) * 8 + kKtWarps * 256) * 4;
+  gguf_kt_kernel<K, kDual><<<dim3((n / 32 + per - 1) / per, max_slots), 32 * kKtWarps, smem, stream>>>(
+      out, out_ld, x, row_div, k, n, wptrs, wbase, wptrs2, wbase2, w_stride, order, slot_expert, slot_start,
+      slot_count, num_slots, pair_weight, compact, splits);
+}
+
 template <class F>
 bool fits(int k) {
   return k % F::kValues == 0 && k % 64 == 0;
@@ -1554,6 +1882,8 @@ int gemv_dispatch(int type, Fn &&f) {
     case 8: f(GQ8_0{}); return SEVENTY_OK;
     case 12: f(GQ4_K{}); return SEVENTY_OK;
     case 13: f(GQ5_K{}); return SEVENTY_OK;
+    case 212: f(GQ4_KT{}); return SEVENTY_OK;
+    case 213: f(GQ5_KT{}); return SEVENTY_OK;
     case 14: f(GQ6_K{}); return SEVENTY_OK;
     case 114: f(GQ6_KP{}); return SEVENTY_OK;
     case 108: f(GQ8_0P{}); return SEVENTY_OK;
@@ -1572,7 +1902,6 @@ int gemv_dispatch(int type, Fn &&f) {
 
 }  // namespace
 }  // namespace seventy
-
 
 SEVENTY_API int seventy_gguf_gemv_type(int type, int k) {
   using namespace seventy;
@@ -1608,6 +1937,20 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
                                                                                splits, fp32);
     return launch_status();
   }
+  if ((type == 212 || type == 213) && planned && !(compact & 8)) {
+    if (n % 32 || k % 256) return SEVENTY_ERR_INVALID_ARGUMENT;
+    if (wbase != nullptr && !aligned(wbase, 16)) return SEVENTY_ERR_MISALIGNED;
+    const auto *wp = static_cast<const uint8_t *const *>(wptrs);
+    const auto *wb = static_cast<const uint8_t *>(wbase);
+    const auto *xh = static_cast<const half *>(x);
+    if (type == 212)
+      kt_launch<KtQ4, false>(out, out_ld, xh, row_div, k, n, wp, wb, nullptr, nullptr, w_stride, order, slot_expert,
+                             slot_start, slot_count, num_slots, max_slots, pair_weight, compact, stream);
+    else
+      kt_launch<KtQ5, false>(out, out_ld, xh, row_div, k, n, wp, wb, nullptr, nullptr, w_stride, order, slot_expert,
+                             slot_start, slot_count, num_slots, max_slots, pair_weight, compact, stream);
+    return launch_status();
+  }
   int bad = 0;
   const int code = gemv_dispatch(type, [&](auto f) {
     using F = decltype(f);
@@ -1620,13 +1963,12 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
     const auto *xh = static_cast<const half *>(x);
     const int c = planned ? ((compact & 8) ? 32 : 8) : cols;
     const size_t stage_bytes = static_cast<size_t>(cols) * (k + 8) * 2;
-    const int slot_blocks = (compact & 8) ? max_slots : 8;
     const bool tail = F::kValues < 256 && k % 256;
     const bool short_rows = (k + 255) / 256 <= 4;
     const bool mid_rows = !short_rows && !tail && F::kMid;
     const bool stage = !short_rows && !mid_rows && !planned && cols >= 2 && cols <= 4 && stage_bytes <= 24 * 1024;
     const int groups = short_rows ? 4 : mid_rows ? 2 : 1;
-    const dim3 grid(((n + 7) / 8 + groups - 1) / groups, planned ? min(max_slots, slot_blocks) : 1);
+    const dim3 grid(((n + 7) / 8 + groups - 1) / groups, planned ? max_slots : 1);
 #define SEVENTY_LAUNCH(NT, ST)                                                                                 \
   do {                                                                                                              \
     if (short_rows && F::kValues < 256 && k % 256 && NT == 1)                                                       \
@@ -1683,6 +2025,23 @@ SEVENTY_API int seventy_gguf_gemv_swiglu(void *out, int out_ld, const void *x, i
       (planned && max_slots < 1) || (!planned && (cols < 1 || cols > 8 || gbase == nullptr || ubase == nullptr)))
     return SEVENTY_ERR_INVALID_ARGUMENT;
   if (!aligned(x, 16) || (k % 8)) return SEVENTY_ERR_MISALIGNED;
+  if ((type == 212 || type == 213) && planned) {
+    if (n % 32 || k % 256) return SEVENTY_ERR_INVALID_ARGUMENT;
+    if ((gbase != nullptr && !aligned(gbase, 16)) || (ubase != nullptr && !aligned(ubase, 16)))
+      return SEVENTY_ERR_MISALIGNED;
+    const auto *gp = static_cast<const uint8_t *const *>(gptrs);
+    const auto *gb = static_cast<const uint8_t *>(gbase);
+    const auto *up = static_cast<const uint8_t *const *>(uptrs);
+    const auto *ub = static_cast<const uint8_t *>(ubase);
+    const auto *xh = static_cast<const half *>(x);
+    if (type == 212)
+      kt_launch<KtQ4, true>(out, out_ld, xh, row_div, k, n, gp, gb, up, ub, w_stride, order, slot_expert, slot_start,
+                            slot_count, num_slots, max_slots, nullptr, compact, stream);
+    else
+      kt_launch<KtQ5, true>(out, out_ld, xh, row_div, k, n, gp, gb, up, ub, w_stride, order, slot_expert, slot_start,
+                            slot_count, num_slots, max_slots, nullptr, compact, stream);
+    return launch_status();
+  }
   int bad = 0;
   const int code = gemv_dispatch(type, [&](auto f) {
     using F = decltype(f);
@@ -1696,11 +2055,10 @@ SEVENTY_API int seventy_gguf_gemv_swiglu(void *out, int out_ld, const void *x, i
     const auto *up = static_cast<const uint8_t *const *>(uptrs);
     const auto *ub = static_cast<const uint8_t *>(ubase);
     const auto *xh = static_cast<const half *>(x);
-    const int slot_blocks = 8;
     const bool tail = F::kValues < 256 && k % 256;
     const bool short_rows = (k + 255) / 256 <= 4;
     const int groups = short_rows ? 4 : 2;
-    const dim3 grid(((n + 7) / 8 + groups - 1) / groups, planned ? min(max_slots, slot_blocks) : 1);
+    const dim3 grid(((n + 7) / 8 + groups - 1) / groups, planned ? max_slots : 1);
     if (short_rows && tail)
       gguf_gemv_kernel<F, 1, 2, false, F::kValues < 256, 1, false, 4, true><<<grid, 128, 0, stream>>>(
           out, out_ld, xh, row_div, k, n, cols, gp, gb, w_stride, order, slot_expert, slot_start, slot_count,

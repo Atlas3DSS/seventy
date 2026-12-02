@@ -1,7 +1,8 @@
 """The exact GGUF products (csrc/gguf_gemv.cu) against FP64 products of the CPU-dequantized weights: gguf_gemv on
 dense rows and on expert plans, the fused gate, up and SwiGLU (gguf_gemv_swiglu), and the prefill expert GEMM
-(gguf_moe_gemm) in each of its input and output orders; the planar repacks (gguf_planar, gguf_unplanar) and the Q8_0
-tiles (gguf_tile, gguf_untile, gguf_select) round-trip."""
+(gguf_moe_gemm) in each of its input and output orders; the Q4_K and Q5_K expert tiles (gguf_tile_k) on their kernel
+and, bit for bit as the GGUF rows, on the others; the planar repacks (gguf_planar, gguf_unplanar) and the Q8_0 and
+K-quant tiles (gguf_tile, gguf_untile, gguf_select, gguf_untile_k) round-trip."""
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ from seventy.ops import kernels_available
 GPU = torch.cuda.is_available() and kernels_available()
 EXACT = ["Q4_K", "Q5_K", "Q6_K", "Q8_0", "IQ4_NL", "IQ4_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "Q2_0", "MXFP4"]
 PLANAR = ["Q6_K", "Q8_0", "IQ4_NL", "Q2_0"]
+TILED = ["Q4_K", "Q5_K"]
 pytestmark = [pytest.mark.gpu, pytest.mark.skipif(not GPU, reason="needs a CUDA GPU and the kernel library")]
 
 
@@ -196,3 +198,82 @@ def test_q8_0_tiles_round_trip():
         kernels.GGUF_SELECT_ROWS = old
     assert torch.equal(picked, kernels.gguf_tile(w[0][order], k))
     assert torch.equal(kernels.gguf_dequant(t, "Q8_0T", k), kernels.gguf_dequant(w[0], "Q8_0", k))
+
+
+@pytest.mark.parametrize("k", [256, 512, 1024, 2048])
+@pytest.mark.parametrize("tokens", [1, 5])
+def test_expert_tiles_match_fp64(tokens, k):
+    """Q4_K and Q5_K experts in 32-row tiles (Q4_KT, Q5_KT) on gguf_kt_kernel, with 1 to 8 steps per row (1 to 4
+    splits) and 96 rows (a partial block): a plan's products with pair weights and the fused gate, up and SwiGLU match
+    the FP64 products of the dequantized weights, the same from a pointer table, and each pair bit for bit the same as
+    in a step of one token."""
+    from seventy.ops import kernels
+
+    for kind in TILED:
+        experts, n, top = 6, 96, 2
+        w, _, dense = weights(kind, False, experts, n, k, tokens + k + len(kind))
+        u, _, udense = weights(kind, False, experts, n, k, 7 * tokens + k + len(kind))
+        tk = kernels.GGUF_TILED[kind]
+        tw, tu = kernels.gguf_tile_k(w, kind), kernels.gguf_tile_k(u, kind)
+        g = torch.Generator().manual_seed(tokens + k)
+        x = (torch.randn(tokens, k, generator=g) * 0.3).half()
+        ids = torch.stack([torch.randperm(experts, generator=g)[:top] for _ in range(tokens)]).int()
+        pw = torch.rand(tokens * top, generator=g).cuda()
+        plan = kernels.moe_plan(ids.reshape(-1).cuda(), 0, experts, 8)
+        one = kernels.moe_plan(ids[:1].reshape(-1).cuda(), 0, experts, 8)
+        pairs = ids.reshape(-1).tolist()
+        y = torch.zeros(tokens * top, n, dtype=torch.float32, device="cuda")
+        kernels.gguf_gemv(x.cuda(), tw, tk, k, y, plan, row_div=top, pair_weight=pw)
+        gate = torch.stack([dense[e] @ x[p // top].double() for p, e in enumerate(pairs)])
+        close(y, gate * pw.double().cpu()[:, None])
+        ptrs = torch.tensor([tw[e].data_ptr() for e in range(experts)], dtype=torch.int64, device="cuda")
+        yp = torch.zeros_like(y)
+        kernels.gguf_gemv(x.cuda(), tw, tk, k, yp, plan, row_div=top, pair_weight=pw, ptrs=ptrs)
+        assert torch.equal(yp, y), kind
+        y1 = torch.zeros(top, n, dtype=torch.float32, device="cuda")
+        kernels.gguf_gemv(x[:1].cuda(), tw, tk, k, y1, one, row_div=top, pair_weight=pw[:top])
+        assert torch.equal(y1, y[:top]), kind
+        up = torch.stack([udense[e] @ x[p // top].double() for p, e in enumerate(pairs)])
+        f = min(1.0, (3e4 / float(gate.abs().max() * up.abs().max())) ** 0.5)
+        xs = (x.double() * f).half()
+        gate = torch.stack([dense[e] @ xs[p // top].double() for p, e in enumerate(pairs)])
+        up = torch.stack([udense[e] @ xs[p // top].double() for p, e in enumerate(pairs)])
+        h = torch.zeros(tokens * top, n, dtype=torch.float16, device="cuda")
+        kernels.gguf_gemv_swiglu(xs.cuda(), tw, tu, tk, k, h, plan, row_div=top)
+        g16, u16 = gate.half().double(), up.half().double()
+        close(h, g16 / (1 + torch.exp(-g16)) * u16, rtol=2e-3)
+        uptrs = torch.tensor([tu[e].data_ptr() for e in range(experts)], dtype=torch.int64, device="cuda")
+        hp = torch.zeros_like(h)
+        kernels.gguf_gemv_swiglu(xs.cuda(), tw, tu, tk, k, hp, plan, row_div=top, gate_ptrs=ptrs, up_ptrs=uptrs)
+        assert torch.equal(hp, h), kind
+        h1 = torch.zeros(top, n, dtype=torch.float16, device="cuda")
+        kernels.gguf_gemv_swiglu(xs[:1].cuda(), tw, tu, tk, k, h1, one, row_div=top)
+        assert torch.equal(h1, h[:top]), kind
+
+
+def test_expert_tiles_in_the_other_kernels():
+    """The other kernels read Q4_KT and Q5_KT tiles bit for bit as the Q4_K and Q5_K rows (dense rows, the prefill
+    expert GEMM); gguf_untile_k undoes gguf_tile_k, and gguf_dequant reads the tiles."""
+    from seventy.ops import kernels
+
+    for kind in TILED:
+        experts, n, k, top, tokens = 3, 160, 512, 2, 40
+        w, _, _ = weights(kind, False, experts, n, k, 11 + len(kind))
+        tk = kernels.GGUF_TILED[kind]
+        tw = kernels.gguf_tile_k(w, kind)
+        back, base = kernels.gguf_untile_k(tw, tk)
+        assert base == kind and torch.equal(back, w)
+        assert torch.equal(kernels.gguf_dequant(tw[1], tk, k), kernels.gguf_dequant(w[1], kind, k))
+        g = torch.Generator().manual_seed(len(kind))
+        x = (torch.randn(tokens, k, generator=g) * 0.3).half().cuda()
+        a, b = (torch.zeros(8, n, dtype=torch.float32, device="cuda") for _ in range(2))
+        kernels.gguf_gemv(x[:8], w[0], kind, k, a)
+        kernels.gguf_gemv(x[:8], tw[0], tk, k, b)
+        assert torch.equal(a, b), kind
+        ids = torch.stack([torch.randperm(experts, generator=g)[:top] for _ in range(tokens)]).int().reshape(-1).cuda()
+        pw = torch.rand(tokens * top, generator=g).cuda()
+        plan, _, _ = kernels.moe_plan_large(ids, 0, experts, 64)
+        a, b = (torch.zeros(tokens * top, n, dtype=torch.float32, device="cuda") for _ in range(2))
+        kernels.gguf_moe_gemm(x, w, kind, k, a, plan, row_div=top, pair_weight=pw)
+        kernels.gguf_moe_gemm(x, tw, tk, k, b, plan, row_div=top, pair_weight=pw)
+        assert torch.equal(a, b), kind
