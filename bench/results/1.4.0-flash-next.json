@@ -1,0 +1,225 @@
+{
+ "format": 1,
+ "method": 2,
+ "release": "1.4.0",
+ "key": "flash-next",
+ "name": "1.4.0",
+ "note": "Qwen3.8 Flash-Next NVFP4, MTP drafter",
+ "commit": "9d22f85",
+ "date": "2026-12-02T04:03Z",
+ "setup": {
+  "gpus": "4 x Tesla V100-SXM2-32GB, NVLink",
+  "power_limit": "250 W",
+  "tensor_parallel": 4,
+  "model": "nvidia/Qwen3.8-Flash-Next-FP4-Local",
+  "drafter": "mtp",
+  "kv_cache": "int8",
+  "thinking": true,
+  "output_tokens": 512,
+  "temperature": 0.6,
+  "top_p": 0.95,
+  "prompt": "Python standard library source code"
+ },
+ "decode": [
+  {
+   "context": 2000,
+   "streams": 1,
+   "per_stream": [
+    141.2
+   ],
+   "total": [
+    141.3
+   ],
+   "ttft_cached": [
+    0.131
+   ]
+  },
+  {
+   "context": 2000,
+   "streams": 4,
+   "per_stream": [
+    102.9
+   ],
+   "total": [
+    394.5
+   ],
+   "ttft_cached": [
+    0.209
+   ]
+  },
+  {
+   "context": 2000,
+   "streams": 8,
+   "per_stream": [
+    55.9
+   ],
+   "total": [
+    432.9
+   ],
+   "ttft_cached": [
+    0.259
+   ]
+  },
+  {
+   "context": 32000,
+   "streams": 1,
+   "per_stream": [
+    143.7
+   ],
+   "total": [
+    143.8
+   ],
+   "ttft_cached": [
+    0.151
+   ]
+  },
+  {
+   "context": 32000,
+   "streams": 4,
+   "per_stream": [
+    93.9
+   ],
+   "total": [
+    365.6
+   ],
+   "ttft_cached": [
+    0.335
+   ]
+  },
+  {
+   "context": 32000,
+   "streams": 8,
+   "per_stream": [
+    59.2
+   ],
+   "total": [
+    457.6
+   ],
+   "ttft_cached": [
+    0.762
+   ]
+  },
+  {
+   "context": 100000,
+   "streams": 1,
+   "per_stream": [
+    127.2
+   ],
+   "total": [
+    127.3
+   ],
+   "ttft_cached": [
+    0.335
+   ]
+  },
+  {
+   "context": 100000,
+   "streams": 4,
+   "per_stream": [
+    76.2
+   ],
+   "total": [
+    282.4
+   ],
+   "ttft_cached": [
+    0.891
+   ]
+  },
+  {
+   "context": 100000,
+   "streams": 8,
+   "per_stream": [
+    58.3
+   ],
+   "total": [
+    418.1
+   ],
+   "ttft_cached": [
+    1.308
+   ]
+  },
+  {
+   "context": 256000,
+   "streams": 1,
+   "per_stream": [
+    114.9
+   ],
+   "total": [
+    113.6
+   ],
+   "ttft_cached": [
+    47.781
+   ]
+  },
+  {
+   "context": 256000,
+   "streams": 4,
+   "per_stream": [
+    22.7
+   ],
+   "total": [
+    241.9
+   ],
+   "ttft_cached": [
+    85.344
+   ]
+  }
+ ],
+ "prefill": [
+  {
+   "context": 2000,
+   "tokens_per_s": [
+    2612,
+    4694,
+    4684,
+    4786,
+    4792,
+    4743,
+    4877,
+    4793
+   ]
+  },
+  {
+   "context": 32000,
+   "tokens_per_s": [
+    7012,
+    7125,
+    7098,
+    7053,
+    7106,
+    7058,
+    7111,
+    7057
+   ]
+  },
+  {
+   "context": 100000,
+   "tokens_per_s": [
+    6730,
+    6731,
+    6742,
+    6699,
+    6704,
+    6728,
+    6725,
+    6720
+   ]
+  },
+  {
+   "context": 256000,
+   "tokens_per_s": [
+    5367,
+    5349,
+    5348,
+    5357,
+    5366,
+    5373,
+    5303,
+    5357
+   ]
+  }
+ ],
+ "omitted": [
+  "8 streams at 256,000 tokens of context need more KV cache than Flash-Next with MTP has on 4 GPUs (2.05M against 1.41M tokens), so that cell is not measured."
+ ]
+}

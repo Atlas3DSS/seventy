@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "method": 2,
+  "release": "1.4.0",
+  "key": "35b-a3b",
+  "name": "1.4.0",
+  "note": "Qwen3.8-35B-A3B GGUF Q4_K_M, MTP drafter",
+  "commit": "9d22f85",
+  "date": "2026-12-02T03:44Z",
+  "setup": {
+    "gpus": "4 x Tesla V100-SXM2-32GB, NVLink",
+    "power_limit": "250 W",
+    "tensor_parallel": 4,
+    "model": "q38-35b-a3b-q4km",
+    "drafter": "mtp",
+    "kv_cache": "int8",
+    "thinking": true,
+    "output_tokens": 512,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "prompt": "Python standard library source code"
+  },
+  "decode": [
+    {"context": 2000, "streams": 1, "per_stream": [306.1], "total": [306.2], "ttft_cached": [0.163]},
+    {"context": 2000, "streams": 4, "per_stream": [173.0], "total": [688.5], "ttft_cached": [0.14]},
+    {"context": 2000, "streams": 8, "per_stream": [135.6], "total": [1067.5], "ttft_cached": [0.228]},
+    {"context": 32000, "streams": 1, "per_stream": [323.6], "total": [323.8], "ttft_cached": [0.067]},
+    {"context": 32000, "streams": 4, "per_stream": [165.3], "total": [657.1], "ttft_cached": [0.153]},
+    {"context": 32000, "streams": 8, "per_stream": [114.7], "total": [909.6], "ttft_cached": [0.235]},
+    {"context": 100000, "streams": 1, "per_stream": [279.6], "total": [279.7], "ttft_cached": [0.109]},
+    {"context": 100000, "streams": 4, "per_stream": [131.1], "total": [524.2], "ttft_cached": [0.207]},
+    {"context": 100000, "streams": 8, "per_stream": [84.6], "total": [667.3], "ttft_cached": [0.351]},
+    {"context": 256000, "streams": 1, "per_stream": [177.3], "total": [177.4], "ttft_cached": [0.185]},
+    {"context": 256000, "streams": 4, "per_stream": [92.9], "total": [383.7], "ttft_cached": [0.347]},
+    {"context": 256000, "streams": 8, "per_stream": [51.7], "total": [406.4], "ttft_cached": [0.546]}
+  ],
+  "prefill": [
+    {"context": 2000, "tokens_per_s": [9156, 10425, 10494, 10385, 10753, 10874, 10628, 10865]},
+    {"context": 32000, "tokens_per_s": [11680, 11907, 11803, 11719, 11862, 11705, 11873, 11706]},
+    {"context": 100000, "tokens_per_s": [6501, 6501, 6296, 6481, 6474, 6465, 6477, 6484]},
+    {"context": 256000, "tokens_per_s": [3227, 3218, 3219, 3199, 3228, 3228, 3227, 3227]}
+  ]
+}
