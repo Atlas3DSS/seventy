@@ -65,7 +65,7 @@ class ExpMtpDrafter(MtpDrafter):
             self.head = packed if isinstance(packed, GemmWeight) else _nvfp4_head(packed)
         self.vocab_ids = None
         self._ones = torch.ones(MTP_ROWS, self.hc, dtype=torch.float32, device=self.device)
-        sub = draft_vocab_head(target)
+        sub = draft_vocab_head(target, self.head)
         if sub is not None:
             self.head, self.vocab_ids = sub
         if self.device.type == "cuda":

@@ -78,17 +78,24 @@ def _nvfp4_head(w, rows: int = 1024):
 
 
 DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "subset")
-"""The MTP draft head of a GGUF model (SEVENTY_MTP_VOCAB): "subset" (default) computes the drafts over the 106,299
-tokens of the draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset Strata ships: English, code and whole
-scripts such as the CJK ones; github.com/Niko1221/Strata, MIT License) on those rows of the LM head; "full" over the
-whole vocabulary. A token outside the subset is never drafted; the output does not change."""
+"""The MTP draft head (a GGUF head, or an NVFP4 head that the drafter shares; SEVENTY_MTP_VOCAB): "subset" (default)
+computes the drafts over the 106,299 tokens of the draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset
+Strata ships: English, code and whole scripts such as the CJK ones; github.com/Niko1221/Strata, MIT License) on those
+rows of the LM head; "full" over the whole vocabulary. A token outside the subset is never drafted; the output does
+not change."""
 
 
-def draft_vocab_head(target):
-    """(the rows of this rank's GGUF LM head shard for the draft vocabulary as a Linear, their token ids) or None (not a
-    GGUF head, another vocabulary, or DRAFT_VOCAB full)."""
-    head = target.lm_head_packed
-    if DRAFT_VOCAB != "subset" or not isinstance(head, Linear) or head.gguf is None or len(head.gguf) != 1:
+def draft_vocab_head(target, head=None):
+    """(a head for the draft vocabulary, its token ids) or None: the target's LM head shard (a GGUF head, or an NVFP4
+    GemmWeight that the drafter shares, given as head) with the rows of the draft vocabulary put first
+    (target.permute_head), and a view of those rows (target.head_prefix), so the drafter keeps no copy. None for
+    another head, another vocabulary, or DRAFT_VOCAB full."""
+    from ..nvfp4 import GemmWeight
+
+    w = target.lm_head_packed
+    gguf = isinstance(w, Linear) and w.gguf is not None and len(w.gguf) == 1
+    shared = isinstance(w, GemmWeight) and head is w
+    if DRAFT_VOCAB != "subset" or not (gguf or shared):
         return None
     path = Path(__file__).resolve().parent.parent / "data" / "draft_vocab_qwen3.bin"
     if target.cfg.vocab_size != 248320 or not path.is_file():
@@ -97,10 +104,11 @@ def draft_vocab_head(target):
 
     ids = np.fromfile(path, dtype="<i4")
     v0, v1 = target.vocab_span
-    local = np.sort(ids[(ids >= v0) & (ids < v1)])
-    w, kind, k = head.gguf[0]
-    rows = w.index_select(0, torch.from_numpy(local - v0).long().to(w.device)).contiguous()
-    return Linear.from_gguf(rows, kind, k), torch.from_numpy(local).long().to(w.device)
+    local = np.sort(ids[(ids >= v0) & (ids < v1)]) - v0
+    dev = w.wpk.device if shared else w.gguf[0][0].device
+    if target.vocab_order is None:
+        target.permute_head(torch.from_numpy(local).long().to(dev))
+    return target.head_prefix(len(local))
 
 
 class MtpDrafter:
@@ -138,7 +146,7 @@ class MtpDrafter:
             packed = target.lm_head_packed
             self.head = packed if isinstance(packed, GemmWeight) else _nvfp4_head(packed)
         self.vocab_ids = None
-        sub = draft_vocab_head(target)
+        sub = draft_vocab_head(target, self.head)
         if sub is not None:
             self.head, self.vocab_ids = sub
         if self.device.type == "cuda":

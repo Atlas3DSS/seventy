@@ -32,3 +32,16 @@ def test_quantize_error_is_small():
     q = nvfp4.quantize(w)
     err = (nvfp4.dequantize(q, torch.float32) - w).norm() / w.norm()
     assert err < 0.12
+
+
+def test_gemm_rows_takes_rows_as_packed():
+    """gemm_rows gives the packing of the chosen rows of the source weight, in their given order and over several
+    blocks of tiles: the same bytes as packing those rows."""
+    g = torch.Generator().manual_seed(4)
+    w = (torch.randn(200, 128, generator=g) * 0.1).half()
+    q = nvfp4.quantize(w)
+    rows = torch.tensor([150, 0, 3, 199, 31, 33, 32, 100])
+    got = nvfp4.gemm_rows(nvfp4.pack_for_gemm([q], block_rows=64), rows, block_rows=64)
+    want = nvfp4.pack_for_gemm([nvfp4.Nvfp4Weight(q.packed[rows], q.scales[rows], q.global_scale)])
+    assert got.n == want.n == len(rows)
+    assert torch.equal(got.wpk, want.wpk) and torch.equal(got.wsc, want.wsc) and torch.equal(got.alpha, want.alpha)

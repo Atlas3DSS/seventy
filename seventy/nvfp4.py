@@ -149,6 +149,41 @@ class GemmWeight:
         return self.alpha.numel()
 
 
+def gemm_rows(w: GemmWeight, rows: torch.Tensor, block_rows: int = 2048) -> GemmWeight:
+    """The GemmWeight of the given rows (int64 indices below w.n, in any order) of w, exactly as stored: the layout
+    of pack_for_gemm undone (one block of tiles at a time), the rows taken in their given order, and packed again.
+    The rows must share one alpha (one source tensor)."""
+    alpha = w.alpha[rows]
+    if not bool((alpha == alpha[0]).all()):
+        raise ValueError("gemm_rows needs rows of one source tensor (one global scale)")
+    dev, k = w.wpk.device, w.k
+    chunks, lanes = k // 32, torch.tensor(_lane_columns(), device=dev)
+    shifts = torch.tensor([4 * q for q in _NIBBLE_POS], device=dev, dtype=torch.int32)
+    tiles = w.n_padded // GEMM_TILE
+    step = max(1, block_rows // GEMM_TILE)
+    packed = torch.empty(rows.numel(), k // 2, dtype=torch.uint8, device=dev)
+    scales = torch.empty(rows.numel(), k // GROUP, dtype=torch.uint8, device=dev)
+    for t0 in range(0, tiles, step):
+        t1 = min(tiles, t0 + step)
+        lo, hi = t0 * GEMM_TILE, t1 * GEMM_TILE
+        where = torch.nonzero((rows >= lo) & (rows < hi)).reshape(-1)
+        if not where.numel():
+            continue
+        mine = rows[where] - lo
+        words = w.wpk[t0:t1].contiguous().view(torch.int32).view(t1 - t0, chunks, 32, 4)
+        codes = ((words[..., None] >> shifts) & 0xF).permute(0, 2, 1, 3, 4)
+        by_row = torch.empty_like(codes)
+        by_row[:, lanes] = codes
+        flat = by_row.reshape(-1, k)[mine].to(torch.uint8)
+        packed[where] = flat[:, 0::2] | (flat[:, 1::2] << 4)
+        sc = w.wsc[t0:t1].permute(0, 2, 1, 3)
+        sc_rows = torch.empty_like(sc)
+        sc_rows[:, lanes] = sc
+        scales[where] = sc_rows.reshape(-1, k // GROUP)[mine]
+    part = Nvfp4Weight(packed, scales, GEMM_ALPHA_SHIFT / float(alpha[0]))
+    return pack_for_gemm([part], block_rows)
+
+
 def pack_for_gemm(parts: list[Nvfp4Weight], block_rows: int = 2048) -> GemmWeight:
     """Stack the rows of `parts` (same k) and repack them for the GEMM kernel, on the parts' device, in blocks of
     block_rows rows to bound the temporary memory."""
