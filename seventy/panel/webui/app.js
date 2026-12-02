@@ -453,7 +453,7 @@ const field = {
   model: "f-model", draft_model: "f-draft", mtp_tokens: "f-mtp", max_model_len: "f-maxlen", max_num_seqs: "f-seqs", gpu_memory_utilization: "f-util",
   prefill_budget: "f-prefill", kv_cache_dtype: "f-kv", max_images_per_request: "f-images", max_videos_per_request: "f-videos",
   max_image_pixels: "f-pixels", served_model_name: "f-name", host: "f-host", port: "f-port", api_key: "f-key",
-  yarn_factor: "f-yarn", activation_reserve: "f-reserve", cache_entries: "f-entries", max_tokens_default: "f-maxtok",
+  yarn_factor: "f-yarn", activation_reserve: "f-reserve", max_tokens_default: "f-maxtok",
   expert_profile: "f-profile", mtp_experts: "f-mtpx",
 };
 
@@ -463,14 +463,17 @@ function slider(id, o) {
   const num = $(id);
   const range = el("input", { type: "range", min: o.min, max: o.max, step: o.step || 1, "aria-label": o.label });
   const wrap = el("span", { class: "slider" });
+  const pill = o.autoText ? el("span", { class: "slider-auto", title: "Move the slider to set a value" }, o.autoText) : null;
   num.replaceWith(wrap);
   wrap.append(range, num);
+  if (pill) wrap.append(pill);
   num.classList.add("slider-num");
   const s = { range, o };
   s.sync = () => {
     const v = num.value === "" ? (o.empty === "max" ? range.max : o.empty === "min" ? range.min : range.min) : num.value;
     range.value = v;
     range.disabled = num.disabled;
+    wrap.classList.toggle("auto", !!pill && num.value === "");
   };
   range.addEventListener("input", () => {
     const atEmpty = (o.empty === "max" && +range.value >= +range.max) || (o.empty === "min" && +range.value <= +range.min);
@@ -484,18 +487,18 @@ function slider(id, o) {
 }
 function syncSliders() { for (const s of Object.values(sliders)) s.sync(); }
 slider("f-mtp", { min: 1, max: 7, label: "MTP draft tokens per step" });
-slider("f-yarn", { min: 1, max: 8, step: 0.25, label: "YaRN factor" });
+slider("f-yarn", { min: 1, max: 8, step: 0.25, empty: "min", autoText: "Off", label: "YaRN factor" });
 slider("f-maxlen", { min: 4096, max: 262144, step: 4096, label: "Maximum context per request" });
 slider("f-seqs", { min: 1, max: 64, label: "Concurrent streams" });
 slider("f-util", { min: 0.5, max: 1, step: 0.01, label: "GPU memory budget" });
 slider("f-offload", { min: 0, max: 95, step: 5, label: "Experts in host memory" });
 slider("f-prefill", { min: 512, max: 32768, step: 512, label: "Prompt tokens per step" });
-slider("f-reserve", { min: 0.25, max: 16, step: 0.25, empty: "min", label: "Activation reserve" });
+slider("f-reserve", { min: 0.25, max: 16, step: 0.25, empty: "min", autoText: "Measured at start", label: "Activation reserve" });
 slider("f-images", { min: 0, max: 64, label: "Images per request" });
 slider("f-videos", { min: 0, max: 16, label: "Videos per request" });
-slider("f-pixels", { min: 262144, max: 16777216, step: 262144, empty: "max", label: "Largest image" });
-slider("f-maxtok", { min: 0, max: 65536, step: 256, empty: "min", label: "Default reply limit" });
-slider("f-entries", { min: 0, max: 256, label: "Prefix cache entries" });
+slider("f-pixels", { min: 262144, max: 16777216, step: 262144, empty: "max", autoText: "Model limit", label: "Largest image" });
+slider("f-maxtok", { min: 0, max: 65536, step: 256, empty: "min", autoText: "No limit", label: "Default reply limit" });
+slider("f-entries", { min: 1, max: 8, label: "Saved prompts per stream" });
 
 async function loadStart() {
   try {
@@ -523,7 +526,11 @@ async function loadStart() {
   if ("prefix_cache" in s) $("f-prefix").checked = s.prefix_cache;
   if ("vision" in s) wantVision = s.vision !== false;
   if ("expert_offload" in s) $("f-offload").value = Math.round((s.expert_offload || 0) * 100);
-  if (!s.yarn_factor) $("f-yarn").value = 1;
+  if (!s.yarn_factor || s.yarn_factor <= 1) $("f-yarn").value = "";
+  $("f-entries").value = s.cache_entries ? Math.min(8, Math.max(1, Math.round(s.cache_entries / (s.max_num_seqs || 8)))) : 3;
+  nameByHand = !!s.served_model_name && s.served_model_name !== defaultName();
+  if (!nameByHand) $("f-name").value = defaultName();
+  yarnState();
   $("f-ctk").value = s.chat_template_kwargs ? JSON.stringify(s.chat_template_kwargs) : "";
   modelNote();
   if (!targets.length) $("model-note").replaceChildren("No model on this machine yet: open ",
@@ -566,13 +573,23 @@ function contextRange() {
   r.max = top;
   if (wasTop || +$("f-maxlen").value > top) $("f-maxlen").value = top;
   sliders["f-maxlen"].sync();
+  yarnState();
 }
-$("f-yarn").addEventListener("input", contextRange);
+function yarnState() {
+  const f = +$("f-yarn").value || 1, m = currentModel(), d = (m && m.details) || {}, p = $("yarn-state");
+  p.classList.toggle("on", f > 1);
+  p.textContent = f > 1 ? `On · up to ${fmt.int(Math.round((d.max_context || 262144) * f))} tokens` : "Off";
+}
+$("f-yarn").addEventListener("input", () => { contextRange(); yarnState(); });
 
 let wantVision = true;
 function currentModel() { return modelList.find((x) => x.path === $("f-model").value); }
 function modelHasVision() { const m = currentModel(); return !!(m && m.details && m.details.vision); }
 function modelCanOffload() { const m = currentModel(); return !!(m && m.details && m.details.offload); }
+let nameByHand = false;
+/* The model name in the API when none is set: the name part of the model ID, else the folder name (seventy.hub). */
+function defaultName() { const m = currentModel(); return m ? m.name.split("/").pop() : ""; }
+
 function modelIsGguf() { const m = currentModel(); return !!(m && m.details && m.details.weights === "gguf"); }
 function ggufMoe() { const m = currentModel(); return modelIsGguf() && !!(m.details && m.details.moe); }
 let mtpByHand = false;
@@ -645,9 +662,16 @@ function settingsFromForm() {
     expert_offload: modelCanOffload() ? Math.min(95, Math.max(0, num("f-offload") || 0)) / 100 : 0,
     expert_profile: modelCanOffload() ? $("f-profile").value.trim() || null : null,
     yarn_factor: num("f-yarn") > 1 ? num("f-yarn") : null, activation_reserve: num("f-reserve"),
-    cache_entries: num("f-entries") || 0, max_tokens_default: num("f-maxtok") || null,
+    cache_entries: entriesSetting(), max_tokens_default: num("f-maxtok") || null,
     chat_template_kwargs: templateKwargs(),
   };
+}
+
+/* The prefix cache keeps 3 earlier prompts per stream by default (cache_entries 0); another count per stream is
+   sent as the total besides the running streams. */
+function entriesSetting() {
+  const per = Math.min(8, Math.max(1, +$("f-entries").value || 3));
+  return per === 3 ? 0 : per * (+$("f-seqs").value || 8);
 }
 
 function templateKwargs() {
@@ -696,20 +720,20 @@ const TIPS = {
     "By default seventy multiplies GGUF weights with the exact activations (FP16, sums in FP32). With this on, the activations are rounded to 8 bits first, as llama.cpp does: faster on some shapes, with slightly different answers.",
     "Leave it off unless you have measured that it is faster for your model and you accept answers that are not exact."],
   yarn: ["Longer context with YaRN",
-    "YaRN stretches the model's position encoding so that it reads contexts longer than it was trained on: the factor multiplies the model's own limit (2: 262,144 to 524,288 tokens). 1 turns it off.",
+    "YaRN stretches the model's position encoding so that it reads contexts longer than it was trained on: the factor multiplies the model's own limit (2: 262,144 to 524,288 tokens). At the left end of the slider it is off.",
     "Use it only when you need contexts beyond the model's limit: the model's answers at short contexts can change a little, and a longer context needs a bigger KV cache. A model whose configuration already has YaRN does not need it."],
   reserve: ["Activation reserve",
     "The GPU memory the engine keeps free for its working data: the largest prompt step, the largest image and the CUDA graphs. By default the engine measures it when it starts, which is the safe choice.",
     "Set it by hand only to test: less than the measured value gives a bigger KV cache, but a long prompt or a large image can then run out of memory and stop the engine. The plan warns when the value is below its estimate."],
   maxtok: ["Default reply limit",
-    "The most tokens of a reply when a request does not give max_tokens. Empty: a reply can go on until the context is full.",
+    "The most tokens of a reply when a request does not give max_tokens. No limit (the left end of the slider): a reply can go on until the context is full.",
     "Set a limit if your apps do not send max_tokens and you want to stop replies that run on, for example 8192."],
   entries: ["Prefix cache entries",
-    "How many saved prompt starts the prefix cache keeps besides the running streams. 0 keeps three for each stream.",
+    "How many earlier prompts (with their replies) the prefix cache keeps for each stream, besides the prompts that run now. A new request that starts with one of them reads it from the cache instead of computing it again.",
     "Each entry takes one state slot of GPU memory (as a stream does). More entries help when many different long prompts come back often; fewer leave a bigger KV cache."],
   ctk: ["More chat template options",
     "Options for the model's chat template in every request, as a JSON object, for example {\"preserve_thinking\": true} or {\"reasoning_effort\": \"low\"}, when the model's template reads them. Thinking by default is set above.",
-    "A request's own chat_template_kwargs take the place of these. Leave it empty if you are not sure."],
+    "A request's own chat_template_kwargs take the place of these. Leave the box clear if you are not sure."],
   profile: ["Expert profile file",
     "With experts in host memory, the experts that the model uses most stay on the GPU. The profile file says which ones those are: by default, the profile built into seventy for the model.",
     "Give the path of a profile file to use your own counts: the engine adds the counts of each run to the file when it stops, so the profile learns from your own prompts."],
@@ -723,7 +747,7 @@ const TIPS = {
     "Larger images are made smaller to this number of pixels before the model sees them (1,000,000 pixels is about 1000 × 1000). Fewer pixels give fewer tokens and faster answers, but less detail.",
     "The engine keeps memory free to read the largest image: about 0.19 GiB per million pixels on one GPU (about 3 GiB at the model limit of 16.8 million). A smaller limit, for example 4,000,000, gives that memory to the KV cache. Empty uses the model's own limit."],
   name: ["Served model name",
-    "The name that programs put in the \"model\" field of their API requests. Empty uses the name of the model.",
+    "The name that programs put in the \"model\" field of their API requests. It starts as the name of the selected model; change it if your programs ask for another name.",
     "Set a short name if your apps expect one, for example qwen3.8-27b."],
   graphs: ["CUDA graphs",
     "The engine records the GPU work of a decoding step once and then replays it, which removes most of the CPU work for each token. Decoding is much faster with it.",
@@ -810,8 +834,13 @@ document.addEventListener("keydown", (e) => {
 });
 addEventListener("scroll", placeTip, true);
 addEventListener("resize", placeTip);
-for (const id of Object.values(field).concat(["f-think", "f-graphs", "f-prefix", "f-offload", "f-ctk"])) $(id).addEventListener("input", schedulePlan);
-$("f-model").addEventListener("change", () => { $("f-maxlen").value = ""; modelNote(); mtpDefault(); renderDrafters($("f-draft").value); schedulePlan(); });
+for (const id of Object.values(field).concat(["f-think", "f-graphs", "f-prefix", "f-offload", "f-ctk", "f-entries"])) $(id).addEventListener("input", schedulePlan);
+$("f-model").addEventListener("change", () => {
+  $("f-maxlen").value = "";
+  if (!nameByHand) $("f-name").value = defaultName();
+  modelNote(); mtpDefault(); renderDrafters($("f-draft").value); schedulePlan();
+});
+$("f-name").addEventListener("input", () => { nameByHand = $("f-name").value !== defaultName(); });
 $("f-mtp").addEventListener("input", () => { mtpByHand = true; });
 $("f-int8").addEventListener("change", schedulePlan);
 $("f-mtpx").addEventListener("change", schedulePlan);
