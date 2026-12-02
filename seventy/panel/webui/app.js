@@ -528,6 +528,7 @@ async function loadStart() {
   if ("expert_offload" in s) $("f-offload").value = Math.round((s.expert_offload || 0) * 100);
   if (!s.yarn_factor || s.yarn_factor <= 1) $("f-yarn").value = "";
   $("f-entries").value = s.cache_entries ? Math.min(8, Math.max(1, Math.round(s.cache_entries / (s.max_num_seqs || 8)))) : 3;
+  keyState();
   nameByHand = !!s.served_model_name && s.served_model_name !== defaultName();
   if (!nameByHand) $("f-name").value = defaultName();
   yarnState();
@@ -578,8 +579,14 @@ function contextRange() {
 function yarnState() {
   const f = +$("f-yarn").value || 1, m = currentModel(), d = (m && m.details) || {}, p = $("yarn-state");
   p.classList.toggle("on", f > 1);
-  p.textContent = f > 1 ? `On · up to ${fmt.int(Math.round((d.max_context || 262144) * f))} tokens` : "Off";
+  p.textContent = f > 1 ? `On · ${Math.round((d.max_context || 262144) * f / 1024)}K tokens` : "Off";
 }
+function keyState() {
+  const on = !!$("f-key").value, p = $("key-state");
+  p.classList.toggle("on", on);
+  p.textContent = on ? "Set: programs must send this key" : "None: any program that reaches the port can call the API";
+}
+$("f-key").addEventListener("input", keyState);
 $("f-yarn").addEventListener("input", () => { contextRange(); yarnState(); });
 
 let wantVision = true;
@@ -847,7 +854,7 @@ $("f-mtpx").addEventListener("change", schedulePlan);
 $("f-graphs").addEventListener("change", schedulePlan);
 $("f-prefix").addEventListener("change", () => { $("f-entries").disabled = !$("f-prefix").checked; $("f-entries").closest("label").classList.toggle("disabled", !$("f-prefix").checked); syncSliders(); schedulePlan(); });
 $("f-draft").addEventListener("change", draftNote);
-$("btn-key").addEventListener("click", async () => { const r = await api("/api/api_key", { method: "POST" }); $("f-key").value = r.api_key; $("f-key").type = "text"; });
+$("btn-key").addEventListener("click", async () => { const r = await api("/api/api_key", { method: "POST" }); $("f-key").value = r.api_key; $("f-key").type = "text"; keyState(); });
 $("btn-showkey").addEventListener("click", () => { $("f-key").type = $("f-key").type === "password" ? "text" : "password"; });
 
 let planSeq = 0, planRetry = null;

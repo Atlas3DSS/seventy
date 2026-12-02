@@ -91,7 +91,7 @@
         <div class="form2">
           <label>Listen on <select id="f-host"><option value="127.0.0.1">This machine only (127.0.0.1)</option><option value="0.0.0.0">The network (0.0.0.0)</option></select></label>
           <label>API port <input id="f-port" type="number" min="1" max="65535" value="8000"></label>
-          <label class="wide">API key (empty = none) <span class="row"><input id="f-key" type="password" autocomplete="off"><button id="btn-key" class="ghost" type="button">Generate</button><button id="btn-showkey" class="ghost" type="button" aria-label="Show the key">Show</button></span></label>
+          <label class="wide">API key <span id="key-state" class="state-pill">None: any program that reaches the port can call the API</span> <span class="row"><input id="f-key" type="password" autocomplete="off" placeholder="no key"><button id="btn-key" class="ghost" type="button">Generate</button><button id="btn-showkey" class="ghost" type="button" aria-label="Show the key">Show</button></span></label>
         </div>
       </div>
     </div>
