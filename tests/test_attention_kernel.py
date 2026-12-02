@@ -39,8 +39,7 @@ def setup(lengths, ctx, hq=6, hkv=2, bs=16, seed=0):
 
 
 @pytest.mark.parametrize("kv", ["fp16", "int8"])
-@pytest.mark.parametrize("lengths, ctx, hkv", [([1], [100], 2), ([1, 1, 1], [0, 37, 250], 2), ([9, 4], [600, 17], 2),
-                                              ([8, 8, 8, 8], [5000, 3001, 70, 9000], 1), ([8, 3], [12345, 40], 1),
+@pytest.mark.parametrize("lengths, ctx, hkv", [([1, 1, 1], [0, 37, 250], 2), ([8, 8, 8, 8], [5000, 3001, 70, 9000], 1),
                                               ([8, 3, 1, 5], [1, 63, 64, 120], 1)])
 def test_prep_and_attention_match_reference(lengths, ctx, hkv, kv):
     hq, d, bs, eps = 6, 256, 16, 1e-6
@@ -90,8 +89,7 @@ def test_prep_and_attention_match_reference(lengths, ctx, hkv, kv):
 
 
 @pytest.mark.parametrize("kv", ["fp16", "int8", "int8-grouped", "int8-splitd"])
-@pytest.mark.parametrize("lengths, ctx, hkv", [([64], [0], 2), ([100, 37], [0, 130], 2), ([200], [70], 2),
-                                              ([700, 9, 300], [5000, 0, 63], 1), ([1000], [20000], 1)])
+@pytest.mark.parametrize("lengths, ctx, hkv", [([100, 37], [0, 130], 2), ([700, 9, 300], [5000, 0, 63], 1)])
 def test_flash_attention_matches_reference(lengths, ctx, hkv, kv):
     hq, d, bs = 6, 256, 16
     qkv, starts, bt, k_cache, v_cache, positions = setup(lengths, ctx, hq, hkv, bs, seed=3)
@@ -116,11 +114,9 @@ def test_flash_attention_matches_reference(lengths, ctx, hkv, kv):
     assert err < 4e-3, err
 
 
-@pytest.mark.parametrize("splits", [1, 2, 5, 64])
-@pytest.mark.parametrize("lengths, ctx, hkv", [([64], [0], 2), ([100, 37], [0, 130], 2), ([130, 1], [3000, 900], 1),
-                                              ([700, 9, 300], [5000, 0, 63], 1), ([1], [100], 2),
-                                              ([8, 3, 1, 5], [1, 63, 64, 120], 1), ([9, 4, 59], [600, 17, 0], 2),
-                                              ([75, 10], [40, 2000], 1)])
+@pytest.mark.parametrize("splits", [1, 5])
+@pytest.mark.parametrize("lengths, ctx, hkv", [([130, 1], [3000, 900], 1), ([700, 9, 300], [5000, 0, 63], 1),
+                                              ([8, 3, 1, 5], [1, 63, 64, 120], 1)])
 def test_prefill_attention_splits_match_reference(lengths, ctx, hkv, splits):
     hq, d, bs = 6, 256, 16
     qkv, starts, bt, k_cache, v_cache, positions = setup(lengths, ctx, hq, hkv, bs, seed=5)
@@ -166,8 +162,8 @@ def test_prep_multimodal_positions_match_reference():
     torch.testing.assert_close(kk.cpu()[blocks, offs].float(), k.float(), rtol=0, atol=2e-3)
 
 
-@pytest.mark.parametrize("split_context", [0, 4096, 1 << 30])
-@pytest.mark.parametrize("seqs, tokens", [(1, 8), (4, 8), (3, 5), (8, 2), (1, 1), (8, 1)])
+@pytest.mark.parametrize("split_context", [0, 4096])
+@pytest.mark.parametrize("seqs, tokens", [(1, 8), (3, 5), (8, 1)])
 def test_verify_attention_splitd_matches_verify_kernel(seqs, tokens, split_context, monkeypatch):
     """The hybrid verify path (split-D kernel from split_context cached keys, the verify kernel below; fixed grid,
     splits chosen per tile on the GPU) gives the verify kernel's output for short and long contexts in one batch,

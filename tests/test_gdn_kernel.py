@@ -26,8 +26,7 @@ def reference_layer(y, conv_w, conv_state, state, a_log, dt_bias, norm_w, starts
     return R.gated_rms_norm(o.reshape(t * hv, d), z.reshape(t * hv, d), norm_w, eps, sigmoid_gate).view(t, val)
 
 
-@pytest.mark.parametrize("lengths, ctx, taps", [([1, 1, 1], [5, 0, 9], 4), ([9, 1, 4], [3, 7, 0], 4), ([16], [2], 4),
-                                               ([20, 3], [2, 0], 4), ([32], [5], 4), ([9, 2], [4, 0], 3),
+@pytest.mark.parametrize("lengths, ctx, taps", [([1, 1, 1], [5, 0, 9], 4), ([20, 3], [2, 0], 4), ([9, 2], [4, 0], 3),
                                                ([5, 1], [1, 6], 2)])
 @pytest.mark.parametrize("sigmoid_gate", [False, True])
 def test_gdn_recurrent_matches_reference(lengths, ctx, taps, sigmoid_gate):

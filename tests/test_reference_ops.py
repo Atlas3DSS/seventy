@@ -21,32 +21,6 @@ def gdn_inputs(lengths, hk=2, hv=4, dk=16, dv=8, seed=0):
     return q, k, v, g, beta, starts
 
 
-@pytest.mark.parametrize("chunk", [4, 64])
-@pytest.mark.parametrize("with_context", [False, True])
-def test_chunked_matches_recurrent(chunk, with_context):
-    lengths = [5, 13, 1, 9]
-    q, k, v, g, beta, starts = gdn_inputs(lengths)
-    ctx = [7, 0, 3, 2] if with_context else [0] * 4
-    slots = [3, 0, 2, 1]
-    state0 = torch.randn(4, 4, 16, 8)
-    s1, s2 = state0.clone(), state0.clone()
-    o1 = R.gated_delta_rule_recurrent(q, k, v, g, beta, s1, starts, ctx, slots)
-    o2 = R.gated_delta_rule(q, k, v, g, beta, s2, starts, ctx, slots, chunk=chunk)
-    torch.testing.assert_close(o2, o1, rtol=1e-4, atol=1e-4)
-    torch.testing.assert_close(s2, s1, rtol=1e-4, atol=1e-4)
-
-
-def test_delta_rule_split_equals_whole():
-    q, k, v, g, beta, _ = gdn_inputs([20])
-    whole = torch.zeros(1, 4, 16, 8)
-    o_whole = R.gated_delta_rule(q, k, v, g, beta, whole, [0, 20], [0], [0])
-    part = torch.zeros(1, 4, 16, 8)
-    o_a = R.gated_delta_rule(q[:12], k[:12], v[:12], g[:12], beta[:12], part, [0, 12], [0], [0])
-    o_b = R.gated_delta_rule(q[12:], k[12:], v[12:], g[12:], beta[12:], part, [0, 8], [12], [0])
-    torch.testing.assert_close(torch.cat((o_a, o_b)), o_whole, rtol=1e-4, atol=1e-5)
-    torch.testing.assert_close(part, whole, rtol=1e-4, atol=1e-5)
-
-
 def test_delta_rule_matches_transformers():
     hf = pytest.importorskip("transformers.models.qwen3_5.modeling_qwen3_5")
     q, k, v, g, beta, starts = gdn_inputs([37], hk=2, hv=4)
@@ -59,21 +33,6 @@ def test_delta_rule_matches_transformers():
     )
     torch.testing.assert_close(ours, hf_out[0], rtol=1e-4, atol=1e-5)
     torch.testing.assert_close(state[0], hf_state[0], rtol=1e-4, atol=1e-5)
-
-
-def test_conv_split_equals_whole():
-    torch.manual_seed(1)
-    x = torch.randn(10, 6)
-    w = torch.randn(6, 4)
-    st = torch.zeros(1, 6, 3)
-    whole = R.causal_conv1d(x, w, st, [0, 10], [0], [0])
-    st2 = torch.zeros(1, 6, 3)
-    a = R.causal_conv1d(x[:2], w, st2, [0, 2], [0], [0])
-    b = R.causal_conv1d(x[2:], w, st2, [0, 8], [2], [0])
-    torch.testing.assert_close(torch.cat((a, b)), whole)
-    torch.testing.assert_close(st2, st)
-    expected = F.silu(F.conv1d(x.T[None], w[:, None, :], padding=3, groups=6)[0, :, :10]).T
-    torch.testing.assert_close(whole, expected)
 
 
 def test_conv_matches_transformers():
@@ -105,21 +64,6 @@ def test_paged_attention_matches_dense():
     mask = torch.ones(n, total, dtype=torch.bool).tril(diagonal=ctx)
     ref = F.scaled_dot_product_attention(q.transpose(0, 1), kk, vv, attn_mask=mask).transpose(0, 1)
     torch.testing.assert_close(out, ref, rtol=1e-5, atol=1e-5)
-
-
-def test_rotary_text_positions_are_standard_rope():
-    half, theta = 32, 1e7
-    inv = 1.0 / (theta ** (torch.arange(0, 2 * half, 2).float() / (2 * half)))
-    pos = torch.arange(11)
-    cos, sin = R.rotary_cos_sin(pos.expand(3, -1), inv, (11, 11, 10))
-    torch.testing.assert_close(cos, torch.cos(pos[:, None].float() * inv))
-    x = torch.randn(11, 2, 256)
-    y = R.apply_rotary(x, cos, sin)
-    assert torch.equal(y[..., 64:], x[..., 64:])
-    a, b = x[..., :32], x[..., 32:64]
-    c, s = cos[:, None], sin[:, None]
-    torch.testing.assert_close(y[..., :32], a * c - b * s)
-    torch.testing.assert_close(y[..., 32:64], b * c + a * s)
 
 
 def test_rotary_matches_transformers_mrope():

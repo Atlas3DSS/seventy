@@ -5,22 +5,22 @@ import pytest
 from seventy import hub
 
 
-@pytest.mark.parametrize("name, ok", [
-    ("QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4", True),
-    ("incoai/Qwen3.8-27B-DFlash2", True),
-    ("owner/name_1.0", True),
-    ("name-only", False),
-    ("/abs/path", False),
-    ("./models/x", False),
-    ("a/b/c", False),
-    ("~/models", False),
-    ("owner/na..me", False),
-    ("owner/na--me", False),
-    ("owner/", False),
-    ("owner/name with space", False),
-])
-def test_is_model_id(name, ok):
-    assert hub.is_model_id(name) is ok
+def test_is_model_id():
+    cases = [
+        ("QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4", True),
+        ("incoai/Qwen3.8-27B-DFlash2", True),
+        ("owner/name_1.0", True),
+        ("name-only", False),
+        ("/abs/path", False),
+        ("./models/x", False),
+        ("a/b/c", False),
+        ("~/models", False),
+        ("owner/na..me", False),
+        ("owner/na--me", False),
+        ("owner/", False),
+        ("owner/name with space", False),
+    ]
+    assert [hub.is_model_id(name) for name, _ in cases] == [ok for _, ok in cases]
 
 
 def test_resolve_keeps_a_folder_and_does_not_call_the_hub(tmp_path, monkeypatch):

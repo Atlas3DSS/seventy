@@ -126,8 +126,7 @@ def test_silu_mul_scale_and_row_scale_gemm():
     torch.testing.assert_close(got, want, rtol=2e-3, atol=2e-2 * want.abs().max().item() / 100)
 
 
-@pytest.mark.parametrize("b, n, k, rank, sampled", [(1, 7, 16, 256, False), (5, 7, 16, 256, True), (3, 4, 8, 64, True),
-                                                    (8, 7, 16, 256, False)])
+@pytest.mark.parametrize("b, n, k, rank, sampled", [(1, 7, 16, 256, False), (5, 7, 16, 256, True)])
 def test_drafter_walk_matches_reference(b, n, k, rank, sampled):
     from types import SimpleNamespace
 

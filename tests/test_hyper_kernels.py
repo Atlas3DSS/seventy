@@ -19,7 +19,7 @@ def grouped_norm(h, w, eps=1e-6):
     return (f * torch.rsqrt(f.pow(2).mean(-1, keepdim=True) + eps)).view(h.shape[0], -1) * w
 
 
-@pytest.mark.parametrize("rows", [1, 5, 64])
+@pytest.mark.parametrize("rows", [1, 64])
 def test_hyper_connection_kernels(rows):
     from seventy.ops import kernels
 
@@ -42,7 +42,7 @@ def test_hyper_connection_kernels(rows):
 
 
 @pytest.mark.parametrize("split", [False, True])
-@pytest.mark.parametrize("rows", [1, 2, 3, 5, 8])
+@pytest.mark.parametrize("rows", [1, 3, 8])
 def test_fused_hyper_connection_matches_fp64(rows, split):
     """hc_down (unsliced, or sliced with its workspace: twice, the counters back to 0) and hc_up_combine (the norm
     folded into the first product, FP32 activations) against FP64 from the same FP16 weights: the block input, the

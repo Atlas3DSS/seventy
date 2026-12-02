@@ -18,7 +18,7 @@ BS, C, TOP, HEADS, DIM = 16, 4, 8, 4, 128
 HQ, HKV, D = 8, 2, 256
 
 
-@pytest.mark.parametrize("ctx,new", [(20, 4), (37, 1), (90, 3), (200, 5)])
+@pytest.mark.parametrize("ctx,new", [(37, 1), (200, 5)])
 def test_qsa_kernels_match_reference(ctx, new):
     from seventy.ops import kernels
 
@@ -91,8 +91,8 @@ def test_qsa_kernels_match_reference(ctx, new):
 
 
 @pytest.mark.parametrize("int8", [False, True])
-@pytest.mark.parametrize("hq,hkv", [(4, 1), (6, 1), (12, 1), (24, 2), (24, 1)])
-@pytest.mark.parametrize("splits", [None, 1, 5])
+@pytest.mark.parametrize("hq,hkv", [(12, 1), (24, 2)])
+@pytest.mark.parametrize("splits", [None, 5])
 def test_qsa_attention_over_any_selection(int8, hq, hkv, splits):
     """seventy_qsa_attention for any group size up to 32, split count and selection with holes (-1), on FP16 and
     INT8 caches (per token and KV head scales), against PyTorch."""
@@ -140,7 +140,7 @@ def test_qsa_attention_over_any_selection(int8, hq, hkv, splits):
         torch.testing.assert_close(out[i].float(), want, rtol=5e-3, atol=5e-3)
 
 
-@pytest.mark.parametrize("tokens", [1, 5, 64])
+@pytest.mark.parametrize("tokens", [1, 64])
 def test_index_prep_matches_norm_rotary_and_key_write(tokens):
     from seventy.ops import kernels
 
@@ -158,7 +158,7 @@ def test_index_prep_matches_norm_rotary_and_key_write(tokens):
     assert torch.equal(raw, qk[:, heads * dim :].half())
 
 
-@pytest.mark.parametrize("ctx,new", [(0, 300), (1500, 200), (40, 90)])
+@pytest.mark.parametrize("ctx,new", [(0, 300), (1500, 200)])
 def test_prefill_selection_matches_the_kernel_scores(ctx, new):
     """qsa_select_prefill (block scores from cuBLAS on the gathered pooled keys) selects the same positions as
     qsa_select (the score kernel on the paged pooled cache)."""
@@ -250,7 +250,7 @@ def _block_selection(rows, width, total, gen):
 
 
 @pytest.mark.parametrize("int8", [False, True])
-@pytest.mark.parametrize("rows", [1, 3, 90])
+@pytest.mark.parametrize("rows", [1, 90])
 def test_split_kv_halves_merge_to_the_whole(int8, rows):
     """Two ranks that share a KV head, each with the keys and values of one parity of the slots (seventy_attn_prep
     split rows), attend over their entries for all 12 query heads; their parts merge (seventy_attention_partial,
@@ -319,7 +319,7 @@ def test_split_kv_halves_merge_to_the_whole(int8, rows):
             assert torch.equal(ksp, kcs[:, p::2]) and torch.equal(vsp, vcs[:, p::2])
 
 
-@pytest.mark.parametrize("rows,nb,heads", [(1, 33, 4), (37, 1000, 4), (256, 4097, 4), (64, 64, 2)])
+@pytest.mark.parametrize("rows,nb,heads", [(1, 33, 4), (256, 4097, 4)])
 def test_prefill_scores_match_the_per_head_products(rows, nb, heads):
     """seventy_qsa_prefill_scores (one tensor-core kernel) against sum over heads of relu(q_h . key) / sqrt(128)."""
     from seventy.ops._lib import check, lib

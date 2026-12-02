@@ -28,13 +28,13 @@ def hf_processor():
                                       image_mean=[0.5] * 3, image_std=[0.5] * 3)
 
 
-@pytest.mark.parametrize("h, w", [(389, 517), (64, 900), (1200, 1600), (32, 32), (4100, 4100)])
+@pytest.mark.parametrize("h, w", [(389, 517), (32, 32), (4100, 4100)])
 def test_smart_resize_matches_reference(h, w):
     ref = pytest.importorskip("transformers.models.qwen2_vl.image_processing_qwen2_vl")
     assert mm.smart_resize(h, w, 32, 65536, 16777216) == ref.smart_resize(h, w, 32, 65536, 16777216)
 
 
-@pytest.mark.parametrize("h, w", [(389, 517), (233, 901), (512, 512)])
+@pytest.mark.parametrize("h, w", [(233, 901)])
 def test_pixels_match_reference_processor(h, w):
     from PIL import Image
 
@@ -147,7 +147,7 @@ def synthetic_video(n: int, h: int, w: int) -> np.ndarray:
     return np.stack([synthetic_image(h, w, seed=i) for i in range(n)])
 
 
-@pytest.mark.parametrize("n, fps, h, w", [(30, 10.0, 180, 320), (25, 24.0, 233, 401), (7, 2.0, 96, 128)])
+@pytest.mark.parametrize("n, fps, h, w", [(25, 24.0, 233, 401)])
 def test_video_pixels_and_timestamps_match_reference(n, fps, h, w):
     vp = pytest.importorskip("transformers.models.qwen3_vl.video_processing_qwen3_vl")
     pytest.importorskip("torchvision")

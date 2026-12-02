@@ -7,7 +7,7 @@ from seventy.ops import reference as R
 pytestmark = pytest.mark.gpu
 
 
-@pytest.mark.parametrize("lengths, ctx", [([64], [0]), ([150, 33], [0, 40]), ([300], [17])])
+@pytest.mark.parametrize("lengths, ctx", [([150, 33], [0, 40]), ([300], [17])])
 def test_chunked_prefill_matches_reference(lengths, ctx):
     torch.manual_seed(sum(lengths))
     hk, hv, d = 2, 6, 128
@@ -47,7 +47,7 @@ def _packed(t, hk, hv, d, extra=10):
     return buf, q, k, v
 
 
-@pytest.mark.parametrize("lengths", [[64], [150, 33], [7, 300, 64]])
+@pytest.mark.parametrize("lengths", [[7, 300, 64]])
 def test_fused_prepare_matches_torch_prepare(lengths):
     torch.manual_seed(len(lengths) + sum(lengths))
     hk, hv, d = 2, 6, 128

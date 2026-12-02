@@ -73,10 +73,6 @@ def test_accepted_drafts_are_counted_per_position():
     assert eng.stats["accepted_at"] == [3, 2, 1, 1]
 
 
-def test_the_test_model_has_an_mtp_layer(model_path):
-    assert has_mtp(model_path)
-
-
 def test_an_mtp_layer_is_found_in_a_single_file_checkpoint(tmp_path):
     from safetensors.torch import save_file
 

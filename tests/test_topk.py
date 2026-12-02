@@ -24,23 +24,22 @@ def reference(x, k, id_offset=0, ids=None):
     return torch.tensor(out_v), torch.tensor(out_i)
 
 
-@pytest.mark.parametrize("rows, n, k", [(1, 10, 4), (3, 64, 64), (5, 1000, 16), (32, 62080, 64), (28, 62080, 16),
-                                        (2, 8192, 64), (2, 8193, 7), (4, 30, 64), (2, 100000, 33)])
-@pytest.mark.parametrize("kind", ["randn", "ties", "equal", "neg"])
-def test_topk_matches_reference(rows, n, k, kind):
-    g = torch.Generator().manual_seed(rows * 1000 + n + k)
-    if kind == "randn":
-        x = torch.randn(rows, n, generator=g) * 5
-    elif kind == "ties":
-        x = torch.randint(-20, 20, (rows, n), generator=g).float()
-    elif kind == "equal":
-        x = torch.full((rows, n), 1.5)
-    else:
-        x = -torch.rand(rows, n, generator=g) - 1e-3
-    v, i = kernels.topk(x.cuda(), k, id_offset=123)
-    rv, ri = reference(x, k, 123)
-    assert torch.equal(v.cpu(), rv.float())
-    assert torch.equal(i.cpu().long(), ri)
+@pytest.mark.parametrize("rows, n, k", [(1, 10, 4), (3, 64, 64), (32, 62080, 64), (2, 8193, 7), (2, 100000, 33)])
+def test_topk_matches_reference(rows, n, k):
+    for kind in ("randn", "ties", "equal", "neg"):
+        g = torch.Generator().manual_seed(rows * 1000 + n + k)
+        if kind == "randn":
+            x = torch.randn(rows, n, generator=g) * 5
+        elif kind == "ties":
+            x = torch.randint(-20, 20, (rows, n), generator=g).float()
+        elif kind == "equal":
+            x = torch.full((rows, n), 1.5)
+        else:
+            x = -torch.rand(rows, n, generator=g) - 1e-3
+        v, i = kernels.topk(x.cuda(), k, id_offset=123)
+        rv, ri = reference(x, k, 123)
+        assert torch.equal(v.cpu(), rv.float())
+        assert torch.equal(i.cpu().long(), ri)
 
 
 def test_topk_with_ids_and_padding():

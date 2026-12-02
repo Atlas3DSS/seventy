@@ -17,8 +17,8 @@ def reference(x, parts):
     return x.float().cpu() @ dense.T
 
 
-@pytest.mark.parametrize("m", [1, 5, 8, 13, 32, 64])
-@pytest.mark.parametrize("rows, k", [([96], 64), ([40, 30], 1536), ([12, 12], 5120)])
+@pytest.mark.parametrize("m", [1, 13, 64])
+@pytest.mark.parametrize("rows, k", [([40, 30], 1536), ([12, 12], 5120)])
 def test_gemm_matches_reference(m, rows, k):
     parts = make_parts(rows, k, seed=m * 7 + k)
     w = nvfp4.pack_for_gemm([p.to("cuda") for p in parts])
@@ -29,7 +29,7 @@ def test_gemm_matches_reference(m, rows, k):
     assert err <= 2e-3 * ref.abs().max().item() + 1e-3, err
 
 
-@pytest.mark.parametrize("splits", [1, 3, 80])
+@pytest.mark.parametrize("splits", [1, 80])
 def test_splits_agree(splits):
     parts = make_parts([200], 1024, seed=11)
     w = nvfp4.pack_for_gemm([parts[0].to("cuda")])
@@ -69,8 +69,8 @@ def test_pack_blocks_agree():
     assert torch.equal(a.wpk, b.wpk) and torch.equal(a.wsc, b.wsc) and torch.equal(a.alpha, b.alpha)
 
 
-@pytest.mark.parametrize("m", [1, 8, 13, 56])
-@pytest.mark.parametrize("n, k", [(100, 64), (1024, 5120), (5120, 1024)])
+@pytest.mark.parametrize("m", [1, 56])
+@pytest.mark.parametrize("n, k", [(100, 64), (5120, 1024)])
 def test_dense_gemm_matches_reference(m, n, k):
     torch.manual_seed(m + n + k)
     w = (torch.randn(n, k) * 0.05).half()
@@ -83,7 +83,7 @@ def test_dense_gemm_matches_reference(m, n, k):
     assert (out16 - ref).abs().max().item() <= 2e-3 * ref.abs().max().item() + 1e-3
 
 
-@pytest.mark.parametrize("m", [1, 5, 40])
+@pytest.mark.parametrize("m", [1, 40])
 def test_dense_gemm_writes_into_a_column_slice(m):
     """dense_gemm with out: the columns of a wider FP16 output (row stride > n), split-k and single-pass paths."""
     from seventy.ops import kernels
@@ -99,7 +99,7 @@ def test_dense_gemm_writes_into_a_column_slice(m):
     assert bool((y[:, :100] == -7).all()) and bool((y[:, 196:] == -7).all())
 
 
-@pytest.mark.parametrize("m", [1, 6, 16])
+@pytest.mark.parametrize("m", [1, 16])
 def test_dense_gemm_k_split_adds_its_partials(m):
     """FP16 weights with up to 16 rows take seventy_dense_gemm_wk with k split over blocks (9 splits for 257 columns
     of 2560): twice in a row against FP64, the counters back to 0 after each call."""

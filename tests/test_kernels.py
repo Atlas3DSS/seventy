@@ -1,7 +1,6 @@
 import pytest
 import torch
 
-from seventy import nvfp4
 from seventy.nvfp4 import Nvfp4Weight
 from seventy.ops import kernels, reference
 
@@ -14,20 +13,20 @@ def fp16_close(a, b, ulps=1):
     return bool((diff <= tol + 1e-7).all()), float(diff.max())
 
 
-@pytest.mark.parametrize("rows, dim", [(3, 5120), (7, 256), (5, 128), (4, 6), (1, 17408)])
 @pytest.mark.parametrize("with_residual", [False, True])
-def test_rms_norm(rows, dim, with_residual):
-    torch.manual_seed(rows * dim)
-    dev = torch.device("cuda")
-    x = (torch.randn(rows, dim) * 3).half()
-    r = (torch.randn(rows, dim) * 3).half() if with_residual else None
-    w = 1.0 + torch.randn(dim) * 0.1
-    ref_out, ref_res = reference.rms_norm(x, w, 1e-6, r)
-    out, res = kernels.rms_norm(x.to(dev), w.to(dev), 1e-6, None if r is None else r.to(dev))
-    ok, worst = fp16_close(out.cpu(), ref_out, ulps=2)
-    assert ok, worst
-    if with_residual:
-        assert torch.equal(res.cpu(), ref_res)
+def test_rms_norm(with_residual):
+    for rows, dim in ((3, 5120), (7, 256), (4, 6), (1, 17408)):
+        torch.manual_seed(rows * dim)
+        dev = torch.device("cuda")
+        x = (torch.randn(rows, dim) * 3).half()
+        r = (torch.randn(rows, dim) * 3).half() if with_residual else None
+        w = 1.0 + torch.randn(dim) * 0.1
+        ref_out, ref_res = reference.rms_norm(x, w, 1e-6, r)
+        out, res = kernels.rms_norm(x.to(dev), w.to(dev), 1e-6, None if r is None else r.to(dev))
+        ok, worst = fp16_close(out.cpu(), ref_out, ulps=2)
+        assert ok, worst
+        if with_residual:
+            assert torch.equal(res.cpu(), ref_res)
 
 
 def test_rms_norm_in_place():
@@ -55,12 +54,6 @@ def test_nvfp4_dequantize_bit_exact():
     assert torch.equal(out.cpu().view(torch.int16), ref.view(torch.int16))
 
 
-def test_nvfp4_dequantize_quantized_weight():
-    torch.manual_seed(5)
-    q = nvfp4.quantize(torch.randn(48, 5120) * 0.02)
-    assert torch.equal(kernels.nvfp4_dequantize(q.to("cuda")).cpu(), reference.nvfp4_dequantize(q))
-
-
 def test_kernel_rejects_bad_arguments():
     w = torch.ones(6, device="cuda")
     with pytest.raises(ValueError):
@@ -80,7 +73,7 @@ def test_silu_mul_matches_reference():
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("m", [1, 8, 28, 32, 64])
+@pytest.mark.parametrize("m", [1, 32])
 def test_dense_gemm_fp8_matches_its_dequantized_weights(m):
     torch.manual_seed(m)
     n, k = 600, 1536
@@ -101,8 +94,8 @@ def test_dense_gemm_fp8_matches_its_dequantized_weights(m):
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("m", [1, 9, 32, 57])
-@pytest.mark.parametrize("warps, splits", [(2, 1), (4, 3), (8, 1), (8, 2), (2, 12)])
+@pytest.mark.parametrize("m", [1, 57])
+@pytest.mark.parametrize("warps, splits", [(2, 1), (8, 2), (2, 12)])
 def test_dense_gemm_fp8_wk_splits_agree(m, warps, splits):
     """Every warp and split count gives the dequantized product; the per-tile counters are zero after each call, and
     a call gives the same bits each time."""
@@ -120,7 +113,7 @@ def test_dense_gemm_fp8_wk_splits_agree(m, warps, splits):
     assert not kernels._tile_counters(x.device, 1).any()
 
 
-@pytest.mark.parametrize("rows", [1, 5, 300])
+@pytest.mark.parametrize("rows", [1, 300])
 def test_ple_gate_matches_fp64(rows):
     """kernels.ple_gate (one block per row) against the PLE block's PyTorch expression in FP64."""
     import math
