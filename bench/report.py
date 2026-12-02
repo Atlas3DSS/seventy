@@ -151,7 +151,8 @@ def chart(kind: str, run: dict, prev: dict | None, theme: str, width: int, heigh
     lighter = f"Lighter lines: {prev['name']}" if prev and not narrow else ""
     row_end = left + sum(24 + 7.4 * len(n) + 18 for n in names)
     wrap = bool(lighter) and bool(names) and row_end + 24 + 7.4 * len(lighter) > width - right
-    name = f"seventy {run['name']}" + (f" ({run['note']})" if run.get("note") else "")
+    label = ", ".join(x for x in (run.get("note"), run.get("setup", {}).get("power_limit")) if x)
+    name = f"seventy {run['name']}" + (f" ({label})" if label else "")
     stacked = titled and (left - 34) + 10.6 * len(CHARTS[kind][0]) + 24 + 7.0 * len(name) > width - right
     top = (104 if titled else 44) + (20 if wrap else 0) + (22 if stacked else 0)
     pw, ph = width - left - right, height - top - bottom
