@@ -1,8 +1,10 @@
 """The sequence-parallel prefill of Qwen4-Exp on 4 GPUs (Qwen4ExpTextModel._forward_sp: the streams split by rows
 over the ranks) against the replicated path, on the first 4 layers of a real checkpoint (flash_next_path: Gated
 DeltaNet layers, the PLE layer, a QSA attention layer, the experts; with the KV split of 4 GPUs). Sequence A
-prefills 1500 tokens with the split, sequence B the same tokens without it; the last row's logits must agree, and
-so must four decode steps after it (the caches, the Gated DeltaNet and PLE states of both prefills)."""
+prefills 1500 tokens with the split, sequence B the same tokens without it. Each layer's streams must agree in every
+row to 0.05; the last row's logits, and those of four decode steps after it (the caches, the Gated DeltaNet and PLE
+states of both prefills), must pick the same token and agree to 0.5: the head and the QSA layer's choice of key
+blocks (a discrete top-k) turn stream differences of 0.0002 (median) to 0.02 into logit differences of up to 0.4."""
 
 import pytest
 import torch
@@ -37,19 +39,23 @@ def run_rank(rank, port, path, queue):
     cont = torch.randint(1000, 60000, (4,), generator=g).tolist()
     tables = [list(range(0, 120)), list(range(120, 240))]
 
-    def run(slot, tokens, start):
+    def run(slot, tokens, start, capture=()):
         step = StepInput.build([SequenceChunk(tokens, start, tables[slot], slot, logits="last")], 16, dev)
-        return model.forward(step, cache)[0].float()[-1]
+        logits, captured = model.forward(step, cache, capture=capture)
+        return logits.float()[-1], captured
 
+    layers = (0, 1, 2, 3)
     qwen4_exp.SP_ROWS = 256
-    a = [run(0, prompt, 0)]
+    first_a, streams_a = run(0, prompt, 0, layers)
     qwen4_exp.SP_ROWS = 0
-    b = [run(1, prompt, 0)]
+    first_b, streams_b = run(1, prompt, 0, layers)
+    streams = max((streams_a[i].float() - streams_b[i].float()).abs().max().item() for i in layers)
+    a, b = [first_a], [first_b]
     for i in range(4):
-        a.append(run(0, [cont[i]], len(prompt) + i))
-        b.append(run(1, [cont[i]], len(prompt) + i))
+        a.append(run(0, [cont[i]], len(prompt) + i)[0])
+        b.append(run(1, [cont[i]], len(prompt) + i)[0])
     torch.cuda.synchronize()
-    queue.put((rank, [((x - y).abs().max().item(), int(x.argmax()), int(y.argmax())) for x, y in zip(a, b)]))
+    queue.put((rank, (streams, [((x - y).abs().max().item(), int(x.argmax()), int(y.argmax())) for x, y in zip(a, b)])))
     distributed.shutdown()
 
 
@@ -65,5 +71,7 @@ def test_sequence_parallel_prefill_matches_the_replicated_path(flash_next_path):
     results = dict(queue.get(timeout=900) for _ in range(4))
     for p in procs:
         p.join(timeout=60)
-    for diff, top_a, top_b in results[0]:
-        assert top_a == top_b and diff < 0.05, results[0]
+    streams, logits = results[0]
+    assert streams < 0.05, results[0]
+    for diff, top_a, top_b in logits:
+        assert top_a == top_b and diff < 0.5, results[0]
