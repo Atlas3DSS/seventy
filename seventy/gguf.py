@@ -8,8 +8,8 @@ is a sequence of T's blocks along its first dimension (ne0), row after row.
 The block formats and their dequantization follow ggml (ggml/src/ggml-quants.c and ggml-common.h of llama.cpp, MIT
 License, Copyright (c) 2023-2026 The ggml authors), vectorized over the blocks with NumPy: F32, F16, BF16, Q4_0,
 Q4_1, Q5_0, Q5_1, Q8_0, Q2_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
-IQ4_NL and IQ4_XS. The lookup tables of the
-i-quants are in seventy/gguf_tables.py.
+IQ4_NL, IQ4_XS and MXFP4. The lookup tables of the i-quants and the E2M1 values of MXFP4 are in
+seventy/gguf_tables.py.
 """
 
 from __future__ import annotations
@@ -27,14 +27,15 @@ from . import gguf_tables as tables
 TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 10: "Q2_K", 11: "Q3_K",
               12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 16: "IQ2_XXS", 19: "IQ1_S", 29: "IQ1_M",
               17: "IQ2_XS", 18: "IQ3_XXS", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 30: "BF16",
-              42: "Q2_0"}
+              39: "MXFP4", 42: "Q2_0"}
 """The GGML types this module reads, by type id."""
 
 BLOCKS = {"F32": (1, 4), "F16": (1, 2), "BF16": (1, 2), "Q4_0": (32, 18), "Q8_0": (32, 34), "Q2_0": (64, 18),
           "Q4_1": (32, 20), "Q5_0": (32, 22), "Q5_1": (32, 24), "Q2_K": (256, 84), "Q3_K": (256, 110),
           "IQ1_S": (256, 50), "IQ1_M": (256, 56),
           "Q4_K": (256, 144), "Q5_K": (256, 176), "Q6_K": (256, 210), "IQ2_XXS": (256, 66), "IQ2_XS": (256, 74),
-          "IQ2_S": (256, 82), "IQ3_XXS": (256, 98), "IQ3_S": (256, 110), "IQ4_NL": (32, 18), "IQ4_XS": (256, 136)}
+          "IQ2_S": (256, 82), "IQ3_XXS": (256, 98), "IQ3_S": (256, 110), "IQ4_NL": (32, 18), "IQ4_XS": (256, 136),
+          "MXFP4": (32, 17)}
 """(values, bytes) of one block of each type."""
 
 _VALUE_TYPES = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
@@ -281,6 +282,7 @@ _IQ3S = _grid_bytes(tables.IQ3S_GRID, 4).astype(np.float32)
 _IQ1S = np.array(tables.IQ1S_GRID, dtype="<u8").view(np.int8).reshape(-1, 8).astype(np.float32)
 _KSIGNS = np.array(tables.KSIGNS_IQ2XS, dtype=np.uint8)
 _KVALUES = np.array(tables.KVALUES_IQ4NL, dtype=np.float32)
+_MXFP4 = np.array(tables.KVALUES_MXFP4, dtype=np.float32)
 _BITS8 = np.array(tables.KMASK_IQ2XS, dtype=np.uint8)
 
 
@@ -372,6 +374,10 @@ def _blocks(kind: str, b: np.ndarray) -> np.ndarray:
     if kind == "IQ4_NL":
         q = b[:, 2:]
         return _f16(b[:, 0:2])[:, None] * _KVALUES[np.concatenate((q & 0xF, q >> 4), axis=1)]
+    if kind == "MXFP4":
+        q = b[:, 1:]
+        d = np.ldexp(np.float32(1.0), b[:, 0].astype(np.int32) - 128).astype(np.float32)
+        return d[:, None] * _MXFP4[np.concatenate((q & 0xF, q >> 4), axis=1)]
     if kind == "IQ4_XS":
         d = _f16(b[:, 0:2])
         sh = b[:, 2:4].copy().view("<u2")[:, 0].astype(np.int32)

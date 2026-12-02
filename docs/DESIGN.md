@@ -9,7 +9,7 @@ that pair. This document is the reference for the code layout, the numerics and 
 | Area | What seventy does |
 |---|---|
 | Architecture | `Qwen3_5ForConditionalGeneration` (`model_type: qwen3_5`): Qwen3.8-27B and dense Qwen3.5 models. Gated DeltaNet layers plus gated full-attention layers, and the vision tower. Also the mixture-of-experts architectures `Qwen3_5MoeForConditionalGeneration` (Qwen3.6-35B-A3B) and `Qwen4ExpForConditionalGeneration` (Qwen3.8 Flash-Next), see [MOE.md](MOE.md). |
-| Weights | NVFP4 (`compressed-tensors` `nvfp4-pack-quantized` and ModelOpt, used weight-only), FP8 and MXFP8 (ModelOpt), BF16 and FP16 (computed in FP16), and GGUF files in 20 block formats. |
+| Weights | NVFP4 (`compressed-tensors` `nvfp4-pack-quantized` and ModelOpt, used weight-only), FP8 and MXFP8 (ModelOpt), BF16 and FP16 (computed in FP16), and GGUF files in 21 block formats. |
 | Speculative decoding | DFlash2 drafters (`DFlash2DraftModel`), or the MTP layer of the model (`--draft-model mtp`). |
 | GPUs | V100 16 GB and 32 GB; 1, 2, 3 or 4 GPUs in tensor parallel; any set of GPU ids; NVLink or PCIe. Without peer-to-peer access between all GPUs, every all-reduce uses NCCL. The engine also checks at start that peer writes arrive: if they do not on a host that reports peer access, every all-reduce uses NCCL without peer-to-peer transfers. The waits of the peer-to-peer all-reduce end after 30 s: the engine then stops with an error instead of a hang. |
 | API | OpenAI-compatible HTTP: chat completions (streaming, tools, thinking on or off, images and videos), completions with logprobs and prompt logprobs, tokenize, models, Prometheus metrics. |

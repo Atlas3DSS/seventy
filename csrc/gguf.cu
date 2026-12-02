@@ -28,6 +28,11 @@ namespace {
 
 using namespace gguf;
 
+/* An E8M0 scale byte e as 2^(e - 128) (ggml's GGML_E8M0_TO_FP32_HALF): exact, subnormal for e < 2. */
+__device__ __forceinline__ float e8m0_half(uint8_t e) {
+  return __uint_as_float(e < 2 ? 0x00200000u << e : static_cast<uint32_t>(e - 1) << 23);
+}
+
 __device__ __forceinline__ float half_at(const uint8_t *p) {
   const uint16_t u = static_cast<uint16_t>(p[0]) | static_cast<uint16_t>(p[1]) << 8;
   return __half2float(__ushort_as_half(u));
@@ -179,6 +184,19 @@ struct IQ4_NL {
     const int shift = (g >> 1) * 4;
 #pragma unroll
     for (int t = 0; t < 8; ++t) v[t] = d * static_cast<float>(kValuesIq4nl[(q[t] >> shift) & 15]);
+  }
+};
+
+/* MXFP4: 32 values in 17 bytes (an E8M0 scale e, 16 bytes of 4-bit E2M1 codes: values 0 .. 15 the low halves,
+   16 .. 31 the high halves); a value is kValuesMxfp4[code] * 2^(e - 128). */
+struct MXFP4 {
+  static constexpr int kValues = 32, kBytes = 17;
+  static __device__ __forceinline__ void group(const uint8_t *b, int g, float (&v)[8]) {
+    const float d = e8m0_half(b[0]);
+    const uint8_t *q = b + 1 + 8 * (g & 1);
+    const int shift = (g >> 1) * 4;
+#pragma unroll
+    for (int t = 0; t < 8; ++t) v[t] = d * static_cast<float>(kValuesMxfp4[(q[t] >> shift) & 15]);
   }
 };
 
@@ -446,6 +464,7 @@ int dispatch(int type, F &&f) {
     case 21: f(IQ3_S{}); return SEVENTY_OK;
     case 22: f(IQ2_S{}); return SEVENTY_OK;
     case 23: f(IQ4_XS{}); return SEVENTY_OK;
+    case 39: f(MXFP4{}); return SEVENTY_OK;
     case 42: f(Q2_0{}); return SEVENTY_OK;
     default: return SEVENTY_ERR_INVALID_ARGUMENT;
   }

@@ -31,7 +31,7 @@ Create the environment and install the release:
 ```bash
 uv venv --python 3.12 ~/seventy-env &&
 uv pip install --python ~/seventy-env --torch-backend=cu129 \
-  "seventy @ https://github.com/Ruleryak/seventy/releases/download/v1.4.1/seventy-1.4.1-py3-none-manylinux_2_28_x86_64.whl"
+  "seventy @ https://github.com/Ruleryak/seventy/releases/download/v1.4.2/seventy-1.4.2-py3-none-manylinux_2_28_x86_64.whl"
 ```
 
 All examples use the executables inside `~/seventy-env`, so you do not need to activate the environment or change your system Python.
@@ -43,7 +43,7 @@ Use this instead of the uv installation method:
 ```bash
 python3.12 -m venv ~/seventy-env &&
 ~/seventy-env/bin/python -m pip install \
-  "seventy @ https://github.com/Ruleryak/seventy/releases/download/v1.4.1/seventy-1.4.1-py3-none-manylinux_2_28_x86_64.whl" \
+  "seventy @ https://github.com/Ruleryak/seventy/releases/download/v1.4.2/seventy-1.4.2-py3-none-manylinux_2_28_x86_64.whl" \
   --extra-index-url https://download.pytorch.org/whl/cu129
 ```
 
@@ -55,7 +55,7 @@ python3.12 -m venv ~/seventy-env &&
 
 This reports the GPUs, NVIDIA driver, and kernel library. Resolve any reported compatibility or loading errors before starting the engine.
 
-The commands above install version **1.4.1**, with the versions of PyTorch and the other libraries that were tested with it. Running the install command again does not select a newer seventy release; use the wheel URL from the release you want to install.
+The commands above install version **1.4.2**, with the versions of PyTorch and the other libraries that were tested with it. Running the install command again does not select a newer seventy release; use the wheel URL from the release you want to install.
 
 ## Start with the control panel
 
@@ -293,7 +293,7 @@ seventy reads the GGUF files of llama.cpp for three Qwen architectures: `qwen35`
 models), `qwen35moe` (Qwen3.6-35B-A3B) and `qwen4exp` (Qwen3.8 Flash-Next, also with some of its
 experts pruned, for example `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF`). It reads the block formats Q4_0,
 Q4_1, Q5_0, Q5_1, Q8_0, Q2_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
-IQ4_NL and IQ4_XS, and F32, F16 and BF16.
+IQ4_NL, IQ4_XS and MXFP4 (the `MXFP4_MOE` variants), and F32, F16 and BF16.
 
 - The routed experts, the projections and the output head stay in their GGUF blocks on the GPUs, so the weights
   take about the size of the files. A block-quantized embedding table stays in page-locked host memory: a step reads
@@ -301,7 +301,7 @@ IQ4_NL and IQ4_XS, and F32, F16 and BF16.
   memory, as for NVFP4 experts.
 - Decoding multiplies the weights in their blocks with the FP16 activations on the tensor cores, with FP32 sums. The
   results are exact (the same as the product of the dequantized weights) for Q8_0, Q2_0, Q4_K, Q5_K, Q6_K, IQ2_S,
-  IQ3_XXS, IQ3_S, IQ4_NL and IQ4_XS. The other formats use llama.cpp's 4-way int8 dot product, as all formats do
+  IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS and MXFP4. The other formats use llama.cpp's 4-way int8 dot product, as all formats do
   with `--gguf-int8`. In prompts, the experts of the exact formats use a tiled kernel of the same kind, and the
   other weights are dequantized to FP16 for cuBLAS.
 - `--draft-model mtp` uses the MTP layer of the model file when it has one (for example unsloth's 27B files and

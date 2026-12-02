@@ -55,6 +55,7 @@ SEVENTY_MMVQ(21, block_iq3_s, QK_K, QI3_S, VDR_IQ3_S_Q8_1_MMVQ, vec_dot_iq3_s_q8
 SEVENTY_MMVQ(22, block_iq2_s, QK_K, QI2_S, VDR_IQ2_S_Q8_1_MMVQ, vec_dot_iq2_s_q8_1)
 SEVENTY_MMVQ(23, block_iq4_xs, QK_K, QI4_XS, VDR_IQ4_XS_Q8_1_MMVQ, vec_dot_iq4_xs_q8_1)
 SEVENTY_MMVQ(29, block_iq1_m, QK_K, QI1_M, 1, vec_dot_iq1_m_q8_1)
+SEVENTY_MMVQ(39, block_mxfp4, QK_MXFP4, QI_MXFP4, VDR_MXFP4_Q8_1_MMVQ, vec_dot_mxfp4_q8_1)
 SEVENTY_MMVQ(42, block_q2_0, QK2_0, QI2_0, VDR_Q2_0_Q8_1_MMVQ, vec_dot_q2_0_q8_1)
 
 #undef SEVENTY_MMVQ
@@ -81,6 +82,7 @@ int mmvq_dispatch(int type, F &&f) {
     case 22: f(Mmvq<22>{}); return SEVENTY_OK;
     case 23: f(Mmvq<23>{}); return SEVENTY_OK;
     case 29: f(Mmvq<29>{}); return SEVENTY_OK;
+    case 39: f(Mmvq<39>{}); return SEVENTY_OK;
     case 42: f(Mmvq<42>{}); return SEVENTY_OK;
     default: return SEVENTY_ERR_INVALID_ARGUMENT;
   }

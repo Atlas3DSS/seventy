@@ -357,10 +357,10 @@ RECOMMENDED = (
      "variant": None, "size": 20.6e9, "needs": "1 GPU of 32 GB, or 2 or more",
      "about": "NVFP4 weights trained for 4-bit (quantization-aware), images and video, with the DFlash2 drafter"},
     {"key": "35b-a3b", "flavor": "Qwen3.6-35B-A3B", "kind": "mixture of experts, 3B active",
-     "repo": "empero-ai/Qwen3.8-35B-A3B-Distill-GGUF", "variant": "Q4_K_M", "size": 22.6e9,
-     "needs": "1 GPU of 32 GB, or 2 or more",
-     "about": "Qwen3.6-35B-A3B distilled from Qwen3.8 (so the repository name says 3.8): GGUF Q4_K_M with its MTP "
-              "layer, with its vision projector (images and video)"},
+     "repo": "nvidia/Qwen3.6-35B-A3B-NVFP4", "variant": None, "size": 23.5e9,
+     "needs": "1 GPU of 32 GB, or 2 or more (two 16 GB GPUs: without the vision tower, or 2 streams)",
+     "about": "nvidia's NVFP4 of Qwen3.6-35B-A3B (experts and output head NVFP4, attention FP8), images and video, "
+              "MTP layer"},
     {"key": "flash-next", "flavor": "Qwen3.8 Flash-Next", "kind": "mixture of experts, 512 experts",
      "repo": "nvidia/Qwen3.8-Flash-Next-FP4-Local", "variant": None, "size": 102.3e9,
      "needs": "4 GPUs of 32 GB, or 3 or 16 GB GPUs with experts in host memory",
@@ -376,7 +376,11 @@ RECOMMENDED = (
 RECOMMENDED_DRAFTERS = (
     {"key": "dflash2-27b", "flavor": "DFlash2 drafter", "kind": "for Qwen3.8-27B", "repo": "incoai/Qwen3.8-27B-DFlash2",
      "variant": None, "size": 3.8e9, "needs": "its 3.8 GB of weights are split over the GPUs",
-     "about": "the fastest drafter for one stream and for agent work with long prompts"},
+     "about": "drafts a block of tokens at a time; on 4 GPUs about as fast as the MTP layer of the model"},
+    {"key": "dflash2-35b-a3b", "flavor": "DFlash2 drafter", "kind": "for Qwen3.6-35B-A3B",
+     "repo": "incoai/Qwen3.6-35B-A3B-DFlash2", "variant": None, "size": 1.1e9,
+     "needs": "its 1.1 GB of weights are split over the GPUs",
+     "about": "drafts a block of tokens at a time; on 4 GPUs about as fast as the MTP layer of the model"},
 )
 
 

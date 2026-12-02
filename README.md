@@ -4,7 +4,7 @@ seventy is an inference engine for Qwen models on NVIDIA V100 (sm_70) GPUs: the 
 Qwen3.6-35B-A3B mixture of experts and Qwen3.8 Flash-Next. It serves an OpenAI-compatible API and has a control panel
 in the browser.
 
-**Status:** version 1.4.1. The tests ran on 4 Tesla V100-SXM2-32GB GPUs with NVLink. The release notes give the other
+**Status:** version 1.4.2. The tests ran on 4 Tesla V100-SXM2-32GB GPUs with NVLink. The release notes give the other
 systems that the release was tested on.
 
 - The design is in [docs/DESIGN.md](docs/DESIGN.md).
@@ -21,7 +21,7 @@ seventy serves three Qwen architectures:
   images and videos).
 
 It reads NVFP4 weights (compressed-tensors and ModelOpt), FP8 weights (ModelOpt), BF16 and FP16 weights, and the GGUF
-files of llama.cpp in 20 block formats ([GGUF checkpoints](docs/ADVANCED.md#gguf-checkpoints)). A DFlash2 drafter, or
+files of llama.cpp in 21 block formats ([GGUF checkpoints](docs/ADVANCED.md#gguf-checkpoints)). A DFlash2 drafter, or
 the MTP layer of the model, makes decoding faster (speculative decoding). [docs/MOE.md](docs/MOE.md) describes the
 mixture-of-experts models, with expert offload to host memory.
 
@@ -38,6 +38,9 @@ any Hugging Face repository before you download it.
 | `unsloth/Qwen3.8-27B-GGUF` (UD-Q4_K_M) | GGUF files of the 27B model, with their MTP layer as the drafter |
 | `empero-ai/Qwen3.8-4B-Distill`, `empero-ai/Qwen3.8-9B-Distill`, `empero-ai/Qwen3.8-2B-Distill` | Qwen3.5-4B, 9B and 2B distilled from Qwen3.8 (the repository names say 3.8 for that reason): smaller dense models (BF16), tested on 16 GB GPUs (the 9B also with its MTP layer as the drafter) |
 | `empero-ai/Qwen3.8-2B-Distill-GGUF` (Q8_0) | GGUF files of the 2B model above, with their MTP layer as the drafter |
+| `nvidia/Qwen3.6-35B-A3B-NVFP4` | mixture of experts (text, images, videos), 1 to 4 GPUs, with its MTP layer as the drafter |
+| `incoai/Qwen3.6-35B-A3B-DFlash2` | drafter for the model above |
+| `unsloth/Qwen3.6-35B-A3B-MTP-GGUF` (UD-Q4_K_M, UD-Q4_K_XL, MXFP4_MOE) | GGUF files of Qwen3.6-35B-A3B with their MTP layer as the drafter, and its vision projector |
 | `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M) | Qwen3.6-35B-A3B distilled from Qwen3.8 (the repository name says 3.8 for that reason): mixture of experts, 1 to 4 GPUs, with its MTP layer as the drafter |
 | `nvidia/Qwen3.8-Flash-Next-FP4-Local` | mixture of experts (text, images, videos), 4 GPUs, or 3 GPUs with `--expert-offload 0.25`, with its MTP layer as the drafter |
 | `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` (IQ3_XXS) | GGUF files of Flash-Next, 3 or 4 GPUs, with the MTP layer of `ggml-org/Qwen3.8-Flash-Next-GGUF` as the drafter |
@@ -56,7 +59,7 @@ seventy check-model /path/to/checkpoint
 
 ## Speed
 
-These charts show the speed of seventy 1.4.1 (Flash-Next) and 1.4.0 (the other models, whose speed did not change in 1.4.1) on the 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of the test machine, with NVLink between every pair of GPUs, at a power limit of 250 W per GPU, with the INT8 KV cache. At 300 W, the speed is higher. Thinking is on, and each request makes 512 tokens. Select a model to see its charts and tables.
+These charts show the speed of seventy 1.4.2 (Qwen3.6-35B-A3B), 1.4.1 (Flash-Next) and 1.4.0 (Qwen3.8-27B) on the 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of the test machine, with NVLink between every pair of GPUs, at a power limit of 250 W per GPU, with the INT8 KV cache. At 300 W, the speed is higher. Thinking is on, and each request makes 512 tokens. Select a model to see its charts and tables.
 
 <details>
 <summary><b>Qwen3.8-27B</b><br>Select to show the charts and tables.</summary>
@@ -105,7 +108,7 @@ Dense model `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4`, with the DFlash2 drafter.
 <details>
 <summary><b>Qwen3.6-35B-A3B</b><br>Select to show the charts and tables.</summary>
 
-Mixture of experts `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M), with its MTP layer as the drafter: Qwen3.6-35B-A3B distilled from Qwen3.8, so its repository name says 3.8.
+Mixture of experts `nvidia/Qwen3.6-35B-A3B-NVFP4`, with its MTP layer as the drafter.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-35b-a3b-total-dark.svg">
@@ -124,25 +127,25 @@ Mixture of experts `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M), with its M
 
 | Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
 |---:|---:|---:|---:|
-| 2,000 | 1 | 306 | 306 |
-| 2,000 | 4 | 173 | 688 |
-| 2,000 | 8 | 136 | 1,068 |
-| 32,000 | 1 | 324 | 324 |
-| 32,000 | 4 | 165 | 657 |
-| 32,000 | 8 | 115 | 910 |
-| 100,000 | 1 | 280 | 280 |
-| 100,000 | 4 | 131 | 524 |
-| 100,000 | 8 | 85 | 667 |
-| 256,000 | 1 | 177 | 177 |
-| 256,000 | 4 | 93 | 384 |
-| 256,000 | 8 | 52 | 406 |
+| 2,000 | 1 | 340 | 340 |
+| 2,000 | 4 | 225 | 897 |
+| 2,000 | 8 | 177 | 1,438 |
+| 32,000 | 1 | 317 | 317 |
+| 32,000 | 4 | 197 | 785 |
+| 32,000 | 8 | 149 | 1,209 |
+| 100,000 | 1 | 278 | 278 |
+| 100,000 | 4 | 154 | 620 |
+| 100,000 | 8 | 101 | 812 |
+| 256,000 | 1 | 231 | 231 |
+| 256,000 | 4 | 102 | 410 |
+| 256,000 | 8 | 60 | 480 |
 
 | Prompt (tokens) | Prefill tokens/s | Time to the first token |
 |---:|---:|---:|
-| 2,000 | 10,448 | 0.2 s |
-| 32,000 | 11,782 | 2.7 s |
-| 100,000 | 6,460 | 15.5 s |
-| 256,000 | 3,222 | 79.5 s |
+| 2,000 | 9,882 | 0.2 s |
+| 32,000 | 12,129 | 2.6 s |
+| 100,000 | 6,547 | 15.3 s |
+| 256,000 | 3,235 | 79.1 s |
 
 </details>
 
@@ -236,7 +239,7 @@ step needs more experts, so the cost grows with the number of streams.
 - A stream is one request. With 4 streams, 4 requests run at the same time.
 - In the decode tests, the prompt is in the prefix cache. Thus the decode tests measure only the generation of tokens.
 - In the prefill test, the prompt is not in the cache.
-- Each cell is one run; the 1-stream cells of Flash-Next are three runs, and the bar at such a point shows their
+- Each cell is one run; the 1-stream cells of Flash-Next and Qwen3.6-35B-A3B are three runs, and the bar at such a point shows their
   range. The speed of one stream changes much from run to run, because the number of draft tokens that the model
   accepts changes with the text.
 - To measure your own GPUs, see "Speed charts" in [docs/DEVELOPING.md](docs/DEVELOPING.md).
@@ -263,7 +266,7 @@ Run as your normal user:
 ```bash
 uv venv --python 3.12 ~/seventy-env &&
 uv pip install --python ~/seventy-env --torch-backend=cu129 \
-  "seventy @ https://github.com/Ruleryak/seventy/releases/download/v1.4.1/seventy-1.4.1-py3-none-manylinux_2_28_x86_64.whl" &&
+  "seventy @ https://github.com/Ruleryak/seventy/releases/download/v1.4.2/seventy-1.4.2-py3-none-manylinux_2_28_x86_64.whl" &&
 ~/seventy-env/bin/seventy info
 ```
 
@@ -290,7 +293,8 @@ Open the URL printed in the terminal, with the address of the computer that runs
 In the panel:
 
 1. Open **Models**. Under **Recommended models**, select **Download** next to a model. The list gives what each one
-   needs: Qwen3.8-27B and Qwen3.6-35B-A3B run on one 32 GB GPU (or two 16 GB GPUs), Qwen3.8 Flash-Next on four 32 GB
+   needs: Qwen3.8-27B runs on one 32 GB GPU (or two 16 GB GPUs), Qwen3.6-35B-A3B on one 32 GB GPU (or two 16 GB GPUs
+   without the vision tower, or with 2 streams), Qwen3.8 Flash-Next on four 32 GB
    GPUs (its Coder release on one). The download gets every file that the model needs, and the list shows **installed, ready to use** when it is
    done. To use the DFlash2 drafter with the 27B model, also select **Download** next to it.
 2. Open **Start**, select the model and the GPUs, review the memory plan, and select **Start engine**.

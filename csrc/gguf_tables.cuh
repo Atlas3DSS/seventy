@@ -7,7 +7,8 @@
  * Copyright (c) 2023-2026 The ggml authors), in device memory for the GGUF expert kernels (csrc/gguf.cu):
  * the IQ2_XXS, IQ2_XS and IQ2_S grids (8 magnitudes per entry, one byte each, little-endian), the IQ3_XXS and
  * IQ3_S grids (4 per entry), the 7-bit sign patterns with an even number of minus signs (bit 7 completes the
- * parity) and the 16 values of IQ4_NL and IQ4_XS. seventy/gguf_tables.py holds the same tables for the CPU.
+ * parity), the 16 values of IQ4_NL and IQ4_XS, and the 16 doubled E2M1 values of MXFP4. seventy/gguf_tables.py
+ * holds the same tables for the CPU.
  */
 
 namespace seventy {
@@ -26,6 +27,11 @@ __device__ const uint8_t kKsignsIq2xs[128] = {
 
 __device__ const int8_t kValuesIq4nl[16] = {
     -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
+};
+
+/* The 16 E2M1 values of MXFP4, doubled (ggml's kvalues_fp4): a value is kValuesMxfp4[q] * 2^(e - 128). */
+__device__ const int8_t kValuesMxfp4[16] = {
+    0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12,
 };
 
 __device__ const uint64_t kIq2xxsGrid[256] = {

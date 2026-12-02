@@ -13,7 +13,7 @@ from seventy.ops import kernels_available
 
 GPU = torch.cuda.is_available() and kernels_available()
 KINDS = ["Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0", "Q2_0", "Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ1_S", "IQ1_M",
-         "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS"]
+         "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "MXFP4"]
 IDS = {v: k for k, v in gguf.TYPE_NAMES.items()}
 
 
@@ -47,6 +47,8 @@ def random_blocks(kind: str, count: int, seed: int) -> np.ndarray:
               "Q3_K": [(108, 110)], "IQ1_M": []}.get(kind, [(0, 2)])
     for a, z in halves:
         b[:, a:z] = (rng.standard_normal(count).astype(np.float16) * 0.01).view(np.uint8).reshape(count, 2)
+    if kind == "MXFP4":
+        b[:, 0] = rng.integers(118, 128, count, dtype=np.uint8)
     if kind == "IQ1_M":
         h = (rng.standard_normal(count).astype(np.float16) * 0.01).view(np.uint16)
         sc = b[:, 48:56].copy().view("<u2")
@@ -78,6 +80,10 @@ def test_known_blocks():
     assert np.array_equal(gguf.dequantize(nl, "IQ4_NL")[0], 0.25 * np.concatenate((kv, kv[::-1])))
     q8 = np.concatenate((d, np.arange(-16, 16, dtype=np.int8).view(np.uint8)))[None]
     assert np.array_equal(gguf.dequantize(q8, "Q8_0")[0], 0.25 * np.arange(-16, 16, dtype=np.float32))
+    fp4 = np.concatenate(([126], np.arange(16, dtype=np.uint8) | (np.arange(16, dtype=np.uint8)[::-1] << 4)))
+    e2m1 = np.array([0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6], np.float32)
+    assert np.array_equal(gguf.dequantize(fp4.astype(np.uint8)[None], "MXFP4")[0],
+                          0.5 * np.concatenate((e2m1, e2m1[::-1])))
 
 
 @pytest.mark.gpu

@@ -408,6 +408,37 @@ struct GIQ4_NL {
   }
 };
 
+/* MXFP4: 32 values in 17 bytes (an E8M0 scale e, then 4-bit E2M1 codes laid out as IQ4_NL's indices); the table is
+   ggml's doubled E2M1 values, the scale 2^(e - 128). Unit p: blocks 8 b + 2 p + r (run r); 1-byte aligned. */
+struct GMXFP4 : GIQ4_NL {
+  static constexpr int kBytes = 17;
+  static __device__ __forceinline__ Lane lane(int p) {
+    Lane l{p, {}};
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+      l.t[i] = __ldg(reinterpret_cast<const uint32_t *>(gguf::kValuesMxfp4) + i) ^ 0x80808080u;
+    return l;
+  }
+  static __device__ __forceinline__ Raw load(const uint8_t *row, int b, const Lane &l) {
+    Raw raw;
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+      const uint8_t *blk = row + (8 * b + 2 * l.p + r) * kBytes;
+      raw.d[r] = __ldg(blk);
+      load_words<4>(blk + 1, raw.q[r]);
+    }
+    return raw;
+  }
+  static __device__ __forceinline__ void scales(const Raw &raw, const Lane &, float (&s)[2][1], float (&mn)[2][1]) {
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+      const uint32_t e = raw.d[r];
+      s[r][0] = __uint_as_float(e < 2 ? 0x00200000u << e : (e - 1) << 23);
+      mn[r][0] = 0.0f;
+    }
+  }
+};
+
 /* IQ4_XS: 256 values in 136 bytes (d, 2 bytes of the high scale bits, 4 of the low, 128 bytes of 4-bit indices as
    IQ4_NL per sub-block of 32). Unit p: sub-blocks 2 p + r (run r). 8-byte aligned. */
 struct GIQ4_XS {
@@ -1256,6 +1287,7 @@ int gemv_dispatch(int type, Fn &&f) {
     case 142: f(GQ2_0P{}); return SEVENTY_OK;
     case 18: f(GIQ3_XXS{}); return SEVENTY_OK;
     case 20: f(GIQ4_NL{}); return SEVENTY_OK;
+    case 39: f(GMXFP4{}); return SEVENTY_OK;
     case 21: f(GIQ3_S{}); return SEVENTY_OK;
     case 22: f(GIQ2_S{}); return SEVENTY_OK;
     case 23: f(GIQ4_XS{}); return SEVENTY_OK;
