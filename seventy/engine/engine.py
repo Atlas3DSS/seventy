@@ -346,7 +346,8 @@ class Engine:
         rows with logits for every token, the drafter), and the vision tower on two image sizes, extrapolated to the
         largest image the server takes (its activations grow with the pixels). The CUDA graphs of the configured
         buckets are captured once to measure them. Reserve = the larger of the vision peak and the image embeddings
-        plus the prompt step, plus the graphs, plus a margin of a tenth (at least 256 MiB) for the allocator."""
+        plus the prompt step, plus the graphs, plus a margin of a tenth (at least 512 MiB) for the allocator: after
+        a few prompts, 400 MiB of free memory can be in pieces too small for one prompt step's tensors."""
         from .sampling import SamplingParams
         from .scheduler import PROMPT_LOGPROBS_CHUNK
 
@@ -368,7 +369,7 @@ class Engine:
         prompt = self._peak()
         self._teardown()
         activations = max(vision, embeddings + prompt)
-        margin = max(256 << 20, activations // 10)
+        margin = max(512 << 20, activations // 10)
         reserve = activations + graphs + margin
         gib = lambda b: f"{b / 2**30:.2f}"
         _stage("memory", f"keeping {gib(reserve)} GiB free on each GPU: prompt step {gib(prompt)} GiB, largest image "

@@ -30,13 +30,24 @@ from .step import StepInput
 
 ROW_BUDGET = 32
 MIN_ROWS = 4
-MTP_MIN_P = float(os.environ.get("SEVENTY_MTP_MIN_P", "0.5"))
+MTP_MIN_P_SET = os.environ.get("SEVENTY_MTP_MIN_P")
+MTP_MIN_P = float(MTP_MIN_P_SET or 0.5)
 """MTP drafting with a confidence stop (Strata's --spec-min-p, github.com/Niko1221/Strata, MIT License): each step
 drafts the first token, then another while the last one's probability under the draft head is at least MTP_MIN_P (up
-to the drafter's block), and the next step verifies only those drafts (SEVENTY_MTP_MIN_P; 0 turns it off: every step
-drafts and verifies the whole block). With tensor parallelism too unless SEVENTY_SPEC_CONF_TP is 0."""
+to the drafter's block), and the next step verifies only those drafts. With tensor parallelism too unless
+SEVENTY_SPEC_CONF_TP is 0. By default for Flash-Next (Qwen4-Exp) models only (min_p_for): there it was faster in every
+measured case (1 to 15 %); on the 27B and the 35B-A3B, whose steps are shorter, its extra launches and reads cost up to
+6 % with 8 streams. SEVENTY_MTP_MIN_P sets it for every model (0 turns it off: every step drafts and verifies the
+whole block)."""
+
+
+def min_p_for(model) -> float:
+    """The confidence stop's MTP_MIN_P for model: Qwen4-Exp models only, unless SEVENTY_MTP_MIN_P is set (0: off)."""
+    if MTP_MIN_P_SET is not None:
+        return MTP_MIN_P
+    return MTP_MIN_P if getattr(getattr(model, "cfg", None), "exp", None) is not None else 0.0
 MTP_WEAK = os.environ.get("SEVENTY_MTP_WEAK", "1") == "1"
-"""The last draft of a step, the one below MTP_MIN_P, is verified too (SEVENTY_MTP_WEAK; 0 drops it, as Strata
+"""The last draft of a step, the one below the confidence stop's probability, is verified too (SEVENTY_MTP_WEAK; 0 drops it, as Strata
 does)."""
 
 
@@ -67,7 +78,8 @@ class SpecGraphs:
         self.mtp = hasattr(drafter, "after_verify")
         self.buckets = tuple(sorted(buckets))
         self.rows = {b: self.block if self.mtp else verify_rows(b, self.block) for b in self.buckets}
-        self.conf = conf and self.mtp and MTP_MIN_P > 0 and hasattr(drafter, "argmax_conf")
+        self.min_p = min_p_for(model)
+        self.conf = conf and self.mtp and self.min_p > 0 and hasattr(drafter, "argmax_conf")
         self.conf_graphs: dict[tuple[int, int], tuple] = {}
         self.chain: dict[int, tuple] = {}
         self.chain_state: dict[int, dict[str, torch.Tensor]] = {}
@@ -364,9 +376,9 @@ class SpecGraphs:
         tok, conf = out["tok"][:n].tolist(), out["conf"][:n].tolist()
         if MTP_WEAK:
             drafts = [[t] for t in tok]
-            active = [c >= MTP_MIN_P for c in conf]
+            active = [c >= self.min_p for c in conf]
         else:
-            active = [c >= MTP_MIN_P for c in conf]
+            active = [c >= self.min_p for c in conf]
             drafts = [[t] if a else [] for t, a in zip(tok, active)]
         chain, cout = self.chain[b]
         for _ in range(self.block - 2):
@@ -376,9 +388,9 @@ class SpecGraphs:
             tok, conf = cout["tok"][:n].tolist(), cout["conf"][:n].tolist()
             for i in range(n):
                 if active[i]:
-                    if MTP_WEAK or conf[i] >= MTP_MIN_P:
+                    if MTP_WEAK or conf[i] >= self.min_p:
                         drafts[i].append(tok[i])
-                    active[i] = conf[i] >= MTP_MIN_P
+                    active[i] = conf[i] >= self.min_p
         return ns, news, drafts
 
 
