@@ -5,6 +5,7 @@ logits with one GPU, and with the custom all-reduce where the GPUs have peer acc
 import pytest
 import torch
 import torch.multiprocessing as mp
+from conftest import from_ranks
 
 from seventy.ops import kernels_available
 
@@ -24,7 +25,8 @@ def run_rank(rank, size, port, path, peer, queue):
         torch.cuda.can_device_access_peer = lambda a, b: False
     from seventy.engine import distributed
     from seventy.engine.cache import ModelCache
-    from seventy.engine.worker import build_step, load_shard
+    from seventy.engine.runner import build_step
+    from seventy.engine.worker import load_shard
     from seventy.parallel import Parallel
 
     distributed.share_cpus(size)
@@ -53,7 +55,7 @@ def logits_with(size, path, peer):
     procs = [ctx.Process(target=run_rank, args=(r, size, port, path, peer, queue)) for r in range(size)]
     for p in procs:
         p.start()
-    custom, logits = queue.get(timeout=600)
+    custom, logits = from_ranks(queue, procs, 600)
     for p in procs:
         p.join(timeout=120)
     return custom, torch.from_numpy(logits)

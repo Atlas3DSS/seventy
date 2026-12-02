@@ -16,6 +16,24 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason="needs a CUDA GPU and the kernel library"))
 
 
+def from_ranks(queue, procs, timeout: float):
+    """The next result that a rank process puts on queue. Fails at once when every process has exited without one
+    (an exception in a rank shows in the captured stderr), else after timeout seconds."""
+    import queue as q
+    import time
+
+    end = time.monotonic() + timeout
+    while True:
+        try:
+            return queue.get(timeout=2)
+        except q.Empty:
+            if all(not p.is_alive() for p in procs):
+                codes = [p.exitcode for p in procs]
+                raise RuntimeError(f"the rank processes exited (codes {codes}) without a result") from None
+            if time.monotonic() > end:
+                raise
+
+
 def available_memory() -> int:
     """Bytes of host memory that the tests can still use: MemAvailable, or less under a cgroup memory limit (as in a
     container)."""

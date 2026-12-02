@@ -6,6 +6,7 @@ import os
 import pytest
 import torch
 import torch.multiprocessing as mp
+from conftest import from_ranks
 
 pytestmark = [pytest.mark.model, pytest.mark.slow]
 
@@ -16,7 +17,8 @@ def run_rank(rank, size, port, path, queue):
     torch.set_num_threads(4)
     from seventy.engine import distributed
     from seventy.engine.cache import ModelCache
-    from seventy.engine.worker import build_step, load_shard
+    from seventy.engine.runner import build_step
+    from seventy.engine.worker import load_shard
     from seventy.parallel import Parallel
 
     if size > 1:
@@ -39,7 +41,7 @@ def logits_with(size, path):
     procs = [ctx.Process(target=run_rank, args=(r, size, port, path, queue)) for r in range(size)]
     for p in procs:
         p.start()
-    out = torch.from_numpy(queue.get(timeout=600))
+    out = torch.from_numpy(from_ranks(queue, procs, 600))
     for p in procs:
         p.join(timeout=120)
     return out

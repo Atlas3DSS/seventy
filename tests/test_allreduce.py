@@ -8,6 +8,7 @@ import os
 import pytest
 import torch
 import torch.multiprocessing as mp
+from conftest import from_ranks
 
 pytestmark = pytest.mark.gpu
 
@@ -111,7 +112,7 @@ def test_one_shot_and_two_shot_all_reduce(world):
     procs = [ctx.Process(target=run_rank, args=(r, world, port, queue)) for r in range(world)]
     for p in procs:
         p.start()
-    results = dict(queue.get(timeout=300) for _ in range(world))
+    results = dict(from_ranks(queue, procs, 300) for _ in range(world))
     for p in procs:
         p.join(timeout=60)
     assert all(not e for e in results.values()), results
@@ -160,7 +161,7 @@ def test_wait_gives_up_and_reports():
     procs = [ctx.Process(target=run_lone_rank, args=(r, 2, port, queue)) for r in range(2)]
     for p in procs:
         p.start()
-    results = dict(queue.get(timeout=300) for _ in range(2))
+    results = dict(from_ranks(queue, procs, 300) for _ in range(2))
     for p in procs:
         p.join(timeout=60)
     assert results[0]["usable"] and results[1]["usable"]
@@ -197,7 +198,7 @@ def test_failed_check_turns_off_peer_transfers_everywhere(monkeypatch):
     procs = [ctx.Process(target=run_failed_check, args=(r, 2, port, queue)) for r in range(2)]
     for p in procs:
         p.start()
-    results = dict(queue.get(timeout=300) for _ in range(2))
+    results = dict(from_ranks(queue, procs, 300) for _ in range(2))
     for p in procs:
         p.join(timeout=60)
     for r in (0, 1):
@@ -292,7 +293,7 @@ def test_split_attention_merge_between_peers(world):
     procs = [ctx.Process(target=run_merge_rank, args=(r, world, port, queue)) for r in range(world)]
     for p in procs:
         p.start()
-    results = dict(queue.get(timeout=300) for _ in range(world))
+    results = dict(from_ranks(queue, procs, 300) for _ in range(world))
     for p in procs:
         p.join(timeout=60)
     assert all(not e for e in results.values()), results

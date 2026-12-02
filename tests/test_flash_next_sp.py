@@ -9,6 +9,7 @@ blocks (a discrete top-k) make small stream differences larger in the logits."""
 import pytest
 import torch
 import torch.multiprocessing as mp
+from conftest import from_ranks
 
 from seventy.ops import kernels_available
 
@@ -68,7 +69,7 @@ def test_sequence_parallel_prefill_matches_the_replicated_path(flash_next_path):
     procs = [ctx.Process(target=run_rank, args=(r, port, flash_next_path, queue)) for r in range(4)]
     for p in procs:
         p.start()
-    results = dict(queue.get(timeout=900) for _ in range(4))
+    results = dict(from_ranks(queue, procs, 900) for _ in range(4))
     for p in procs:
         p.join(timeout=60)
     streams, logits = results[0]
