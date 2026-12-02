@@ -68,7 +68,7 @@ The wheel and the tests must come from the same release.
    ```
    uv venv --python 3.12 ~/seventy-test-env &&
    uv pip install --python ~/seventy-test-env --torch-backend=cu129 \
-     "seventy[test,reference] @ https://github.com/Ruleryak/seventy/releases/download/v1.4.2/seventy-1.4.2-py3-none-manylinux_2_28_x86_64.whl"
+     "seventy[test,reference] @ https://github.com/Ruleryak/seventy/releases/download/v1.4.3/seventy-1.4.3-py3-none-manylinux_2_28_x86_64.whl"
    ```
 
    From a wheel file:
@@ -76,13 +76,13 @@ The wheel and the tests must come from the same release.
    ```
    uv venv --python 3.12 ~/seventy-test-env &&
    uv pip install --python ~/seventy-test-env --torch-backend=cu129 \
-     "seventy[test,reference] @ file:///path/to/seventy-1.4.2-py3-none-manylinux_2_28_x86_64.whl"
+     "seventy[test,reference] @ file:///path/to/seventy-1.4.3-py3-none-manylinux_2_28_x86_64.whl"
    ```
 
 2. Get the tests of the same release:
 
    ```
-   git clone --depth 1 --branch v1.4.2 https://github.com/Ruleryak/seventy.git seventy-src
+   git clone --depth 1 --branch v1.4.3 https://github.com/Ruleryak/seventy.git seventy-src
    ```
 
 3. Install `objdump` for the tests of the kernel library. It is in the binutils package. On Ubuntu or Debian:
@@ -232,13 +232,13 @@ To measure a running server and write a results file (2K, 32K and 100K tokens of
 two runs of each, about 15 minutes on 4 GPUs):
 
 ```
-.venv/bin/python bench/sweep.py --url http://127.0.0.1:8000 --release 1.4.2 --key 27b --out bench/results/1.4.2-27b.json
+.venv/bin/python bench/sweep.py --url http://127.0.0.1:8000 --release 1.4.3 --key 27b --out bench/results/1.4.3-27b.json
 ```
 
 To measure longer contexts too, give the context lengths. The KV cache must hold all streams of the largest cell:
 
 ```
-.venv/bin/python bench/sweep.py --url http://127.0.0.1:8000 --contexts 2000,32000,100000,128000,192000,256000 --release 1.4.2 --key 27b --out bench/results/1.4.2-27b.json
+.venv/bin/python bench/sweep.py --url http://127.0.0.1:8000 --contexts 2000,32000,100000,128000,192000,256000 --release 1.4.3 --key 27b --out bench/results/1.4.3-27b.json
 ```
 
 To make the README charts again (light and dark) from the newest results file of each model:
