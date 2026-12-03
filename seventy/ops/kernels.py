@@ -1069,7 +1069,8 @@ def moe_mma(x: torch.Tensor, row_div: int, stack, plan: tuple, out: torch.Tensor
 GGUF_TYPE_IDS = {"Q4_0": 2, "Q4_1": 3, "Q5_0": 6, "Q5_1": 7, "Q8_0": 8, "Q2_K": 10, "Q3_K": 11, "Q4_K": 12,
                  "Q5_K": 13, "Q6_K": 14, "IQ2_XXS": 16, "IQ2_XS": 17, "IQ3_XXS": 18, "IQ1_S": 19, "IQ4_NL": 20,
                  "IQ3_S": 21, "IQ2_S": 22, "IQ4_XS": 23, "IQ1_M": 29, "MXFP4": 39, "Q2_0": 42, "Q6_KP": 114,
-                 "Q8_0P": 108, "IQ4_NLP": 120, "Q2_0P": 142, "Q8_0T": 208, "Q4_KT": 212, "Q5_KT": 213}
+                 "Q8_0P": 108, "IQ4_NLP": 120, "Q2_0P": 142, "Q8_0T": 208, "Q4_KT": 212, "Q5_KT": 213,
+                 "Q6_KT": 214}
 
 
 def gguf_planar(rows: torch.Tensor, kind: str) -> torch.Tensor:
@@ -1132,10 +1133,11 @@ def gguf_untile(rows: torch.Tensor, k: int, index: torch.Tensor | None = None) -
     return torch.cat((d, q), dim=2).reshape(q.shape[0], k // 32 * 34)
 
 
-GGUF_TILED = {"Q4_K": "Q4_KT", "Q5_K": "Q5_KT"}
+GGUF_TILED = {"Q4_K": "Q4_KT", "Q5_K": "Q5_KT", "Q6_K": "Q6_KT"}
 """K-quant types of routed experts that load as 32-row tiles (gguf_tile_k), and the tiled type names."""
-GGUF_TILED_CHUNKS = {"Q4_K": 9, "Q5_K": 11}
-"""16-byte chunks per block of each type of GGUF_TILED (the first: d, dmin and the scales; Q5_K: then qh)."""
+GGUF_TILED_CHUNKS = {"Q4_K": 9, "Q5_K": 11, "Q6_K": 13}
+"""16-byte chunks per block of each type of GGUF_TILED (the first: d, dmin and the scales; Q5_K: then qh; Q6_K: the
+scales, then 3 per unit, and the 2 bytes of d of each row after the chunks of the 32 rows)."""
 
 
 def _kt_words(b: torch.Tensor) -> torch.Tensor:
@@ -1144,14 +1146,51 @@ def _kt_words(b: torch.Tensor) -> torch.Tensor:
     return torch.cat((b[..., :1, :, :], b[..., 1:, :, :][..., [0, 2, 1, 3]]), dim=-3)
 
 
+def _q6_chunks(b: torch.Tensor) -> torch.Tensor:
+    """Q6_K blocks b (uint8 [..., 210]) as the 13 chunks of a Q6_KT row block [..., 13, 16] (csrc/gguf_gemv.cu,
+    GQ6_KT): the scales; per unit u = 2 n + j its ql bytes 64 n + 32 j .. + 31 (words in the byte order 0, 2, 1, 3)
+    and the high bit pairs of its values (value l of run h in bits 2 (2 g + h) of byte 2 o + G of word w,
+    l = 8 w + 4 G + 2 g + o)."""
+    lead = b.shape[:-1]
+    ql = b[..., :128].reshape(*lead, 2, 2, 2, 4, 4)[..., [0, 2, 1, 3]].reshape(*lead, 2, 2, 2, 16)
+    qh = b[..., 128:192].reshape(*lead, 2, 1, 32)
+    j = torch.tensor([0, 1], dtype=torch.uint8, device=b.device).view(2, 1)
+    p0 = ((qh >> (2 * j)) & 3).reshape(*lead, 2, 2, 4, 2, 2, 2)
+    p1 = ((qh >> (2 * j + 4)) & 3).reshape(*lead, 2, 2, 4, 2, 2, 2)
+    packed = (p0[..., 0, :] | (p1[..., 0, :] << 2) | (p0[..., 1, :] << 4) | (p1[..., 1, :] << 6))
+    packed = packed.transpose(-1, -2).reshape(*lead, 2, 2, 1, 16)
+    units = torch.cat((ql, packed), dim=-2).reshape(*lead, 12, 16)
+    return torch.cat((b[..., 192:208].reshape(*lead, 1, 16), units), dim=-2)
+
+
+def _q6_blocks(c: torch.Tensor, d: torch.Tensor) -> torch.Tensor:
+    """The Q6_K blocks [..., 210] of the chunks c [..., 13, 16] of _q6_chunks and the d bytes d [..., 2]."""
+    lead = c.shape[:-2]
+    units = c[..., 1:, :].reshape(*lead, 2, 2, 3, 16)
+    ql = units[..., :2, :].reshape(*lead, 2, 2, 2, 4, 4)[..., [0, 2, 1, 3]].reshape(*lead, 128)
+    packed = units[..., 2, :].reshape(*lead, 2, 2, 4, 2, 2).transpose(-1, -2)
+    p0 = torch.stack((packed & 3, (packed >> 4) & 3), dim=-2).reshape(*lead, 2, 2, 32)
+    p1 = torch.stack(((packed >> 2) & 3, packed >> 6), dim=-2).reshape(*lead, 2, 2, 32)
+    qh = p0[..., 0, :] | (p0[..., 1, :] << 2) | (p1[..., 0, :] << 4) | (p1[..., 1, :] << 6)
+    return torch.cat((ql, qh.reshape(*lead, 64), c[..., 0, :], d), dim=-1)
+
+
 def gguf_tile_k(rows: torch.Tensor, kind: str) -> torch.Tensor:
-    """Q4_K or Q5_K rows (uint8 [..., n, k / 256 * block bytes], n a multiple of 32) as the tiles of type
-    GGUF_TILED[kind] (csrc/gguf_gemv.cu, GQ4_KT and GQ5_KT): per tile of 32 rows and block of 256 values, the 16-byte
-    chunks of the block one after the other, each as the chunks of the 32 rows in the order of the lanes that hold them
-    (row 32 t + 8 qp + 4 h + j at lane 16 h + 4 qp + j), the bytes of each 4-byte word of qh and qs in the order
-    0, 2, 1, 3. Same shape; lossless (gguf_untile_k)."""
+    """Q4_K, Q5_K or Q6_K rows (uint8 [..., n, k / 256 * block bytes], n a multiple of 32) as the tiles of type
+    GGUF_TILED[kind] (csrc/gguf_gemv.cu, GQ4_KT, GQ5_KT and GQ6_KT): per tile of 32 rows and block of 256 values, the
+    16-byte chunks of the block one after the other, each as the chunks of the 32 rows in the order of the lanes that
+    hold them (row 32 t + 8 qp + 4 h + j at lane 16 h + 4 qp + j), the bytes of each 4-byte word of qh and qs in the
+    order 0, 2, 1, 3 (Q6_K: the chunks of _q6_chunks, then the d of the 32 rows in the same order). Same shape;
+    lossless (gguf_untile_k)."""
     c = GGUF_TILED_CHUNKS[kind]
     n, width = rows.shape[-2:]
+    if kind == "Q6_K":
+        nb = width // 210
+        blocks = rows.reshape(-1, n, nb, 210)
+        b = _q6_chunks(blocks).reshape(-1, n // 32, 4, 2, 4, nb, c, 16).permute(0, 1, 5, 6, 3, 2, 4, 7)
+        d = blocks[..., 208:].reshape(-1, n // 32, 4, 2, 4, nb, 2).permute(0, 1, 5, 3, 2, 4, 6)
+        b = torch.cat((b.reshape(-1, n // 32, nb, c * 512), d.reshape(-1, n // 32, nb, 64)), dim=-1)
+        return b.reshape(rows.shape)
     nb = width // (16 * c)
     b = _kt_words(rows.reshape(-1, n, nb, c, 4, 4))
     b = b.reshape(-1, n // 32, 4, 2, 4, nb, c, 16).permute(0, 1, 5, 6, 3, 2, 4, 7)
@@ -1163,6 +1202,13 @@ def gguf_untile_k(rows: torch.Tensor, kind: str) -> tuple[torch.Tensor, str]:
     base = next(b for b, t in GGUF_TILED.items() if t == kind)
     c = GGUF_TILED_CHUNKS[base]
     n, width = rows.shape[-2:]
+    if base == "Q6_K":
+        nb = width // 210
+        t = rows.reshape(-1, n // 32, nb, 6720)
+        ch = t[..., : c * 512].reshape(-1, n // 32, nb, c, 2, 4, 4, 16).permute(0, 1, 5, 4, 6, 2, 3, 7)
+        d = t[..., c * 512 :].reshape(-1, n // 32, nb, 2, 4, 4, 2).permute(0, 1, 4, 3, 5, 2, 6)
+        out = _q6_blocks(ch.reshape(-1, n, nb, c, 16), d.reshape(-1, n, nb, 2))
+        return out.reshape(rows.shape), base
     nb = width // (16 * c)
     b = rows.reshape(-1, n // 32, nb, c, 2, 4, 4, 16).permute(0, 1, 5, 4, 6, 2, 3, 7)
     return _kt_words(b.reshape(-1, n, nb, c, 4, 4)).reshape(rows.shape), base
@@ -1205,7 +1251,7 @@ def gguf_unplanar(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
 
 def gguf_dequant(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
     """FP16 [rows, k] of GGUF blocks rows (uint8 [rows, bytes per row] on the GPU, type kind) (seventy_gguf_dequant,
-    which also reads Q8_0T tiles; the planar types (Q6_KP, ...) and the K-quant tiles (Q4_KT, Q5_KT) go back to their
+    which also reads Q8_0T tiles; the planar types (Q6_KP, ...) and the K-quant tiles (Q4_KT, ...) go back to their
     GGUF type first)."""
     if kind in GGUF_PLANAR.values():
         rows, kind = gguf_unplanar(rows, kind, k)

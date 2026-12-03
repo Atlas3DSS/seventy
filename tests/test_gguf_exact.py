@@ -1,8 +1,8 @@
 """The exact GGUF products (csrc/gguf_gemv.cu) against FP64 products of the CPU-dequantized weights: gguf_gemv on
 dense rows and on expert plans, the fused gate, up and SwiGLU (gguf_gemv_swiglu), and the prefill expert GEMM
-(gguf_moe_gemm) in each of its input and output orders; the Q4_K and Q5_K expert tiles (gguf_tile_k) on their kernel
-and, bit for bit as the GGUF rows, on the others; the planar repacks (gguf_planar, gguf_unplanar) and the Q8_0 and
-K-quant tiles (gguf_tile, gguf_untile, gguf_select, gguf_untile_k) round-trip."""
+(gguf_moe_gemm) in each of its input and output orders; the Q4_K, Q5_K and Q6_K expert tiles (gguf_tile_k) on their
+kernel and, bit for bit as the GGUF rows, on the others; the planar repacks (gguf_planar, gguf_unplanar) and the Q8_0
+and K-quant tiles (gguf_tile, gguf_untile, gguf_select, gguf_untile_k) round-trip."""
 
 import numpy as np
 import pytest
@@ -14,7 +14,7 @@ from seventy.ops import kernels_available
 GPU = torch.cuda.is_available() and kernels_available()
 EXACT = ["Q4_K", "Q5_K", "Q6_K", "Q8_0", "IQ4_NL", "IQ4_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "Q2_0", "MXFP4"]
 PLANAR = ["Q6_K", "Q8_0", "IQ4_NL", "Q2_0"]
-TILED = ["Q4_K", "Q5_K"]
+TILED = ["Q4_K", "Q5_K", "Q6_K"]
 pytestmark = [pytest.mark.gpu, pytest.mark.skipif(not GPU, reason="needs a CUDA GPU and the kernel library")]
 
 
@@ -203,10 +203,10 @@ def test_q8_0_tiles_round_trip():
 @pytest.mark.parametrize("k", [256, 512, 1024, 2048])
 @pytest.mark.parametrize("tokens", [1, 5])
 def test_expert_tiles_match_fp64(tokens, k):
-    """Q4_K and Q5_K experts in 32-row tiles (Q4_KT, Q5_KT) on gguf_kt_kernel, with 1 to 8 steps per row (1 to 4
-    splits) and 96 rows (a partial block): a plan's products with pair weights and the fused gate, up and SwiGLU match
-    the FP64 products of the dequantized weights, the same from a pointer table, and each pair bit for bit the same as
-    in a step of one token."""
+    """Q4_K, Q5_K and Q6_K experts in 32-row tiles (Q4_KT, Q5_KT, Q6_KT) on gguf_kt_kernel, with 1 to 8 steps per row (1
+    to 4 splits) and 96 rows (a partial block): a plan's products with pair weights and the fused gate, up and SwiGLU
+    match the FP64 products of the dequantized weights, the same from a pointer table, and each pair bit for bit the
+    same as in a step of one token."""
     from seventy.ops import kernels
 
     for kind in TILED:
@@ -252,8 +252,8 @@ def test_expert_tiles_match_fp64(tokens, k):
 
 
 def test_expert_tiles_in_the_other_kernels():
-    """The other kernels read Q4_KT and Q5_KT tiles bit for bit as the Q4_K and Q5_K rows (dense rows, the prefill
-    expert GEMM); gguf_untile_k undoes gguf_tile_k, and gguf_dequant reads the tiles."""
+    """The other kernels read Q4_KT, Q5_KT and Q6_KT tiles bit for bit as the Q4_K, Q5_K and Q6_K rows (dense rows, the
+    prefill expert GEMM); gguf_untile_k undoes gguf_tile_k, and gguf_dequant reads the tiles."""
     from seventy.ops import kernels
 
     for kind in TILED:

@@ -470,8 +470,8 @@ class MoE:
     def _load_gguf(self, experts: dict, device) -> None:
         """Routed experts in GGUF blocks (gguf.GGUFCheckpoint.experts): this rank's experts e0 .. e1 - 1 of each of
         gate, up and down as uint8 [experts, rows, bytes per row] on the device, with their GGUF type and k. On the
-        exact kernel, the types of kernels.GGUF_PLANAR load repacked into planes and those of kernels.GGUF_TILED
-        (Q4_K, Q5_K) as 32-row tiles."""
+        exact kernel, the types of kernels.GGUF_TILED (Q4_K, Q5_K, Q6_K) load as 32-row tiles and the other types of
+        kernels.GGUF_PLANAR repacked into planes."""
         import numpy as np
 
         self.gguf = {}
@@ -498,14 +498,14 @@ class MoE:
         self.gguf_ptrs = {}
         if self.gguf_exact:
             for name, (w, kind, k) in list(self.gguf.items()):
-                if kind in kernels.GGUF_PLANAR:
-                    self.gguf[name] = (kernels.gguf_planar(w, kind), kernels.GGUF_PLANAR[kind], k)
-                    del w
-                elif kind in kernels.GGUF_TILED and w.shape[1] % 32 == 0 and kernels.gguf_gemv_fits(
+                if kind in kernels.GGUF_TILED and w.shape[1] % 32 == 0 and kernels.gguf_gemv_fits(
                         kernels.GGUF_TILED[kind], k):
                     for a in range(0, w.shape[0], GGUF_TILE_EXPERTS):
                         w[a : a + GGUF_TILE_EXPERTS] = kernels.gguf_tile_k(w[a : a + GGUF_TILE_EXPERTS], kind)
                     self.gguf[name] = (w, kernels.GGUF_TILED[kind], k)
+                elif kind in kernels.GGUF_PLANAR:
+                    self.gguf[name] = (kernels.gguf_planar(w, kind), kernels.GGUF_PLANAR[kind], k)
+                    del w
             torch.cuda.empty_cache()
             offload = EXPERT_OFFLOAD if not self.prefix.startswith("mtp.") else 0.0
             local = self.e1 - self.e0
