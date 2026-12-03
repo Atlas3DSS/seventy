@@ -68,20 +68,26 @@ class LoraTerm:
 class LoraGroup:
     """The low-rank terms of one Linear in one layer visit: u = x [a_t of every term] in one product (up to
     kernels.LORA_ROWS rows on the GPU: the k-split dense GEMM), then each term adds its columns of u times its b_t to
-    its output columns (kernels.lora_add); larger steps (prompts) use cuBLAS."""
+    its output columns (kernels.lora_add); larger steps (prompts) use cuBLAS. a: the joined a_t and its DenseWeight
+    when another pass of the layer made them (the passes differ in b_t only)."""
 
-    def __init__(self, terms: list[LoraTerm]):
+    def __init__(self, terms: list[LoraTerm], a: tuple | None = None):
         self.terms = terms
-        self.a_t = torch.cat([t.a_t for t in terms], dim=1)
         self.ranks, r0 = [], 0
         for t in terms:
             self.ranks.append((r0, r0 + t.a_t.shape[1]))
             r0 += t.a_t.shape[1]
-        self.dense = None
-        if self.a_t.is_cuda and self.a_t.dtype == torch.float16 and self.a_t.shape[0] % 64 == 0:
-            from ..ops import kernels
+        if a is None:
+            a_t = torch.cat([t.a_t for t in terms], dim=1)
+            dense = None
+            if a_t.is_cuda and a_t.dtype == torch.float16 and a_t.shape[0] % 64 == 0:
+                from ..ops import kernels
 
-            self.dense = kernels.DenseWeight(self.a_t.t().contiguous())
+                dense = kernels.DenseWeight(a_t.t().contiguous())
+            a = (a_t, dense)
+        self.a_t, self.dense = a
+        for t in terms:
+            t.a_t = None
 
     def apply(self, x: torch.Tensor, y: torch.Tensor) -> None:
         from ..ops import kernels
@@ -99,18 +105,20 @@ class LoraGroup:
 
 
 class Entry:
-    """entry_p (module doc), with its pass's gates folded in."""
+    """entry_p (module doc), with its pass's gates folded in (shared: the matrices and norm weights of all passes,
+    loaded once)."""
 
-    def __init__(self, t: dict, pi: int, ri: int, device):
+    def __init__(self, t: dict, pi: int, ri: int, device, shared: dict):
         f = lambda name: t[f"workspace_entry.{name}"].float()
         gs, gm = f("g_state_base").clone(), f("g_mix_base").clone()
         if "workspace_entry.g_state_pass" in t:
             gs += f("g_state_pass")[pi] + f("g_state_rem")[ri]
             gm += f("g_mix_pass")[pi] + f("g_mix_rem")[ri]
         self.gs, self.gm = torch.tanh(gs).to(device), gm.to(device)
-        self.ws, self.wa = f("norm_s.weight").to(device), f("norm_a.weight").to(device)
-        self.a_t = f("entry_a").t().contiguous().to(device)
-        self.b_t = f("entry_b").t().contiguous().to(device)
+        if "entry" not in shared:
+            shared["entry"] = (f("norm_s.weight").to(device), f("norm_a.weight").to(device),
+                               f("entry_a").t().contiguous().to(device), f("entry_b").t().contiguous().to(device))
+        self.ws, self.wa, self.a_t, self.b_t = shared["entry"]
 
     def __call__(self, anchor: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
         a, sf = anchor.float(), s.float()
@@ -121,18 +129,20 @@ class Entry:
 
 
 class Mixer:
-    """mixer_{p,i} (module doc), with its pass's gates folded in."""
+    """mixer_{p,i} (module doc), with its pass's gates folded in (shared: the matrices and norm weight of core layer i
+    for all passes, loaded once)."""
 
-    def __init__(self, t: dict, i: int, pi: int, ri: int, device):
+    def __init__(self, t: dict, i: int, pi: int, ri: int, device, shared: dict):
         f = lambda name: t[f"core_steps.{i}.mixer.{name}"].float()
         g, k = f("gamma").clone(), f("delta_kappa").clone()
         if f"core_steps.{i}.mixer.gamma_pass" in t:
             g += f("gamma_pass")[pi] + f("gamma_rem")[ri]
             k += f("dkappa_pass")[pi] + f("dkappa_rem")[ri]
         self.g, self.k = g.to(device), k.to(device)
-        self.w = f("norm.weight").to(device)
-        self.a_t = f("mix_a").t().contiguous().to(device)
-        self.b_t = f("mix_b").t().contiguous().to(device)
+        if ("mixer", i) not in shared:
+            shared[("mixer", i)] = (f("norm.weight").to(device), f("mix_a").t().contiguous().to(device),
+                                    f("mix_b").t().contiguous().to(device))
+        self.w, self.a_t, self.b_t = shared[("mixer", i)]
 
     def __call__(self, x: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
         xf = x.float()
@@ -167,23 +177,26 @@ class LoopAdapter:
         self.omega = LOOP_CD_OMEGA if T >= 3 else 0.0
         self.entries, self.mixers, self.terms = [], [], {}
         core = range(spec.core_start, spec.core_end)
+        shared: dict = {}
         for p in range(1, T):
             pi, ri = min(p - 1, cap), min(T - 1 - p, cap)
-            self.entries.append(Entry(t, pi, ri, device))
-            self.mixers.append([Mixer(t, i, pi, ri, device) for i in range(len(core))])
+            self.entries.append(Entry(t, pi, ri, device, shared))
+            self.mixers.append([Mixer(t, i, pi, ri, device, shared) for i in range(len(core))])
             for i, layer in enumerate(core):
                 gates = (pi, ri) if per_pass else None
+                first = self.terms.get((1, layer))
                 self.terms[(p, layer)] = self._terms(t, f"core_steps.{i}.layer", layers[layer], alpha, gates,
-                                                     device, dtype)
+                                                     device, dtype, first)
         coda = int(lc.get("coda_lora_layers", 0))
         for j in range(min(coda, len(layers) - spec.core_end)):
             layer = spec.core_end + j
             self.terms[(None, layer)] = self._terms(t, f"coda.{j}", layers[layer], alpha, None, device, dtype)
 
     @staticmethod
-    def _terms(t: dict, prefix: str, layer, alpha: float, gates, device, dtype) -> dict:
+    def _terms(t: dict, prefix: str, layer, alpha: float, gates, device, dtype, first: dict | None = None) -> dict:
         """The low-rank terms of one layer visit: {id(Linear): LoraGroup}, each term on the rows (or input columns) of
-        its module that this rank's Linear holds."""
+        its module that this rank's Linear holds. first: the groups of the layer's first pass, whose joined a_t the
+        groups share."""
         out: dict = {}
         for module, (owner, attr) in LORA_TARGETS.items():
             key = f"{prefix}.{module}"
@@ -204,5 +217,9 @@ class LoopAdapter:
             if lin.cols is not None:
                 a = a[:, lin.cols[0] : lin.cols[1]]
             parts = [(off, b[r0:r1].t().contiguous().to(device, dtype)) for off, r0, r1 in rows]
-            out.setdefault(id(lin), []).append(LoraTerm(a.t().contiguous().to(device, dtype), parts))
-        return {k: LoraGroup(v) for k, v in out.items()}
+            a_t = None if first is not None else a.t().contiguous().to(device, dtype)
+            if a_t is None:
+                a_t = torch.empty(a.shape[1], a.shape[0], dtype=dtype, device="meta")
+            out.setdefault(id(lin), []).append(LoraTerm(a_t, parts))
+        return {k: LoraGroup(v, (first[k].a_t, first[k].dense) if first is not None else None)
+                for k, v in out.items()}

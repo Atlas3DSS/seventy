@@ -116,12 +116,12 @@ def test_entry_mixer_and_loop_cd_follow_their_formulas():
     ns, na = norm(s, t[e + "norm_s.weight"]), norm(a, t[e + "norm_a.weight"])
     delta = torch.cat((ns, na), -1) @ t[e + "entry_a"].T @ t[e + "entry_b"].T
     want = a + gs * (ns * rms(a) / rms(ns) - a) + gm * delta
-    torch.testing.assert_close(loop.Entry(t, 1, 0, "cpu")(a, s), want, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(loop.Entry(t, 1, 0, "cpu", {})(a, s), want, rtol=1e-5, atol=1e-5)
     m = "core_steps.0.mixer."
     g = t[m + "gamma"] + t[m + "gamma_pass"][2] + t[m + "gamma_rem"][1]
     k = t[m + "delta_kappa"] + t[m + "dkappa_pass"][2] + t[m + "dkappa_rem"][1]
     want = x + k * x + g * (norm(s, t[m + "norm.weight"]) @ t[m + "mix_a"].T @ t[m + "mix_b"].T)
-    torch.testing.assert_close(loop.Mixer(t, 0, 2, 1, "cpu")(x, s), want, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(loop.Mixer(t, 0, 2, 1, "cpu", {})(x, s), want, rtol=1e-5, atol=1e-5)
     hcd = x + 0.15 * (x - s)
     torch.testing.assert_close(loop.loop_cd(x, s, 0.15), hcd * rms(x) / rms(hcd))
 
