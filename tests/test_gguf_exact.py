@@ -1,6 +1,6 @@
 """The exact GGUF products (csrc/gguf_gemv.cu) against FP64 products of the CPU-dequantized weights: gguf_gemv on
 dense rows and on expert plans, the fused gate, up and SwiGLU (gguf_gemv_swiglu), and the prefill expert GEMM
-(gguf_moe_gemm) in each of its input and output orders; the Q4_K, Q5_K and Q6_K expert tiles (gguf_tile_k) on their
+(gguf_moe_gemm) in each of its input and output orders; the Q4_K, Q5_K and Q6_K tiles (gguf_tile_k) on their
 kernel and, bit for bit as the GGUF rows, on the others; the planar repacks (gguf_planar, gguf_unplanar) and the Q8_0
 and K-quant tiles (gguf_tile, gguf_untile, gguf_select, gguf_untile_k) round-trip."""
 
@@ -203,7 +203,7 @@ def test_q8_0_tiles_round_trip():
 @pytest.mark.parametrize("k", [256, 512, 1024, 2048])
 @pytest.mark.parametrize("tokens", [1, 5])
 def test_expert_tiles_match_fp64(tokens, k):
-    """Q4_K, Q5_K and Q6_K experts in 32-row tiles (Q4_KT, Q5_KT, Q6_KT) on gguf_kt_kernel, with 1 to 8 steps per row (1
+    """Q4_K, Q5_K and Q6_K experts in 32-row tiles (GGUF_TILED) on gguf_kt_kernel, with 1 to 8 steps per row (1
     to 4 splits) and 96 rows (a partial block): a plan's products with pair weights and the fused gate, up and SwiGLU
     match the FP64 products of the dequantized weights, the same from a pointer table, and each pair bit for bit the
     same as in a step of one token."""
@@ -252,8 +252,8 @@ def test_expert_tiles_match_fp64(tokens, k):
 
 
 def test_expert_tiles_in_the_other_kernels():
-    """The other kernels read Q4_KT, Q5_KT and Q6_KT tiles bit for bit as the Q4_K, Q5_K and Q6_K rows (dense rows, the
-    prefill expert GEMM); gguf_untile_k undoes gguf_tile_k, and gguf_dequant reads the tiles."""
+    """The prefill expert GEMM reads the tiles (GGUF_TILED) bit for bit as the GGUF rows;
+    gguf_untile_k undoes gguf_tile_k, and gguf_dequant reads the tiles."""
     from seventy.ops import kernels
 
     for kind in TILED:
@@ -266,10 +266,6 @@ def test_expert_tiles_in_the_other_kernels():
         assert torch.equal(kernels.gguf_dequant(tw[1], tk, k), kernels.gguf_dequant(w[1], kind, k))
         g = torch.Generator().manual_seed(len(kind))
         x = (torch.randn(tokens, k, generator=g) * 0.3).half().cuda()
-        a, b = (torch.zeros(8, n, dtype=torch.float32, device="cuda") for _ in range(2))
-        kernels.gguf_gemv(x[:8], w[0], kind, k, a)
-        kernels.gguf_gemv(x[:8], tw[0], tk, k, b)
-        assert torch.equal(a, b), kind
         ids = torch.stack([torch.randperm(experts, generator=g)[:top] for _ in range(tokens)]).int().reshape(-1).cuda()
         pw = torch.rand(tokens * top, generator=g).cuda()
         plan, _, _ = kernels.moe_plan_large(ids, 0, experts, 64)
@@ -277,3 +273,47 @@ def test_expert_tiles_in_the_other_kernels():
         kernels.gguf_moe_gemm(x, w, kind, k, a, plan, row_div=top, pair_weight=pw)
         kernels.gguf_moe_gemm(x, tw, tk, k, b, plan, row_div=top, pair_weight=pw)
         assert torch.equal(a, b), kind
+
+
+@pytest.mark.parametrize("k", [256, 1024, 2048])
+def test_dense_tiles_match_fp64(k):
+    """Dense Q4_K, Q5_K and Q6_K weights in 32-row tiles on gguf_kt_kernel without a plan (1 to 32 rows of x,
+    8 per slot): FP16 and FP32 outputs (the column slice of a wider output) match the FP64 products, and each row of x
+    gives the same sums alone as in any number of rows."""
+    from seventy.ops import kernels
+
+    for kind in TILED:
+        n = 96
+        w, _, dense = weights(kind, False, 1, n, k, k + len(kind))
+        tw, tk = kernels.gguf_tile_k(w[0], kind), kernels.GGUF_TILED[kind]
+        g = torch.Generator().manual_seed(k)
+        x = (torch.randn(32, k, generator=g) * 0.3).half().cuda()
+        want = x.double().cpu() @ dense[0].T
+        alone = torch.zeros(1, n, dtype=torch.float32, device="cuda")
+        kernels.gguf_gemv(x[5:6], tw, tk, k, alone)
+        for m in (1, 5, 8, 13, 32):
+            wide = torch.zeros(m, n + 40, dtype=torch.float32, device="cuda")
+            kernels.gguf_gemv(x[:m], tw, tk, k, wide[:, 20 : 20 + n])
+            close(wide[:, 20 : 20 + n], want[:m])
+            assert bool((wide[:, :20] == 0).all()) and bool((wide[:, 20 + n :] == 0).all())
+            if m > 5:
+                assert torch.equal(wide[5:6, 20 : 20 + n], alone), (kind, m)
+            h = torch.zeros(m, n, dtype=torch.float16, device="cuda")
+            kernels.gguf_gemv(x[:m], tw, tk, k, h)
+            close(h, want[:m].half().double(), rtol=1e-3)
+
+
+def test_dense_tiles_untile_select_and_dequant_on_the_gpu():
+    """gguf_untile_k_gpu gives the GGUF rows of the tiles (as gguf_untile_k), gguf_dequant reads the tiles, and
+    gguf_select of tiles gives the tiles of the selected rows."""
+    from seventy.ops import kernels
+
+    for kind in TILED:
+        n, k = 128, 1024
+        w, _, _ = weights(kind, False, 1, n, k, 3 + len(kind))
+        tw, tk = kernels.gguf_tile_k(w[0], kind), kernels.GGUF_TILED[kind]
+        back, base = kernels.gguf_untile_k_gpu(tw, tk, k)
+        assert base == kind and torch.equal(back, w[0])
+        assert torch.equal(kernels.gguf_dequant(tw, tk, k), kernels.gguf_dequant(w[0], kind, k))
+        index = torch.randperm(n, generator=torch.Generator().manual_seed(1))[:64].cuda()
+        assert torch.equal(kernels.gguf_select(tw, tk, k, index), kernels.gguf_tile_k(w[0][index], kind))

@@ -19,6 +19,9 @@ SMALL_BATCH = 64
 GGUF_COLS = 8
 GGUF_ROWS = 32
 GGUF_STEP_ROWS = 128
+GGUF_TILE_ROWS = 4096
+"""Dense Q4_K, Q5_K and Q6_K weights (kernels.GGUF_TILED) with whole 32-row tiles load as tiles for the tiled
+kernel, this many rows at a time (a multiple of 32)."""
 GGUF_INT8 = os.environ.get("SEVENTY_GGUF_INT8", "0") == "1"
 """GGUF weights: up to GGUF_ROWS rows of x in one launch of the exact tensor-core kernel (csrc/gguf_gemv.cu) per
 part; with SEVENTY_GGUF_INT8=1 (engine option --gguf-int8, and for types that kernel does not have) llama.cpp's int8
@@ -154,6 +157,11 @@ class Linear:
                 if (kind == "Q8_0" and w.is_cuda and not GGUF_INT8 and w.shape[0] % 32 == 0
                         and kernels.gguf_gemv_fits("Q8_0T", k)):
                     w, kind = kernels.gguf_tile(w, k), "Q8_0T"
+                elif (kind in kernels.GGUF_TILED and w.is_cuda and not GGUF_INT8 and w.shape[0] % 32 == 0
+                        and kernels.gguf_gemv_fits(kernels.GGUF_TILED[kind], k)):
+                    for r in range(0, w.shape[0], GGUF_TILE_ROWS):
+                        w[r : r + GGUF_TILE_ROWS] = kernels.gguf_tile_k(w[r : r + GGUF_TILE_ROWS], kind)
+                    kind = kernels.GGUF_TILED[kind]
                 elif kind in kernels.GGUF_PLANAR and w.is_cuda and not GGUF_INT8 and kernels.gguf_gemv_fits(kind, k):
                     w, kind = kernels.gguf_planar(w, kind), kernels.GGUF_PLANAR[kind]
                 self.gguf.append((w, kind, k))

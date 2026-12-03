@@ -1174,7 +1174,8 @@ def gguf_untile(rows: torch.Tensor, k: int, index: torch.Tensor | None = None) -
 
 
 GGUF_TILED = {"Q4_K": "Q4_KT", "Q5_K": "Q5_KT", "Q6_K": "Q6_KT"}
-"""K-quant types of routed experts that load as 32-row tiles (gguf_tile_k), and the tiled type names."""
+"""K-quant types of routed experts and dense weights that load as 32-row tiles (gguf_tile_k), and the tiled type
+names."""
 GGUF_TILED_CHUNKS = {"Q4_K": 9, "Q5_K": 11, "Q6_K": 13}
 """16-byte chunks per block of each type of GGUF_TILED (the first: d, dmin and the scales; Q5_K: then qh; Q6_K: the
 scales, then 3 per unit, and the 2 bytes of d of each row after the chunks of the 32 rows)."""
@@ -1254,9 +1255,25 @@ def gguf_untile_k(rows: torch.Tensor, kind: str) -> tuple[torch.Tensor, str]:
     return _kt_words(b.reshape(-1, n, nb, c, 4, 4)).reshape(rows.shape), base
 
 
+def gguf_untile_k_gpu(rows: torch.Tensor, kind: str, k: int) -> tuple[torch.Tensor, str]:
+    """gguf_untile_k of tiles [n, bytes] on the GPU in one launch (seventy_gguf_untile_k)."""
+    out = torch.empty_like(rows)
+    check("gguf_untile_k", lib().seventy_gguf_untile_k(out.data_ptr(), rows.data_ptr(), rows.shape[0], k,
+                                                        GGUF_TYPE_IDS[kind], _stream(rows)))
+    return out, next(b for b, t in GGUF_TILED.items() if t == kind)
+
+
 def gguf_select(rows: torch.Tensor, kind: str, k: int, index: torch.Tensor) -> torch.Tensor:
     """The weight rows index (in that order) of GGUF rows of kind, in the same layout. Q8_0T tiles are taken apart
-    and tiled again GGUF_SELECT_ROWS rows at a time (index: a multiple of 32 rows)."""
+    and tiled again GGUF_SELECT_ROWS rows at a time; K-quant tiles (GGUF_TILED) are taken apart whole (index: a
+    multiple of 32 rows)."""
+    if kind in GGUF_TILED.values():
+        base, (plain, _) = next(b for b, t in GGUF_TILED.items() if t == kind), gguf_untile_k_gpu(rows, kind, k)
+        out = plain.index_select(0, index)
+        del plain
+        for r in range(0, out.shape[0], GGUF_SELECT_ROWS):
+            out[r : r + GGUF_SELECT_ROWS] = gguf_tile_k(out[r : r + GGUF_SELECT_ROWS], base)
+        return out
     if kind != "Q8_0T":
         return rows.index_select(0, index).contiguous()
     out = torch.empty(index.numel(), rows.shape[1], dtype=rows.dtype, device=rows.device)
@@ -1296,7 +1313,7 @@ def gguf_dequant(rows: torch.Tensor, kind: str, k: int) -> torch.Tensor:
     if kind in GGUF_PLANAR.values():
         rows, kind = gguf_unplanar(rows, kind, k)
     elif kind in GGUF_TILED.values():
-        rows, kind = gguf_untile_k(rows, kind)
+        rows, kind = gguf_untile_k_gpu(rows, kind, k) if rows.is_cuda else gguf_untile_k(rows, kind)
     out = torch.empty(rows.shape[0], k, dtype=torch.float16, device=rows.device)
     check("gguf_dequant", lib().seventy_gguf_dequant(out.data_ptr(), rows.data_ptr(), rows.shape[0], k,
                                                      GGUF_TYPE_IDS[kind], _stream(rows)))

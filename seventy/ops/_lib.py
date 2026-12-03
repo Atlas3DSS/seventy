@@ -134,6 +134,7 @@ SIGNATURES = {
                                     _P]),
     "seventy_gguf_moe_gemm": (_I32, [_P, _I32, _P, _I32, _I32, _I32, _I32, _P, _P, _I64, _P, _P, _P, _P, _P, _I32, _P,
                                       _I32, _P]),
+    "seventy_gguf_untile_k": (_I32, [_P, _P, _I64, _I32, _I32, _P]),
     "seventy_gguf_gemv_swiglu": (_I32, [_P, _I32, _P, _I32, _I32, _I32, _I32, _I32, _P, _P, _P, _P, _I64, _P, _P, _P,
                                          _P, _P, _I32, _I32, _P]),
     "seventy_gguf_gemv_type": (_I32, [_I32, _I32]),
