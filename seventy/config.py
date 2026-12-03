@@ -291,6 +291,18 @@ def loop_adapter_width(file: str | Path) -> int | None:
     return int(entry["shape"][0]) if entry else None
 
 
+def loop_adapter_experts(file: str | Path) -> int | None:
+    """The routed experts of the routers that a loop adapter file changes (the rows of a router's B or of a PEFT
+    adapter's routers), or None when it changes none."""
+    file = Path(file)
+    if file.name == "adapter_model.safetensors":
+        header = _safetensors_header(file.parent / "router_weights.safetensors")
+    else:
+        header = {k: v for k, v in _safetensors_header(file).items() if k.endswith(".mlp.gate.lora_b")}
+    shapes = [v["shape"] for k, v in header.items() if k != "__metadata__"]
+    return int(shapes[0][0]) if shapes else None
+
+
 LOOP_PASSES = 3
 """The passes of a loop adapter with no number given, unless its metadata gives its own (loop_default_passes)."""
 
@@ -353,6 +365,10 @@ def load_config(path: str | Path, yarn_factor: float | None = None,
             if have is not None and have != width:
                 raise ValueError(f"the loop adapter works on a stream of {have} values, this model's has {width}: "
                                  f"the adapter is for another model")
+            experts = loop_adapter_experts(spec.adapter)
+            if experts is not None and experts != cfg.text.num_experts:
+                raise ValueError(f"the loop adapter's routers have {experts} experts, this model's "
+                                 f"{cfg.text.num_experts}: the adapter is for another model")
             cfg = dataclasses.replace(cfg, text=dataclasses.replace(cfg.text, loop=spec))
     return cfg
 

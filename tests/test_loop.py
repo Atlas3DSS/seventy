@@ -7,7 +7,8 @@ import json
 import pytest
 import torch
 
-from seventy.config import LOOP_INDEX, LoopSpec, loop_adapter_choice, loop_adapter_file, loop_spec
+from seventy.config import (LOOP_INDEX, LoopSpec, loop_adapter_choice, loop_adapter_experts, loop_adapter_file,
+                            loop_spec)
 from seventy.model import loop
 from seventy.model.layers import ACTIVE_LORA, Linear
 
@@ -323,3 +324,29 @@ def test_grouped_entry_and_mixers_follow_the_version_3_formulas():
     mp = loop.MixerPass([loop.Mixer(t, 0, 0, 0, "cpu", {}, math)], {})
     torch.testing.assert_close(mp.stream(0, x, mp.prepare(s)), want, rtol=1e-5, atol=1e-5)
     assert loop.LoopMath.of({"loop_config": {"core_start": 24}}) == loop.LoopMath()
+
+
+def test_gguf_output_projection_terms_take_the_tiled_column_order():
+    """A low-rank term on a GGUF Gated DeltaNet output projection: its input arrives tile-major
+    (GatedDeltaNetLayer._owned: value head r of key group g at r * groups + g), so A's columns follow (tiled_columns)
+    and the product is the same."""
+    torch.manual_seed(7)
+    per, groups, dv, rank = 3, 2, 4, 5
+    x = torch.randn(2, per * groups * dv)
+    a = torch.randn(rank, per * groups * dv)
+    tiled = x.reshape(2, groups, per, dv).transpose(1, 2).reshape(2, -1)
+    torch.testing.assert_close(tiled @ a[:, loop.tiled_columns(per, groups, dv)].T, x @ a.T)
+
+
+def test_the_router_size_of_an_adapter_is_read_from_its_header(tmp_path):
+    """loop_adapter_experts: the rows of a router term's B (None without router terms), which load_config checks
+    against the model's routed experts."""
+    from safetensors.torch import save_file
+
+    f = tmp_path / "ckpt_final.safetensors"
+    save_file({"core_steps.0.layer.mlp.gate.lora_b": torch.zeros(8, 4), "workspace_entry.entry_b": torch.zeros(6, 2)},
+              str(f))
+    assert loop_adapter_experts(f) == 8
+    g = tmp_path / "plain.safetensors"
+    save_file({"workspace_entry.entry_b": torch.zeros(6, 2)}, str(g))
+    assert loop_adapter_experts(g) is None

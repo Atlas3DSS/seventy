@@ -616,7 +616,8 @@ function defaultName() { const m = currentModel(); return m ? m.name.split("/").
    installed or not. */
 function modelAdapter() {
   const m = currentModel(), d = (m && m.details) || {};
-  return adapters.find((a) => a.fits && a.fits.layers === d.layers && a.fits.hidden === d.hidden && d.weights !== "gguf");
+  return adapters.find((a) => a.fits && a.fits.layers === d.layers && a.fits.hidden === d.hidden
+    && (a.fits.experts === undefined || a.fits.experts === (d.experts || 0)));
 }
 function loopState() {
   const a = modelAdapter(), ok = !!(a && a.installed);

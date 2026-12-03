@@ -90,6 +90,7 @@ def classify(raw: dict, where: str, name: str, size: int, tokenizer: bool, mtp: 
         "architecture": cfg.architecture, "layers": t.num_layers, "hidden": t.hidden_size,
         "weights": cfg.quant.method, "vision": cfg.vision is not None,
         "max_context": t.max_context, "kv_heads": t.num_kv_heads, "mtp": mtp, "moe": t.is_moe,
+        "experts": t.num_experts if t.is_moe else 0,
         "mtp_tokens": 4,
         "gpu_counts": [n for n in GPU_COUNTS if not split_problems(cfg, n)],
         "fits": fits(cfg, size, gpu_bytes, gpu_count) if gpu_bytes and size else None,
@@ -338,7 +339,7 @@ def check_gguf_remote(repo: str, info, files: dict, revision, endpoint, token, g
         base_info = classify(raw, repo, repo, max((v["size"] for v in variants), default=1) or 1, True, None)
         reasons += base_info.reasons if not base_info.ok else []
         details.update({k: base_info.details.get(k) for k in ("architecture", "layers", "hidden", "max_context",
-                                                              "kv_heads", "gpu_counts")})
+                                                              "kv_heads", "gpu_counts", "experts")})
         try:
             cfg = parse_config(raw)
             for v in variants:
@@ -396,13 +397,13 @@ RECOMMENDED_ADAPTERS = (
      "needs": "about 0.2 GB on each GPU; each extra pass adds KV cache and state",
      "about": "recurrent depth: the core layers 16 to 31 run 2 to 4 times for each token (Looped-Qwen3.8-Flash-Next, "
               "the merged adapter): slower tokens, fewer of them for hard tasks",
-     "fits": {"layers": 48, "hidden": 2560}, "passes": 2, "max_passes": 9},
+     "fits": {"layers": 48, "hidden": 2560, "experts": 512}, "passes": 2, "max_passes": 9},
     {"key": "loop-35b-a3b", "flavor": "Loop adapter", "kind": "for Qwen3.6-35B-A3B",
      "repo": "SV212/Qwen3.6-35B-A3B-Looped", "variant": None, "size": 0.76e9,
      "needs": "about 0.3 GB on each GPU; each extra pass adds KV cache and state",
      "about": "recurrent depth: the layers 12 to 27 run 3 times for each token (Loop-V3: low-rank terms on every "
               "layer and trained routers): slower tokens, fewer of them for hard tasks",
-     "fits": {"layers": 40, "hidden": 2048}, "passes": 3, "max_passes": 3},
+     "fits": {"layers": 40, "hidden": 2048, "experts": 256}, "passes": 3, "max_passes": 3},
 )
 """Loop adapters (seventy/model/loop.py) of the Models page, and the models they fit (details of check)."""
 

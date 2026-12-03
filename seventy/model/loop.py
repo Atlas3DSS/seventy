@@ -181,6 +181,13 @@ class LoraGroup:
                 y[:, off : off + b_t.shape[1]].addmm_(u[:, r0:r1], b_t)
 
 
+def tiled_columns(per: int, groups: int, dv: int) -> torch.Tensor:
+    """The checkpoint's input columns of a GGUF Gated DeltaNet output projection in its order (GGUFCheckpoint.gguf_part:
+    value head r of key group g at r * groups + g, for groups key groups of per value heads of dv values)."""
+    r, g, d = torch.meshgrid(torch.arange(per), torch.arange(groups), torch.arange(dv), indexing="ij")
+    return ((g * per + r) * dv + d).reshape(-1)
+
+
 class RouterTerm:
     """The low-rank term of a MoE router in one layer visit, in FP32: logits[:, :E] += (x a_t) b_t (moe.MoE adds it
     to its router logits)."""
@@ -449,6 +456,9 @@ class LoopAdapter:
             if gates is not None and f"{router}.pass_delta" in t:
                 gate = gate + t[f"{router}.pass_delta"][gates[0]].float() + t[f"{router}.rem_delta"][gates[1]].float()
             b = b * (gate * alpha / a.shape[0])
+            if b.shape[0] != layer.mlp.router.shape[0]:
+                raise ValueError(f"the loop adapter's routers have {b.shape[0]} experts, this model's "
+                                 f"{layer.mlp.router.shape[0]}: the adapter is for another model")
             out[id(layer.mlp)] = RouterTerm(a.t().contiguous().to(device), b.t().contiguous().to(device))
         for module, (owner, attr) in LORA_TARGETS.items():
             key = f"{prefix}.{module}"
@@ -471,6 +481,8 @@ class LoopAdapter:
                 continue
             if lin.cols is not None:
                 a = a[:, lin.cols[0] : lin.cols[1]]
+            if getattr(lin, "tiled", None):
+                a = a[:, tiled_columns(*lin.tiled)]
             parts = [(off, b[r0:r1].t().contiguous().to(device, dtype)) for off, r0, r1 in rows]
             a_t = None if first is not None else a.t().contiguous().to(device, dtype)
             if a_t is None:

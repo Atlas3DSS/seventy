@@ -154,6 +154,8 @@ class GatedDeltaNetLayer:
         self.out_proj = Linear(ckpt, [Source(f"{p}.out_proj")], dtype, device, cols=(o0 * dv, o1 * dv),
                                keep_dense=keep_dense)
         self.tiled_out = cfg.gdn_v_heads // cfg.gdn_k_heads if self.out_proj.gguf is not None else 0
+        if self.tiled_out:
+            self.out_proj.tiled = (self.tiled_out, (o1 - o0) // self.tiled_out, dv)
         conv = ckpt.tensor(f"{p}.conv1d.weight").squeeze(1)
         self.conv_weight = torch.cat([conv[r0:r1] for r0, r1 in qkv_rows]).float().to(device)
         self.a_log = ckpt.tensor(f"{p}.A_log")[b0:b1].float().to(device)
@@ -588,8 +590,6 @@ class Qwen35TextModel:
             self.gdn_params = tuple(stacked)
         self.loop = None
         if lp is not None:
-            if hasattr(ckpt, "gguf_part"):
-                raise ValueError("loop adapters take checkpoints in safetensors (BF16 or quantized), not GGUF files")
             from .loop import LoopAdapter
 
             if any(getattr(self.layers[i], "ple", None) is not None for i in range(lp.core_start, len(self.layers))):
