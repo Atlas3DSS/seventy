@@ -525,6 +525,7 @@ async function loadStart() {
   if (s.gpus) for (const c of $("f-gpus").querySelectorAll("input")) c.checked = s.gpus.includes(+c.value);
   for (const [k, id] of Object.entries(field)) if (k in s && s[k] !== null && k !== "model" && k !== "draft_model" && k !== "api_key") $(id).value = s[k];
   if ("thinking" in s) $("f-think").value = s.thinking ? "1" : "0";
+  $("f-preserve").checked = s.preserve_thinking !== false;
   if ("cuda_graphs" in s) $("f-graphs").checked = s.cuda_graphs;
   if ("gguf_int8" in s) $("f-int8").checked = !!s.gguf_int8;
   mtpByHand = !!s.mtp_tokens;
@@ -539,7 +540,12 @@ async function loadStart() {
   nameByHand = !!s.served_model_name && s.served_model_name !== defaultName();
   if (!nameByHand) $("f-name").value = defaultName();
   yarnState();
-  $("f-ctk").value = s.chat_template_kwargs ? JSON.stringify(s.chat_template_kwargs) : "";
+  const ctk = { ...(s.chat_template_kwargs || {}) };
+  if ("preserve_thinking" in ctk) {
+    if (!("preserve_thinking" in s)) $("f-preserve").checked = ctk.preserve_thinking === true;
+    delete ctk.preserve_thinking;
+  }
+  $("f-ctk").value = Object.keys(ctk).length ? JSON.stringify(ctk) : "";
   modelNote();
   if (!targets.length) $("model-note").replaceChildren("No model on this machine yet: open ",
     el("a", { href: "#", onclick: (e) => { e.preventDefault(); show("models"); } }, "Models"), " and download a recommended model.");
@@ -670,6 +676,7 @@ function settingsFromForm() {
     gpus: [...$("f-gpus").querySelectorAll("input:checked")].map((c) => +c.value),
     max_model_len: num("f-maxlen"), max_num_seqs: num("f-seqs") || 8, gpu_memory_utilization: Math.min(1, num("f-util") || 1),
     prefill_budget: num("f-prefill") || 8192, kv_cache_dtype: $("f-kv").value, thinking: $("f-think").value === "1",
+    preserve_thinking: $("f-preserve").checked,
     max_images_per_request: num("f-images") ?? 20, max_videos_per_request: num("f-videos") ?? 1, max_image_pixels: num("f-pixels"),
     served_model_name: $("f-name").value || null, host: $("f-host").value, port: num("f-port") || 8000,
     api_key: $("f-key").value || null, cuda_graphs: $("f-graphs").checked, prefix_cache: $("f-prefix").checked,
@@ -753,6 +760,9 @@ const TIPS = {
   think: ["Thinking by default",
     "When it is on, the model writes out its reasoning before the answer. This gives better answers to hard questions, but uses more tokens and time.",
     "Each request can still turn it on or off (chat_template_kwargs: enable_thinking)."],
+  preserve: ["Keep the thinking of earlier turns",
+    "When it is on, the prompt keeps the model's reasoning from the earlier replies of a conversation (the chat template option preserve_thinking). Each request then starts with the same text as the request before it, so the prefix cache reads that text instead of computing it again, and the model sees how it reasoned before. Agents get faster turns and steadier answers as the conversation grows.",
+    "The client must send the reasoning back with each earlier reply (reasoning_content), as agent frameworks do. When it is off, the earlier thinking is dropped at each new user message: prompts are shorter, but the engine reads the replies since the previous user message again. Qwen3.6 templates drop it by default, Qwen3.8 templates keep it. A request can still set preserve_thinking in its chat_template_kwargs."],
   vision: null,
   offload: null,
   mtp: ["MTP draft tokens per step",
@@ -777,7 +787,7 @@ const TIPS = {
     "How many earlier prompts (with their replies) the prefix cache keeps for each stream, besides the prompts that run now. A new request that starts with one of them reads it from the cache instead of computing it again.",
     "Each entry takes one state slot of GPU memory (as a stream does). More entries help when many different long prompts come back often; fewer leave a bigger KV cache."],
   ctk: ["More chat template options",
-    "Options for the model's chat template in every request, as a JSON object, for example {\"preserve_thinking\": true} or {\"reasoning_effort\": \"low\"}, when the model's template reads them. Thinking by default is set above.",
+    "Options for the model's chat template in every request, as a JSON object, when the model's template reads them. For example {\"reasoning_effort\": \"medium\"}: Qwen3.8 templates take xhigh (their default), medium or low. Thinking by default and the thinking of earlier turns are set above.",
     "A request's own chat_template_kwargs take the place of these. Leave the box clear if you are not sure."],
   profile: ["Expert profile file",
     "With experts in host memory, the experts that the model uses most stay on the GPU. The profile file says which ones those are: by default, the profile built into seventy for the model.",
@@ -879,7 +889,7 @@ document.addEventListener("keydown", (e) => {
 });
 addEventListener("scroll", placeTip, true);
 addEventListener("resize", placeTip);
-for (const id of Object.values(field).concat(["f-think", "f-graphs", "f-prefix", "f-offload", "f-ctk", "f-entries"])) $(id).addEventListener("input", schedulePlan);
+for (const id of Object.values(field).concat(["f-think", "f-preserve", "f-graphs", "f-prefix", "f-offload", "f-ctk", "f-entries"])) $(id).addEventListener("input", schedulePlan);
 $("f-model").addEventListener("change", () => {
   $("f-maxlen").value = "";
   if (!nameByHand) $("f-name").value = defaultName();

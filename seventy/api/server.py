@@ -46,6 +46,16 @@ def _generation_defaults(model_path: Path) -> dict:
     return {k: raw[k] for k in ("temperature", "top_p", "top_k", "min_p", "repetition_penalty") if k in raw}
 
 
+def template_kwargs(defaults: dict, body: dict) -> dict:
+    """The chat template options of a request: the server defaults, then the request's own chat_template_kwargs key by
+    key, then the OpenAI field reasoning_effort when the request's chat_template_kwargs do not set it."""
+    own = body.get("chat_template_kwargs") or {}
+    kwargs = {**defaults, **own}
+    if body.get("reasoning_effort") and "reasoning_effort" not in own:
+        kwargs["reasoning_effort"] = body["reasoning_effort"]
+    return kwargs
+
+
 def _stop_list(stop) -> list[str]:
     if stop is None:
         return []
@@ -155,9 +165,7 @@ def create_app(config: ServerConfig) -> FastAPI:
             raise ValueError(f"the request has {n_img} images; the limit is {config.max_images_per_request}")
         if n_vid > config.max_videos_per_request:
             raise ValueError(f"the request has {n_vid} videos; the limit is {config.max_videos_per_request}")
-        kwargs = {**config.default_chat_template_kwargs, **(body.get("chat_template_kwargs") or {})}
-        if body.get("reasoning_effort"):
-            kwargs.setdefault("reasoning_effort", body["reasoning_effort"])
+        kwargs = template_kwargs(config.default_chat_template_kwargs, body)
         tools = body.get("tools") if body.get("tool_choice") != "none" else None
         text = template.render(multimodal.template_messages(messages) if urls else messages, tools=tools,
                                add_generation_prompt=True, **kwargs)

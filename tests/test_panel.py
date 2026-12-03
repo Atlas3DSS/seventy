@@ -43,7 +43,8 @@ def test_settings_command_keeps_the_key_off_the_command_line(monkeypatch):
     cmd = s.command()
     assert "sk-secret" not in " ".join(cmd)
     assert cmd[cmd.index("--gpus") + 1] == "2,3" and "--draft-model" in cmd
-    assert json.loads(cmd[cmd.index("--default-chat-template-kwargs") + 1]) == {"enable_thinking": False}
+    assert json.loads(cmd[cmd.index("--default-chat-template-kwargs") + 1]) == {"preserve_thinking": True,
+                                                                               "enable_thinking": False}
     env = s.environment()
     assert env["SEVENTY_API_KEY"] == "sk-secret" and env["CUDA_VISIBLE_DEVICES"] == "2,3"
     assert env["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID" and "LD_LIBRARY_PATH" not in env
@@ -564,20 +565,24 @@ def test_probes_run_in_the_background_and_feed_the_plan(model_path, tmp_path, mo
 
 def test_settings_command_has_every_engine_option():
     """The options of the Start page reach the engine command: YaRN, the activation reserve, the prefix cache
-    entries, the reply limit, the expert profile and the chat template options (with thinking off merged in)."""
+    entries, the reply limit, the expert profile and the chat template options (with thinking off and the toggle of
+    earlier thinking merged in: the toggle wins over the same key in the options)."""
     s = Settings(model="/m", gpus=[0], yarn_factor=2.0, activation_reserve=1.5, cache_entries=12,
                  max_tokens_default=4096, expert_offload=0.25, expert_profile="/p.json", thinking=False,
-                 chat_template_kwargs={"preserve_thinking": True})
+                 preserve_thinking=False,
+                 chat_template_kwargs={"reasoning_effort": "medium", "preserve_thinking": True})
     cmd = s.command()
     pairs = {cmd[i]: cmd[i + 1] for i in range(len(cmd) - 1) if cmd[i].startswith("--")}
     assert pairs["--yarn-factor"] == "2" and pairs["--activation-reserve"] == "1.5"
     assert pairs["--cache-entries"] == "12" and pairs["--max-tokens-default"] == "4096"
     assert pairs["--expert-profile"] == "/p.json"
-    assert json.loads(pairs["--default-chat-template-kwargs"]) == {"preserve_thinking": True, "enable_thinking": False}
+    assert json.loads(pairs["--default-chat-template-kwargs"]) == {"reasoning_effort": "medium",
+                                                                   "preserve_thinking": False, "enable_thinking": False}
     plain = Settings(model="/m", gpus=[0], yarn_factor=1.0).command()
     for option in ("--yarn-factor", "--activation-reserve", "--cache-entries", "--max-tokens-default",
-                   "--expert-profile", "--default-chat-template-kwargs"):
+                   "--expert-profile"):
         assert option not in plain
+    assert json.loads(plain[plain.index("--default-chat-template-kwargs") + 1]) == {"preserve_thinking": True}
 
 
 @pytest.mark.model

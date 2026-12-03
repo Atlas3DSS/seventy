@@ -46,6 +46,7 @@ class Settings:
     api_key: str | None = None
     served_model_name: str | None = None
     thinking: bool = True
+    preserve_thinking: bool = True
     max_image_pixels: int | None = None
     max_images_per_request: int = 20
     max_videos_per_request: int = 1
@@ -92,6 +93,7 @@ class Settings:
         if self.served_model_name:
             cmd += ["--served-model-name", self.served_model_name]
         kwargs = dict(self.chat_template_kwargs or {})
+        kwargs["preserve_thinking"] = self.preserve_thinking
         if not self.thinking:
             kwargs["enable_thinking"] = False
         if kwargs:

@@ -20,3 +20,17 @@ def test_tool_call_arguments_are_parsed_without_changing_the_request():
 def test_bad_tool_call_arguments_are_a_request_error(bad):
     with pytest.raises(TemplateError):
         template_messages([call(bad)])
+
+
+def test_template_options_merge_key_by_key():
+    """The server defaults (for example the panel's preserve_thinking) stay unless a request sets the same key; the
+    OpenAI field reasoning_effort counts unless the request's chat_template_kwargs set it."""
+    from seventy.api.server import template_kwargs
+
+    defaults = {"preserve_thinking": True, "reasoning_effort": "medium"}
+    assert template_kwargs(defaults, {}) == defaults
+    assert template_kwargs(defaults, {"chat_template_kwargs": {"enable_thinking": False}}) == {
+        "preserve_thinking": True, "reasoning_effort": "medium", "enable_thinking": False}
+    assert template_kwargs(defaults, {"reasoning_effort": "low"})["reasoning_effort"] == "low"
+    both = {"reasoning_effort": "low", "chat_template_kwargs": {"reasoning_effort": "xhigh", "preserve_thinking": False}}
+    assert template_kwargs(defaults, both) == {"preserve_thinking": False, "reasoning_effort": "xhigh"}
