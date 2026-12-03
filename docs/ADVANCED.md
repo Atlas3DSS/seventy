@@ -351,7 +351,9 @@ Qwen3.6-35B-A3B NVFP4 on one V100 at 300 W, MTP drafter, the same test:
 | 3 | 111 | 260 | 325,408 |
 
 The speed of one stream changes with the text, because the number of accepted drafts changes. On four GPUs with the
-BF16 checkpoint of the 27B, 3 passes keep 57 % of the KV cache tokens of one pass (1,175,392 of 2,055,440).
+BF16 checkpoint of the 27B, 3 passes keep 57 % of the KV cache tokens of one pass (1,175,392 of 2,055,440). Prompt
+reading slows down about as much: the 27B on one GPU reads a prompt of 32,000 tokens at 1,141 tokens/s with 1 pass and
+779 with 3 passes.
 
 Checks of the outputs:
 
