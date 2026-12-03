@@ -380,8 +380,8 @@ The gain is in hard tasks with a reply limit. On the 30 problems of AIME 2025, w
 | Qwen3.6-35B-A3B NVFP4 | 1 (4) | 1 | 4 | 16,210 | 26 |
 | | | 3 | 13 | 10,086 | 10 |
 
-With GGUF files the gains are of the same kind: Qwen3.6-35B-A3B UD-Q4_K_XL solved 14 of 30 with 3 passes (1 pass: 3)
-with 35 % fewer tokens, and Qwen3.8-27B UD-Q4_K_M 9 of the first 15 (1 pass: 7) with 17 % fewer tokens.
+With GGUF files the gains are of the same kind, smaller for the 27B: Qwen3.6-35B-A3B UD-Q4_K_XL solved 14 of 30 with 3
+passes (1 pass: 3) with 35 % fewer tokens, and Qwen3.8-27B UD-Q4_K_M 18 of 30 (1 pass: 16) with 21 % fewer tokens.
 
 With the 27B and Flash-Next, all 30 problems took about the same time with and without the loop: the replies are
 shorter, the tokens slower. The 35B-A3B without the loop thinks longer than the limit on most problems. On easy tasks
