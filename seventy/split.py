@@ -28,7 +28,9 @@ class HeadSplit:
     share key heads). The rank keeps the KV heads kv, computes the query heads heads (all query heads of its KV
     heads, so each KV head serves whole groups in the kernels), and adds the query heads own to the output. When
     the heads do not split evenly, own is a part of heads and neighbouring ranks keep some KV heads twice. With
-    fewer KV heads than ranks, narrow() lets the ranks of a KV head compute only their own query heads."""
+    fewer KV heads than ranks, narrow() lets the ranks of a KV head compute only their own query heads (not with a KV
+    cache whose tokens the ranks of a KV head split, as Qwen4-Exp's: each of them computes all the heads of its
+    share)."""
 
     kv: tuple[int, int]
     heads: tuple[int, int]
