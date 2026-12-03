@@ -36,6 +36,15 @@ SEVENTY_API int seventy_rms_norm(void *out, void *residual_out, const void *x, c
                                  const float *weight, int64_t rows, int dim, float eps, cudaStream_t stream);
 
 /*
+ * The mixer of a loop adapter (csrc/norm.cu): stream_out = x * scale + gain * delta (FP32 math, rounded to FP16) and
+ * out = its RMS norm with weight. FP16 x, out and stream_out [rows, dim]; FP32 scale, gain and weight [dim]; FP32
+ * delta [rows, dim] with row stride delta_ld. stream_out may be x.
+ */
+SEVENTY_API int seventy_loop_mix_norm(void *out, void *stream_out, const void *x, const float *scale, const float *gain,
+                                      const float *delta, int64_t delta_ld, const float *weight, int64_t rows, int dim,
+                                      float eps, cudaStream_t stream);
+
+/*
  * Dequantize an NVFP4 matrix [n, k] to FP16.
  * packed: uint8 [n, k / 2], two E2M1 values per byte, the even column in the low nibble.
  * scales: FP8 E4M3 bytes [n, k / 16], one scale for each group of 16 values along k.
@@ -417,6 +426,15 @@ SEVENTY_API int seventy_silu_mul_scale(void *out, float *scale, const float *gat
 
 /* silu(gate) * up for FP16 gate_up [rows, 2 * inter] (csrc/activation.cu). */
 SEVENTY_API int seventy_silu_mul(void *out, const void *gate_up, int64_t rows, int inter, cudaStream_t stream);
+
+/*
+ * y[t, cols[i] + c] += sum_j u[t, r0s[i] + j] b[i][j, c] for the parts i < parts (up to 8) of one projection's low-rank
+ * terms (csrc/activation.cu): FP16 y and u with row strides y_ld and u_ld, b[i] FP16 [rs[i], ns[i]], up to 64 rows,
+ * rs[i] a multiple of 16 up to 64, ns[i] and cols[i] even. The host arrays are read at the call.
+ */
+SEVENTY_API int seventy_lora_add(void *y, int64_t y_ld, const void *u, int64_t u_ld, const void *const *b,
+                                 const int *cols, const int *ns, const int *r0s, const int *rs, int parts, int rows,
+                                 cudaStream_t stream);
 
 /*
  * Routed experts in GGUF block formats (csrc/gguf.cu; type: the GGML type id: Q4_0 2, Q4_1 3, Q5_0 6, Q5_1 7,

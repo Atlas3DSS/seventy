@@ -910,20 +910,71 @@ def silu_mul_scale(gate_up: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return out, scale
 
 
+def loop_mix_norm(x: torch.Tensor, scale: torch.Tensor, gain: torch.Tensor, delta: torch.Tensor,
+                  weight: torch.Tensor, eps: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """The mixer of a loop adapter in one launch: s = x * scale + gain * delta (FP32 math, rounded to FP16) and its RMS
+    norm with weight. FP16 x [rows, dim]; FP32 scale, gain and weight [dim]; FP32 delta [rows, dim] (rows may be
+    strided). Returns (norm, s) (seventy_loop_mix_norm)."""
+    _expect(x, "x", torch.float16)
+    for t, name in ((scale, "scale"), (gain, "gain"), (weight, "weight")):
+        _expect(t, name, torch.float32)
+    rows, dim = x.shape
+    if any(t.numel() != dim for t in (scale, gain, weight)):
+        raise ValueError("loop_mix_norm: scale, gain and weight need one value per column")
+    if not delta.is_cuda or delta.dtype != torch.float32 or tuple(delta.shape) != (rows, dim) or delta.stride(1) != 1:
+        raise ValueError("loop_mix_norm: delta must be FP32 [rows, dim] with contiguous rows on the GPU")
+    out, s = torch.empty_like(x), torch.empty_like(x)
+    check("loop_mix_norm", lib().seventy_loop_mix_norm(out.data_ptr(), s.data_ptr(), x.data_ptr(), scale.data_ptr(),
+                                                       gain.data_ptr(), delta.data_ptr(), delta.stride(0),
+                                                       weight.data_ptr(), rows, dim, eps, _stream(x)))
+    return out, s
+
+
 LORA_ROWS = 64
 """Most rows of lora_add (seventy_lora_add)."""
 
+LORA_PARTS = 8
+"""Most parts of one lora_add launch."""
 
-def lora_add(y: torch.Tensor, u: torch.Tensor, b: torch.Tensor) -> None:
-    """y += u b in place for FP16 y [rows, n] (rows may be strided, as the columns of a wider output), u [rows, r]
-    (strided too) and b [r, n], up to LORA_ROWS rows and rank 64 (seventy_lora_add)."""
-    for t, name in ((y, "y"), (u, "u"), (b, "b")):
-        if not t.is_cuda or t.dtype != torch.float16:
-            raise ValueError(f"lora_add: {name} must be an FP16 CUDA tensor")
-    if y.stride(1) != 1 or u.stride(1) != 1 or not b.is_contiguous():
-        raise ValueError("lora_add: the rows of y and u and all of b must be contiguous")
-    check("lora_add", lib().seventy_lora_add(y.data_ptr(), y.stride(0), u.data_ptr(), u.stride(0), b.data_ptr(),
-                                             b.shape[0], b.shape[1], y.shape[0], _stream(y)))
+
+class LoraParts:
+    """The parts of one lora_add launch, up to LORA_PARTS: (first output column, first column of u, b) each, b FP16
+    [r, n] contiguous on the GPU with r a multiple of 16 up to 64 and n and the column even. Holds the host arrays of
+    seventy_lora_add (made once) and keeps the b tensors alive."""
+
+    def __init__(self, parts: list[tuple[int, int, torch.Tensor]]):
+        if not 1 <= len(parts) <= LORA_PARTS:
+            raise ValueError(f"lora_add takes 1 to {LORA_PARTS} parts")
+        for col, r0, b in parts:
+            if not b.is_cuda or b.dtype != torch.float16 or not b.is_contiguous() or b.dim() != 2:
+                raise ValueError("lora_add: each b must be a contiguous FP16 CUDA matrix")
+            if b.shape[0] % 16 or b.shape[0] > 64 or b.shape[1] % 2 or col % 2 or col < 0 or r0 < 0:
+                raise ValueError("lora_add: ranks must be multiples of 16 up to 64, columns and widths even")
+        n = len(parts)
+        self.b = [b for _, _, b in parts]
+        self.ptrs = (ctypes.c_void_p * n)(*[b.data_ptr() for b in self.b])
+        self.cols = (ctypes.c_int * n)(*[col for col, _, _ in parts])
+        self.ns = (ctypes.c_int * n)(*[b.shape[1] for b in self.b])
+        self.r0s = (ctypes.c_int * n)(*[r0 for _, r0, _ in parts])
+        self.rs = (ctypes.c_int * n)(*[b.shape[0] for b in self.b])
+        self.count = n
+        self.width = max(col + b.shape[1] for col, _, b in parts)
+        self.rank = max(r0 + b.shape[0] for _, r0, b in parts)
+
+
+def lora_add(y: torch.Tensor, u: torch.Tensor, parts: LoraParts) -> None:
+    """y[:, col : col + n] += u[:, r0 : r0 + r] b in place for each part (col, r0, b) in one launch: FP16 y [rows, >=
+    parts.width] and u [rows, >= parts.rank] (rows may be strided, as the columns of a wider tensor), up to LORA_ROWS
+    rows (seventy_lora_add)."""
+    for t, name in ((y, "y"), (u, "u")):
+        if not t.is_cuda or t.dtype != torch.float16 or t.dim() != 2 or t.stride(1) != 1:
+            raise ValueError(f"lora_add: {name} must be an FP16 CUDA matrix with contiguous rows")
+    if y.shape[0] != u.shape[0] or y.shape[1] < parts.width or u.shape[1] < parts.rank:
+        raise ValueError("lora_add: y or u is smaller than the parts")
+    check("lora_add", lib().seventy_lora_add(y.data_ptr(), y.stride(0), u.data_ptr(), u.stride(0),
+                                             ctypes.addressof(parts.ptrs), ctypes.addressof(parts.cols),
+                                             ctypes.addressof(parts.ns), ctypes.addressof(parts.r0s),
+                                             ctypes.addressof(parts.rs), parts.count, y.shape[0], _stream(y)))
 
 
 def silu_mul(gate_up: torch.Tensor) -> torch.Tensor:

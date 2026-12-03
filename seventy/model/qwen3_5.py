@@ -628,11 +628,12 @@ class Qwen35TextModel:
             m = ref = residual.clone()
             for p in range(1, lp.passes):
                 ref, stream = m, ad.entries[p - 1](anchor, m)
+                mixers = ad.mixers[p - 1]
+                state = mixers.prepare(m)
                 for j, i in enumerate(core):
-                    stream = ad.mixers[p - 1][j](stream, m)
+                    x, stream = mixers.mix(j, stream, state, self.layers[i].input_norm, eps)
                     ACTIVE_LORA.clear()
                     ACTIVE_LORA.update(ad.terms.get((p, i), {}))
-                    x = ops.rms_norm(stream, self.layers[i].input_norm, eps)[0]
                     x, stream = self._layer(i, lp.visit_index(p, i), x, stream, step, cache, rope, slots, stash,
                                             capture if p == last else (), captured)
                 m = stream.clone()

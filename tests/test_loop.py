@@ -129,7 +129,7 @@ def test_entry_mixer_and_loop_cd_follow_their_formulas():
 @pytest.mark.gpu
 @pytest.mark.parametrize("rows", [1, 5, 40])
 def test_lora_group_on_the_gpu_matches_the_products(rows):
-    """LoraGroup on the GPU (k-split product for u, lora_add for each term's columns) against FP32 products: two
+    """LoraGroup on the GPU (k-split product for u, one lora_add launch for all terms) against FP32 products: two
     terms of one projection, one of them on two row ranges."""
     from seventy.ops import kernels_available
 
@@ -140,7 +140,7 @@ def test_lora_group_on_the_gpu_matches_the_products(rows):
     a1, a2 = (torch.randn(k, 16) * 0.05).half().cuda(), (torch.randn(k, 16) * 0.05).half().cuda()
     b1, b2, b3 = ((torch.randn(16, n) * 0.05).half().cuda() for n in (96, 40, 64))
     group = loop.LoraGroup([loop.LoraTerm(a1, [(0, b1), (200, b2)]), loop.LoraTerm(a2, [(100, b3)])])
-    assert group.dense is not None
+    assert group.dense is not None and group.launches is not None
     x = torch.randn(rows, k).half().cuda()
     y = torch.randn(rows, 300).half().cuda()
     want = y.float().clone()
@@ -150,3 +150,66 @@ def test_lora_group_on_the_gpu_matches_the_products(rows):
     want[:, 100:164] += u2 @ b3.float()
     group.apply(x, y)
     torch.testing.assert_close(y.float(), want, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("rows", [3, 17])
+def test_lora_group_splits_its_parts_into_launches_of_eight(rows):
+    """Ten parts (ranks 16 and 32) take two lora_add launches; a rank that is not a multiple of 16 takes the cuBLAS
+    path. Both match FP32 products."""
+    from seventy.ops import kernels, kernels_available
+
+    if not (torch.cuda.is_available() and kernels_available()):
+        pytest.skip("needs a CUDA GPU and the kernel library")
+    torch.manual_seed(rows)
+    k, width = 256, 10 * 48
+    x = torch.randn(rows, k).half().cuda()
+    for ranks in ((16, 32), (16, 8)):
+        a = [(torch.randn(k, r) * 0.05).half().cuda() for r in ranks]
+        bs = [[(torch.randn(r, 48) * 0.05).half().cuda() for _ in range(5)] for r in ranks]
+        terms = [loop.LoraTerm(a[i], [(48 * (5 * i + j), bs[i][j]) for j in range(5)]) for i in range(2)]
+        group = loop.LoraGroup(terms)
+        assert (group.launches is not None) == (ranks == (16, 32))
+        if group.launches is not None:
+            assert [p.count for p in group.launches] == [kernels.LORA_PARTS, 2]
+        y = torch.randn(rows, width).half().cuda()
+        want = y.float().clone()
+        for i in range(2):
+            u = x.float() @ a[i].float()
+            for j in range(5):
+                want[:, 48 * (5 * i + j) : 48 * (5 * i + j + 1)] += u @ bs[i][j].float()
+        group.apply(x, y)
+        torch.testing.assert_close(y.float(), want, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("rows", [3, 70])
+def test_mixer_pass_matches_the_mixers_and_the_norm(rows):
+    """MixerPass (all deltas of a pass from one product, then mix with the layer's input norm) against each Mixer and
+    an RMS norm, on the CPU and (with the kernel library) on the GPU; 70 rows take the per-mixer product."""
+    from seventy.ops import kernels_available
+
+    torch.manual_seed(rows)
+    dim, rank, layers = 64, 8, 3
+    t = {}
+    for i in range(layers):
+        p = f"core_steps.{i}.mixer."
+        t[p + "gamma"], t[p + "delta_kappa"] = torch.randn(dim) * 0.1, torch.randn(dim) * 0.1
+        t[p + "gamma_pass"], t[p + "gamma_rem"] = torch.randn(3, dim) * 0.1, torch.randn(3, dim) * 0.1
+        t[p + "dkappa_pass"], t[p + "dkappa_rem"] = torch.randn(3, dim) * 0.1, torch.randn(3, dim) * 0.1
+        t[p + "norm.weight"] = 1 + torch.randn(dim) * 0.1
+        t[p + "mix_a"], t[p + "mix_b"] = torch.randn(rank, dim) * 0.1, torch.randn(dim, rank) * 0.1
+    devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() and kernels_available() else [])
+    for device in devices:
+        mixers = [loop.Mixer(t, i, 1, 0, device, {}) for i in range(layers)]
+        mp = loop.MixerPass(mixers, {})
+        m = torch.randn(rows, dim, device=device).half()
+        x = torch.randn(rows, dim, device=device).half()
+        state = mp.prepare(m)
+        assert state.dim() == (3 if rows <= loop.MIX_ROWS else 2)
+        weight = (1 + torch.randn(dim) * 0.1).to(device)
+        for j in range(layers):
+            normed, s = mp.mix(j, x, state, weight, 1e-6)
+            want_s = mixers[j](x, m)
+            torch.testing.assert_close(s.float(), want_s.float(), rtol=2e-3, atol=2e-3)
+            sf = want_s.float()
+            want = sf * torch.rsqrt(sf.pow(2).mean(dim=-1, keepdim=True) + 1e-6) * weight
+            torch.testing.assert_close(normed.float(), want, rtol=4e-3, atol=4e-3)

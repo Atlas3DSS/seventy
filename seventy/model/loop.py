@@ -67,9 +67,10 @@ class LoraTerm:
 
 class LoraGroup:
     """The low-rank terms of one Linear in one layer visit: u = x [a_t of every term] in one product (up to
-    kernels.LORA_ROWS rows on the GPU: the k-split dense GEMM), then each term adds its columns of u times its b_t to
-    its output columns (kernels.lora_add); larger steps (prompts) use cuBLAS. a: the joined a_t and its DenseWeight
-    when another pass of the layer made them (the passes differ in b_t only)."""
+    kernels.LORA_ROWS rows on the GPU: the k-split dense GEMM), then all terms add their columns of u times their b_t to
+    their output columns in one kernels.lora_add launch (up to kernels.LORA_PARTS parts each); larger steps (prompts)
+    use cuBLAS. a: the joined a_t and its DenseWeight when another pass of the layer made them (the passes differ in
+    b_t only)."""
 
     def __init__(self, terms: list[LoraTerm], a: tuple | None = None):
         self.terms = terms
@@ -88,15 +89,23 @@ class LoraGroup:
         self.a_t, self.dense = a
         for t in terms:
             t.a_t = None
+        self.launches = None
+        if self.dense is not None:
+            from ..ops import kernels
+
+            parts = [(off, r0, b_t) for (r0, _), term in zip(self.ranks, self.terms) for off, b_t in term.parts]
+            if all((r1 - r0) % 16 == 0 and r1 - r0 <= 64 for r0, r1 in self.ranks) and all(
+                    off % 2 == 0 and b_t.shape[1] % 2 == 0 for off, _, b_t in parts):
+                step = kernels.LORA_PARTS
+                self.launches = [kernels.LoraParts(parts[i : i + step]) for i in range(0, len(parts), step)]
 
     def apply(self, x: torch.Tensor, y: torch.Tensor) -> None:
         from ..ops import kernels
 
-        if self.dense is not None and x.shape[0] <= kernels.LORA_ROWS:
+        if self.launches is not None and x.shape[0] <= kernels.LORA_ROWS:
             u = kernels.dense_gemm(x.contiguous(), self.dense, out_fp32=False)
-            for (r0, r1), term in zip(self.ranks, self.terms):
-                for off, b_t in term.parts:
-                    kernels.lora_add(y[:, off : off + b_t.shape[1]], u[:, r0:r1], b_t)
+            for parts in self.launches:
+                kernels.lora_add(y, u, parts)
             return
         u = x @ self.a_t
         for (r0, r1), term in zip(self.ranks, self.terms):
@@ -150,6 +159,53 @@ class Mixer:
         return (xf + self.k * xf + self.g * delta).to(x.dtype)
 
 
+MIX_ROWS = 64
+"""Most rows of a step whose mixer deltas MixerPass.prepare computes all at once (larger steps: one product per
+mixer)."""
+
+
+class MixerPass:
+    """The mixers of one pass. Their deltas depend on m_{p-1} only, so prepare(m) runs at the start of the pass:
+    u = RMSNorm(m) [A of every core layer] in one product (each layer's norm weight folded into its A), and for steps of
+    up to MIX_ROWS rows also every delta B_i u_i in one batched product. mix(j, x, state, weight, eps) then gives the
+    stream x (1 + kappa_j) + gamma_j delta_j and its RMS norm with the layer's input norm weight (kernels.loop_mix_norm
+    on the GPU). shared: the joined A and stacked B, the same in every pass."""
+
+    def __init__(self, mixers: list[Mixer], shared: dict):
+        self.scale = torch.stack([1.0 + m.k for m in mixers]).contiguous()
+        self.gain = torch.stack([m.g for m in mixers]).contiguous()
+        if "mix_cat" not in shared:
+            shared["mix_cat"] = (torch.cat([m.w[:, None] * m.a_t for m in mixers], dim=1).contiguous(),
+                                 torch.stack([m.b_t for m in mixers]).contiguous())
+        self.a, self.b = shared["mix_cat"]
+
+    def prepare(self, m: torch.Tensor) -> torch.Tensor:
+        """u [rows, layers * rank] (FP32, the norm's scale applied), or for up to MIX_ROWS rows the deltas
+        [layers, rows, dim]."""
+        mf = m.float()
+        u = (mf @ self.a) * torch.rsqrt(mf.pow(2).mean(dim=-1, keepdim=True) + 1e-5)
+        rows, (layers, rank, _) = m.shape[0], self.b.shape
+        if rows > MIX_ROWS:
+            return u
+        return torch.bmm(u.view(rows, layers, rank).transpose(0, 1), self.b)
+
+    def mix(self, j: int, x: torch.Tensor, state: torch.Tensor, weight: torch.Tensor,
+            eps: float) -> tuple[torch.Tensor, torch.Tensor]:
+        """(RMSNorm(s; weight), s) for s = x (1 + kappa_j) + gamma_j delta_j, rounded to x's dtype."""
+        if state.dim() == 3:
+            delta = state[j]
+        else:
+            rank = self.b.shape[1]
+            delta = state[:, j * rank : (j + 1) * rank] @ self.b[j]
+        if x.is_cuda and x.dtype == torch.float16 and weight.dtype == torch.float32:
+            from ..ops import kernels
+
+            return kernels.loop_mix_norm(x.contiguous(), self.scale[j], self.gain[j], delta, weight, eps)
+        s = (x.float() * self.scale[j] + self.gain[j] * delta).to(x.dtype)
+        sf = s.float()
+        return (sf * torch.rsqrt(sf.pow(2).mean(dim=-1, keepdim=True) + eps) * weight.float()).to(x.dtype), s
+
+
 def loop_cd(m: torch.Tensor, ref: torch.Tensor, omega: float) -> torch.Tensor:
     """LoopCD-Hidden: m + omega (m - ref), with the RMS of each row matched to m's (FP32)."""
     mf = m.float()
@@ -159,7 +215,7 @@ def loop_cd(m: torch.Tensor, ref: torch.Tensor, omega: float) -> torch.Tensor:
 
 class LoopAdapter:
     """A loop adapter (module doc) folded for spec.passes passes onto a model's layers (Qwen35TextModel): entries[p - 1]
-    and mixers[p - 1][i] of pass p, and terms[(p, layer)] (p None: the coda): {id(Linear): LoraGroup}."""
+    and mixers[p - 1] (MixerPass) of pass p, and terms[(p, layer)] (p None: the coda): {id(Linear): LoraGroup}."""
 
     def __init__(self, spec: LoopSpec, layers: list, device, dtype: torch.dtype = torch.float16):
         from safetensors.torch import load_file
@@ -181,7 +237,7 @@ class LoopAdapter:
         for p in range(1, T):
             pi, ri = min(p - 1, cap), min(T - 1 - p, cap)
             self.entries.append(Entry(t, pi, ri, device, shared))
-            self.mixers.append([Mixer(t, i, pi, ri, device, shared) for i in range(len(core))])
+            self.mixers.append(MixerPass([Mixer(t, i, pi, ri, device, shared) for i in range(len(core))], shared))
             for i, layer in enumerate(core):
                 gates = (pi, ri) if per_pass else None
                 first = self.terms.get((1, layer))
