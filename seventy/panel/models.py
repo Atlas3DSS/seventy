@@ -390,19 +390,19 @@ RECOMMENDED_ADAPTERS = (
      "needs": "about 0.2 GB on each GPU; each extra pass adds KV cache and state",
      "about": "recurrent depth: the core layers 24 to 39 run 2 to 4 times for each token (Looped-Qwen3.8, adapter "
               "v3.1): slower tokens, fewer of them for hard tasks",
-     "fits": {"layers": 64, "hidden": 5120}, "passes": 3},
+     "fits": {"layers": 64, "hidden": 5120}, "passes": 3, "max_passes": 4},
     {"key": "loop-flash-next", "flavor": "Loop adapter", "kind": "for Qwen3.8 Flash-Next",
      "repo": "sliderforthewin/Looped-Qwen3.8-Flash-Next", "variant": None, "size": 0.27e9,
      "needs": "about 0.2 GB on each GPU; each extra pass adds KV cache and state",
      "about": "recurrent depth: the core layers 16 to 31 run 2 to 4 times for each token (Looped-Qwen3.8-Flash-Next, "
-              "the merged adapter): slower tokens; its authors report fewer of them for hard tasks",
-     "fits": {"layers": 48, "hidden": 2560}, "passes": 2},
+              "the merged adapter): slower tokens, fewer of them for hard tasks",
+     "fits": {"layers": 48, "hidden": 2560}, "passes": 2, "max_passes": 9},
     {"key": "loop-35b-a3b", "flavor": "Loop adapter", "kind": "for Qwen3.6-35B-A3B",
      "repo": "SV212/Qwen3.6-35B-A3B-Looped", "variant": None, "size": 0.76e9,
      "needs": "about 0.3 GB on each GPU; each extra pass adds KV cache and state",
      "about": "recurrent depth: the layers 12 to 27 run 3 times for each token (Loop-V3: low-rank terms on every "
-              "layer and trained routers): slower tokens; its authors report fewer of them for hard tasks",
-     "fits": {"layers": 40, "hidden": 2048}, "passes": 3},
+              "layer and trained routers): slower tokens, fewer of them for hard tasks",
+     "fits": {"layers": 40, "hidden": 2048}, "passes": 3, "max_passes": 3},
 )
 """Loop adapters (seventy/model/loop.py) of the Models page, and the models they fit (details of check)."""
 

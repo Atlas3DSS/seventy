@@ -626,7 +626,9 @@ function loopState() {
   for (const o of $("f-loop").options) {
     const v = +o.value;
     o.textContent = v === 1 ? "Off: the model as it is" : `${v} passes${a && a.passes === v ? " (the adapter's default)" : ""}`;
+    o.disabled = !!(a && a.max_passes && v > a.max_passes);
   }
+  if ($("f-loop").selectedOptions[0] && $("f-loop").selectedOptions[0].disabled) $("f-loop").value = String(a.passes || 1);
   const n = $("loop-note");
   n.replaceChildren(ok ? `Adapter: ${a.repo}.` : a ? "" : "No loop adapter for this model.");
   if (a && !ok) n.append("Download the loop adapter on ", el("a", { href: "#", onclick: (e) => { e.preventDefault(); show("models"); } }, "Models"), " to use it.");
