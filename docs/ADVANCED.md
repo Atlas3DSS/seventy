@@ -316,6 +316,8 @@ Checks of the outputs:
   |---|---:|---:|---:|---:|
   | Qwen3.8-27B (BF16) | 4 | 1.5859 | 1.5868 | 1.5852 |
   | QUASAR NVFP4 | 1 | 1.6311 | | 1.6221 |
+  | QUASAR NVFP4 | 2 | | | 1.6219 |
+  | QUASAR NVFP4 | 3 | | | 1.6218 |
   | QUASAR NVFP4 | 4 | | | 1.6220 |
 
 The gain is in hard tasks with a reply limit. On the 30 problems of AIME 2025, with thinking on, replies of up to
