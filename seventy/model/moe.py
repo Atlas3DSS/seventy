@@ -36,6 +36,9 @@ from ..upload import to_device
 from .layers import Linear, Source, _to_dtype, side_stream
 
 SMALL_TOKENS = 64
+FUSED_ROUTE_TOKENS = 8
+"""Steps of up to this many tokens route and plan in one launch (kernels.moe_route_plan, the same result); more
+tokens route on more blocks first (one block plans)."""
 LARGE_ROWS = 8
 EXPERT_OFFLOAD = 0.0
 GGUF_INT8 = os.environ.get("SEVENTY_GGUF_INT8", "0") == "1"
@@ -470,8 +473,8 @@ class MoE:
     def _load_gguf(self, experts: dict, device) -> None:
         """Routed experts in GGUF blocks (gguf.GGUFCheckpoint.experts): this rank's experts e0 .. e1 - 1 of each of
         gate, up and down as uint8 [experts, rows, bytes per row] on the device, with their GGUF type and k. On the
-        exact kernel, the types of kernels.GGUF_TILED (Q4_K, Q5_K, Q6_K) load as 32-row tiles and the other types of
-        kernels.GGUF_PLANAR repacked into planes."""
+        exact kernel, the types of kernels.GGUF_TILED (Q4_K, Q5_K, Q6_K) load as 32-row tiles and the other
+        types of kernels.GGUF_PLANAR repacked into planes."""
         import numpy as np
 
         self.gguf = {}
@@ -578,7 +581,7 @@ class MoE:
 
         return shared, join
 
-    def _gguf_call(self, x: torch.Tensor) -> torch.Tensor:
+    def _gguf_call(self, x: torch.Tensor, norm: tuple | None = None):
         """The MoE output with GGUF experts: up to SMALL_TOKENS tokens on the grouped GGUF kernels (GGUF_INT8): gate
         and up into the two halves of one row, SwiGLU, down with the pair weights, moe_finish; prefill on the exact
         tiled kernel (gguf_moe_gemm) with slots of 64 pairs in plan order (moe_plan_large, as _large), or (other
@@ -590,21 +593,19 @@ class MoE:
         if t <= SMALL_TOKENS:
             shared, join = self._shared_side(x)
             logits, gate = self._logits(x)
-            ids, weights = kernels.moe_route(logits, k, self.cfg.norm_topk_prob, experts=n)
-            ids = ids.reshape(-1)
-            plan = kernels.moe_plan(ids, self.e0, self.e1, 8, cache=self.cache)
+            ids, weights, plan = self._route_plan(logits, 8)
             y = torch.empty(t * k, dw.shape[1], dtype=torch.float32, device=x.device)
             if self.gguf_int8:
                 aq = kernels.gguf_gate_up(kernels.gguf_q8_1(x), gw, uw, gkind, hidden, plan, t * k, k)
                 kernels.gguf_mmvq_rows(aq, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1))
-                return kernels.moe_finish(y, ids, k, self.e0, self.e1, join(shared), gate)
+                return kernels.moe_finish(y, ids, k, self.e0, self.e1, join(shared), gate, norm=norm)
             if self.gguf_exact and gkind == ukind:
                 gp = self.gguf_ptrs
                 a = torch.empty(t * k, gw.shape[1], dtype=torch.float16, device=x.device)
                 kernels.gguf_gemv_swiglu(x, gw, uw, gkind, hidden, a, plan, row_div=k, gate_ptrs=gp.get("gate"),
                                          up_ptrs=gp.get("up"))
                 kernels.gguf_gemv(a, dw, dkind, width, y, plan, pair_weight=weights.reshape(-1), ptrs=gp.get("down"))
-                return kernels.moe_finish(y, ids, k, self.e0, self.e1, join(shared), gate)
+                return kernels.moe_finish(y, ids, k, self.e0, self.e1, join(shared), gate, norm=norm)
             h = torch.empty(t * k, 2 * gw.shape[1], dtype=torch.float16, device=x.device)
             if self.gguf_exact:
                 gp = self.gguf_ptrs
@@ -616,7 +617,7 @@ class MoE:
                 kernels.gguf_moe(x, k, gw, gkind, hidden, plan, h[:, : gw.shape[1]])
                 kernels.gguf_moe(x, k, uw, ukind, hidden, plan, h[:, gw.shape[1] :])
                 kernels.gguf_moe(ops.silu_mul(h), 1, dw, dkind, width, plan, y, pair_weight=weights.reshape(-1))
-            return kernels.moe_finish(y, ids, k, self.e0, self.e1, join(shared), gate)
+            return kernels.moe_finish(y, ids, k, self.e0, self.e1, join(shared), gate, norm=norm)
         if self.gguf_exact:
             logits, gate = self._logits(x)
             ids, weights = kernels.moe_route(logits, k, self.cfg.norm_topk_prob, experts=n)
@@ -638,7 +639,7 @@ class MoE:
                                   compact=3, ptrs=ptrs[2])
             if bank is not None:
                 self.stage.release(self, bank)
-            return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate, rows=rows)
+            return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate, rows=rows, norm=norm)
         out = self._shared(x)
         ids, weights = self.route(x)
         ids, weights = ids.reshape(-1).long(), weights.reshape(-1)
@@ -717,18 +718,27 @@ class MoE:
             g = x.float() @ self.shared_gate.float().T
         return shared.float() * torch.sigmoid(g * self.gate_scale)
 
-    def __call__(self, x: torch.Tensor) -> torch.Tensor:
-        """This rank's partial sum of the MoE output (the all-reduce after the MLP completes it)."""
+    fuses_norm = True
+    """With norm, __call__ also applies the next RMS norm (one GPU: the MoE output is complete)."""
+
+    def __call__(self, x: torch.Tensor, norm: tuple | None = None):
+        """This rank's partial sum of the MoE output (the all-reduce after the MLP completes it). norm (weight, eps,
+        residual), on one GPU: (the RMS norm of the output plus residual, that sum) as ops.rms_norm, on the GPU in
+        the launch of moe_finish."""
         t = x.shape[0]
         if not t:
-            return x.new_zeros(0, x.shape[1])
-        if self.gguf is not None and x.is_cuda:
-            return self._gguf_call(x)
-        if x.is_cuda and x.dtype == torch.float16 and (t <= SMALL_TOKENS or self.gate_up.gemm is not None):
-            return self._small(x) if t <= SMALL_TOKENS else self._large(x)
-        out = self._shared(x)
-        ids, weights = self.route(x)
-        return self._loop(x, ids, weights, out).to(x.dtype)
+            out = x.new_zeros(0, x.shape[1])
+        elif self.gguf is not None and x.is_cuda:
+            out = self._gguf_call(x, norm)
+        elif x.is_cuda and x.dtype == torch.float16 and (t <= SMALL_TOKENS or self.gate_up.gemm is not None):
+            out = self._small(x, norm) if t <= SMALL_TOKENS else self._large(x, norm)
+        else:
+            shared = self._shared(x)
+            ids, weights = self.route(x)
+            out = self._loop(x, ids, weights, shared).to(x.dtype)
+        if norm is not None and not isinstance(out, tuple):
+            out = ops.rms_norm(out, norm[0], norm[1], norm[2])
+        return out
 
     def _logits(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """(router logits FP32 [t, >= E] (strided), the shared expert's gate logit FP32 [t] (strided)) on the GPU:
@@ -747,7 +757,7 @@ class MoE:
             gate = x.float() @ self.shared_gate.T
         return logits, gate[:, 0]
 
-    def _small(self, x: torch.Tensor) -> torch.Tensor:
+    def _small(self, x: torch.Tensor, norm: tuple | None = None):
         """Up to SMALL_TOKENS tokens on the GPU, without host synchronization: the logits (_logits: with FP16 gates
         one product gives the router logits and the shared expert's gate logit; the BF16 weights times a power of
         two are exact in FP16, the tensor-core products are exact and the sums FP32, and the output scale 2^-e is
@@ -757,20 +767,18 @@ class MoE:
 
         t, k, n = x.shape[0], self.top_k, self.cfg.num_experts
         logits, gate = self._logits(x)
-        ids, weights = kernels.moe_route(logits, k, self.cfg.norm_topk_prob, experts=n)
-        shared = self.shared_down(ops.silu_mul(self.shared_gate_up(x)))
-        ids = ids.reshape(-1)
-        pairs = t * k
         per = self._per(False)
-        plan = kernels.moe_plan(ids, self.e0, self.e1, per, cache=self.cache)
+        ids, weights, plan = self._route_plan(logits, per)
+        shared = self.shared_down(ops.silu_mul(self.shared_gate_up(x)))
+        pairs = t * k
         h = torch.empty(pairs, self.gate_up.n, dtype=torch.float16, device=x.device)
         self._experts(x, k, self.gate_up, plan, per, h)
         a = ops.silu_mul(h)
         y = torch.empty(pairs, x.shape[1], dtype=torch.float32, device=x.device)
         self._experts(a, 1, self.down, plan, per, y, pair_weight=weights.reshape(-1))
-        return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate)
+        return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate, norm=norm)
 
-    def _large(self, x: torch.Tensor) -> torch.Tensor:
+    def _large(self, x: torch.Tensor, norm: tuple | None = None):
         """More than SMALL_TOKENS tokens on the GPU (prefill) with repacked NVFP4 experts: the same grouped expert
         products as _small with slots of 64 pairs, on rows in plan order (only this rank's pairs; one host
         synchronization for their number). FP16 experts (BF16 checkpoints) take _loop: cuBLAS per expert."""
@@ -795,7 +803,20 @@ class MoE:
         self._experts(a, 1, self.down, plan, per, y, pair_weight=weights.reshape(-1), compact=3, ptrs=ptrs[1])
         if bank is not None:
             self.stage.release(self, bank)
-        return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate, rows=rows)
+        return kernels.moe_finish(y, ids, k, self.e0, self.e1, shared, gate, rows=rows, norm=norm)
+
+    def _route_plan(self, logits: torch.Tensor, per: int) -> tuple:
+        """(ids [tokens * top_k], weights [tokens, top_k], the plan with slots of per pairs) of router logits: in one
+        launch up to FUSED_ROUTE_TOKENS tokens, else moe_route then moe_plan (the same result)."""
+        from ..ops import kernels
+
+        k, n = self.top_k, self.cfg.num_experts
+        if logits.shape[0] <= FUSED_ROUTE_TOKENS:
+            return kernels.moe_route_plan(logits, k, self.cfg.norm_topk_prob, n, self.e0, self.e1, per,
+                                          cache=self.cache)
+        ids, weights = kernels.moe_route(logits, k, self.cfg.norm_topk_prob, experts=n)
+        ids = ids.reshape(-1)
+        return ids, weights, kernels.moe_plan(ids, self.e0, self.e1, per, cache=self.cache)
 
     def _per(self, large: bool) -> int:
         """Pairs per slot of a plan: for the tensor-core kernel (experts after to_gemm) 8 (small batches, one 8-row

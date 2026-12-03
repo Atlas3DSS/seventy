@@ -126,6 +126,47 @@ def test_finish_adds_local_picks_and_the_gated_shared_expert(shared):
     torch.testing.assert_close(out.float().cpu(), want.half().float(), rtol=2e-3, atol=2e-3)
 
 
+@pytest.mark.parametrize("tokens,experts,k,e0,e1", [(1, 256, 8, 0, 256), (40, 256, 8, 0, 256), (64, 512, 10, 0, 171),
+                                                     (5, 16, 4, 5, 9)])
+def test_route_plan_is_route_then_plan(tokens, experts, k, e0, e1):
+    """seventy_moe_route_plan gives the ids, weights and plan of moe_route then moe_plan, bit for bit (strided
+    logits, ties)."""
+    from seventy.ops import kernels
+
+    g = torch.Generator().manual_seed(tokens + experts)
+    wide = torch.randint(-6, 7, (tokens, experts + 3), generator=g).float().cuda() * 0.5
+    ids, w = kernels.moe_route(wide, k, True, experts=experts)
+    plan = kernels.moe_plan(ids.reshape(-1), e0, e1, 8)
+    fids, fw, fplan = kernels.moe_route_plan(wide, k, True, experts, e0, e1, 8)
+    assert torch.equal(fids, ids.reshape(-1)) and torch.equal(fw, w)
+    n = int(plan[4])
+    assert int(fplan[4]) == n and fplan[5] == plan[5]
+    assert torch.equal(fplan[0][: (ids >= e0).logical_and(ids < e1).sum()], plan[0][: (ids >= e0).logical_and(
+        ids < e1).sum()])
+    for a, b in zip(fplan[1:4], plan[1:4]):
+        assert torch.equal(a[:n], b[:n])
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_finish_norm_is_finish_then_rms_norm(shared):
+    """seventy_moe_finish_norm gives the output and the residual of moe_finish then rms_norm with the residual, bit
+    for bit."""
+    from seventy import ops
+    from seventy.ops import kernels
+
+    g = torch.Generator().manual_seed(7 + int(shared))
+    t, k, dim, e0, e1 = 5, 8, 2048, 0, 256
+    ids = torch.randint(0, 256, (t * k,), generator=g, dtype=torch.int32).cuda()
+    y = torch.randn(t * k, dim, generator=g).cuda()
+    sh = torch.randn(t, dim, generator=g).half().cuda() if shared else None
+    gate = torch.randn(t, 2, generator=g).cuda()[:, 1] if shared else None
+    res = torch.randn(t, dim, generator=g).half().cuda()
+    weight = (torch.rand(dim, generator=g) + 0.5).cuda()
+    want, want_res = ops.rms_norm(kernels.moe_finish(y, ids, k, e0, e1, sh, gate), weight, 1e-6, res.clone())
+    got, got_res = kernels.moe_finish(y, ids, k, e0, e1, sh, gate, norm=(weight, 1e-6, res))
+    assert torch.equal(got, want) and torch.equal(got_res, want_res)
+
+
 @pytest.mark.parametrize("fmt", ["fp16", "nvfp4", "nvfp4-offload", "nvfp4-cache"])
 def test_gpu_moe_matches_the_per_expert_loop(fmt):
     """MoE._small (one product for the router and the shared gate, warp route, moe_finish) and MoE._large (the

@@ -946,10 +946,12 @@ def moe_route(logits: torch.Tensor, k: int, renorm: bool,
 
 
 def moe_finish(y: torch.Tensor, ids: torch.Tensor, k: int, e0: int, e1: int, shared: torch.Tensor | None,
-               gate: torch.Tensor | None, rows: torch.Tensor | None = None) -> torch.Tensor:
+               gate: torch.Tensor | None, rows: torch.Tensor | None = None, norm: tuple | None = None):
     """The MoE output FP16 [tokens, dim] (seventy_moe_finish): sigmoid(gate[t]) * shared[t] (FP16 [tokens, dim];
     gate FP32 [tokens], may be strided) plus the rows of y (FP32 [tokens * k, dim], or with rows int32 [tokens * k]
-    the row rows[pair]) of each token's picks of the local experts [e0, e1) (ids int32 [tokens * k])."""
+    the row rows[pair]) of each token's picks of the local experts [e0, e1) (ids int32 [tokens * k]). norm (weight
+    FP32 [dim], eps, residual FP16 [tokens, dim]): in the same launch, rms_norm of the output with the residual
+    (seventy_moe_finish_norm, as ops.rms_norm): (the normed rows, the new residual)."""
     _expect(y, "y", torch.float32)
     _expect(ids, "ids", torch.int32)
     dim = y.shape[1]
@@ -958,6 +960,19 @@ def moe_finish(y: torch.Tensor, ids: torch.Tensor, k: int, e0: int, e1: int, sha
     if shared is not None:
         _expect(shared, "shared", torch.float16)
         shared = shared.contiguous()
+    if norm is not None:
+        weight, eps, residual = norm
+        _expect(residual, "residual", torch.float16)
+        _expect(weight, "weight", torch.float32)
+        if not residual.is_contiguous() or tuple(residual.shape) != (t, dim):
+            raise ValueError("moe_finish: the residual must be a contiguous [tokens, dim] tensor")
+        residual_out = torch.empty_like(residual)
+        check("moe_finish_norm", lib().seventy_moe_finish_norm(
+            out.data_ptr(), residual_out.data_ptr(), residual.data_ptr(), y.data_ptr(), ids.contiguous().data_ptr(),
+            rows.data_ptr() if rows is not None else None, t, k, e0, e1,
+            shared.data_ptr() if shared is not None else None, gate.data_ptr() if gate is not None else None,
+            gate.stride(0) if gate is not None else 0, dim, weight.contiguous().data_ptr(), eps, _stream(y)))
+        return out, residual_out
     check("moe_finish", lib().seventy_moe_finish(
         out.data_ptr(), y.data_ptr(), ids.contiguous().data_ptr(), rows.data_ptr() if rows is not None else None, t,
         k, e0, e1,
@@ -993,6 +1008,31 @@ def expert_cache_struct(slot_of, owner, stamp, clock, host_index, uses, ptrs, ho
     c.pool_size = pool
     raw = bytes(c)
     return torch.tensor(list(raw), dtype=torch.uint8).to(slot_of.device)
+
+
+def moe_route_plan(logits: torch.Tensor, k: int, renorm: bool, experts: int, e0: int, e1: int, per: int | None = None,
+                   cache=None) -> tuple:
+    """moe_route and moe_plan in one launch (seventy_moe_route_plan, the same results): (ids int32 [tokens * k],
+    weights FP32 [tokens, k], the plan of moe_plan)."""
+    _expect(logits, "logits", torch.float32)
+    if logits.stride(1) != 1:
+        logits = logits.contiguous()
+    t = logits.shape[0]
+    pairs = t * k
+    per = per or MOE_ROWS_PER_SLOT
+    dev = logits.device
+    ids = torch.empty(pairs, dtype=torch.int32, device=dev)
+    weights = torch.empty(t, k, dtype=torch.float32, device=dev)
+    max_slots = max(1, -(-pairs // per) + min(e1 - e0, pairs))
+    order = torch.empty(max(pairs, 1), dtype=torch.int32, device=dev)
+    slots = torch.empty(3, max_slots, dtype=torch.int32, device=dev)
+    num = torch.empty(1, dtype=torch.int32, device=dev)
+    check("moe_route_plan", lib().seventy_moe_route_plan(
+        logits.data_ptr(), logits.stride(0), t, experts, k, int(renorm), ids.data_ptr(), weights.data_ptr(), e0, e1,
+        per, max_slots, order.data_ptr(), slots[0].data_ptr(), slots[1].data_ptr(), slots[2].data_ptr(),
+        num.data_ptr(), cache.dev.data_ptr() if cache is not None else None, cache.pool if cache is not None else 0,
+        _stream(logits)))
+    return ids, weights, (order, slots[0], slots[1], slots[2], num, max_slots)
 
 
 def moe_plan(ids: torch.Tensor, e0: int, e1: int, per: int | None = None, cache=None) -> tuple:

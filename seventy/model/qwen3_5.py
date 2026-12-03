@@ -560,9 +560,12 @@ class Qwen35TextModel:
             else:
                 x = layer.mixer(x, step, cache, i, rope, slots)
             x, residual = self.par.reduce_norm(x, layer.post_norm, t.rms_norm_eps, residual)
-            x = layer.mlp(x)
             nxt = self.layers[i + 1].input_norm if i + 1 < len(self.layers) else self.final_norm
-            x, residual = self.par.reduce_norm(x, nxt, t.rms_norm_eps, residual, full_residual=i in capture)
+            if self.par.size == 1 and getattr(layer.mlp, "fuses_norm", False):
+                x, residual = layer.mlp(x, norm=(nxt, t.rms_norm_eps, residual))
+            else:
+                x = layer.mlp(x)
+                x, residual = self.par.reduce_norm(x, nxt, t.rms_norm_eps, residual, full_residual=i in capture)
             if i in capture:
                 captured[i] = residual.clone()
         if FINAL in capture:
