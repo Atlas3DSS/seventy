@@ -27,7 +27,8 @@ class HeadSplit:
     """One rank's share of grouped heads (query heads that share KV heads, or Gated DeltaNet value heads that
     share key heads). The rank keeps the KV heads kv, computes the query heads heads (all query heads of its KV
     heads, so each KV head serves whole groups in the kernels), and adds the query heads own to the output. When
-    the heads do not split evenly, own is a part of heads and neighbouring ranks keep some KV heads twice."""
+    the heads do not split evenly, own is a part of heads and neighbouring ranks keep some KV heads twice. With
+    fewer KV heads than ranks, narrow() lets the ranks of a KV head compute only their own query heads."""
 
     kv: tuple[int, int]
     heads: tuple[int, int]
@@ -53,6 +54,12 @@ class HeadSplit:
     @property
     def partial(self) -> bool:
         return self.own != self.heads
+
+    def narrow(self) -> "HeadSplit":
+        """This split for kernels that take any number of query heads per KV head: with one KV head, the rank
+        computes only its own query heads (the ranks that share a KV head divide its query heads, instead of each
+        computing all of them and keeping a part); otherwise the split itself."""
+        return HeadSplit(self.kv, self.own, self.own) if self.num_kv == 1 and self.partial else self
 
 
 def head_split(heads: int, kv: int, rank: int, size: int) -> HeadSplit:

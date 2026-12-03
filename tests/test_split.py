@@ -72,3 +72,21 @@ def test_kv_groups_pair_the_ranks_that_share_a_kv_head():
     for g in kv_groups(24, 2, 4):
         owns = [head_split(24, 2, r, 4) for r in g]
         assert len({s.kv for s in owns}) == 1 and [s.local_own for s in owns] == [(0, 6), (6, 12)]
+
+
+def test_narrow_splits_the_query_heads_of_a_shared_kv_head():
+    """With fewer KV heads than ranks, narrow() makes each rank compute only its own query heads of its one KV head
+    (the 35B-A3B on 4 GPUs: 4 of the 8 query heads of a KV head, not all 8); other splits stay as they are."""
+    narrow = [head_split(16, 2, r, 4).narrow() for r in range(4)]
+    assert [(s.kv, s.heads, s.own) for s in narrow] == [((0, 1), (0, 4), (0, 4)), ((0, 1), (4, 8), (4, 8)),
+                                                         ((1, 2), (8, 12), (8, 12)), ((1, 2), (12, 16), (12, 16))]
+    assert not any(s.partial for s in narrow)
+    for heads, kv in SHAPES:
+        for size in (1, 2, 3, 4, 8):
+            if heads < size:
+                continue
+            for r in range(size):
+                s = head_split(heads, kv, r, size)
+                n = s.narrow()
+                assert n.own == s.own and n.kv == s.kv
+                assert n.heads == (s.own if s.num_kv == 1 else s.heads)

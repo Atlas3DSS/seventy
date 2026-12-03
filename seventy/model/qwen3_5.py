@@ -59,7 +59,7 @@ class AttentionLayer:
     def __init__(self, cfg: TextConfig, ckpt: Checkpoint, p: str, par: Parallel, dtype, device, keep_dense,
                  quantize: bool = False):
         d = cfg.head_dim
-        split = par.heads(cfg.num_heads, cfg.num_kv_heads)
+        split = par.heads(cfg.num_heads, cfg.num_kv_heads).narrow()
         (h0, h1), (k0, k1), (o0, o1) = split.heads, split.kv, split.own
         self.heads, self.kv_heads, self.head_dim = h1 - h0, k1 - k0, d
         self.own = split.local_own if split.partial else None

@@ -104,7 +104,7 @@ class DraftLayer:
     def __init__(self, cfg: DrafterConfig, ckpt: Checkpoint, i: int, par: Parallel, dtype, device):
         p = f"layers.{i}"
         d = cfg.head_dim
-        split = par.heads(cfg.heads, cfg.kv_heads)
+        split = par.heads(cfg.heads, cfg.kv_heads).narrow()
         (h0, h1), (k0, k1), (o0, o1) = split.heads, split.kv, split.own
         self.heads, self.kv = h1 - h0, k1 - k0
         self.own = split.local_own if split.partial else None
