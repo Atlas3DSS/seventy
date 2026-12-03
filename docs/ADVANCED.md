@@ -275,8 +275,9 @@ seventy reads these adapters (seventy downloads only the adapter file and the fi
 | [sliderforthewin/Looped-Qwen3.8-Flash-Next](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-Flash-Next) | MIT | Qwen3.8 Flash-Next | 16 to 31 | 1 to 9 (2) | `ckpt_final.safetensors` and its JSON file |
 | [SV212/Qwen3.6-35B-A3B-Looped](https://huggingface.co/SV212/Qwen3.6-35B-A3B-Looped) | Apache-2.0 | Qwen3.6-35B-A3B | 12 to 27 | 1 to 3 (3) | `adapter_model.safetensors`, `adapter_config.json`, `train_meta.json`, `router_weights.safetensors` |
 
-One pass is the model as it is. The adapters work with the NVFP4 and BF16 checkpoints of their model, not with GGUF
-files. The 35B-A3B adapter is of another kind (a PEFT LoRA): each extra pass starts from the core layers' input mixed
+One pass is the model as it is. The adapters work with the NVFP4, BF16 and GGUF checkpoints of their model. A GGUF
+Flash-Next with half of the experts (as the Coder files) does not fit the Flash-Next adapter, whose router terms are
+for 512 experts. The 35B-A3B adapter is of another kind (a PEFT LoRA): each extra pass starts from the core layers' input mixed
 with the last pass's output by a learned gate, its low-rank terms act on every layer in every pass, and its routers
 replace the model's.
 
@@ -376,6 +377,9 @@ The gain is in hard tasks with a reply limit. On the 30 problems of AIME 2025, w
 | | | 2 | 24 | 7,825 | 6 |
 | Qwen3.6-35B-A3B NVFP4 | 1 (4) | 1 | 4 | 16,210 | 26 |
 | | | 3 | 13 | 10,086 | 10 |
+
+With GGUF files the gains are of the same kind: Qwen3.6-35B-A3B UD-Q4_K_XL solved 14 of 30 with 3 passes (1 pass: 3)
+with 35 % fewer tokens, and Qwen3.8-27B UD-Q4_K_M 9 of the first 15 (1 pass: 7) with 17 % fewer tokens.
 
 With the 27B and Flash-Next, all 30 problems took about the same time with and without the loop: the replies are
 shorter, the tokens slower. The 35B-A3B without the loop thinks longer than the limit on most problems. On easy tasks
