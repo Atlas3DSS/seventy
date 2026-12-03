@@ -737,6 +737,8 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         self.gdn = [layer.mixer for layer in self.layers if layer.kind != "full_attention"]
         for j, m in enumerate(self.gdn):
             m.gdn_index = j
+        self.gdn_visits = [(i, i) for i, layer in enumerate(self.layers) if layer.kind != "full_attention"]
+        self.gdn_slot = {ci: j for j, (ci, _) in enumerate(self.gdn_visits)}
         self.gdn_params = None
         if self.gdn and self.device.type == "cuda":
             stacked = []
