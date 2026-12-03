@@ -631,7 +631,10 @@ function loopState() {
   }
   if ($("f-loop").selectedOptions[0] && $("f-loop").selectedOptions[0].disabled) $("f-loop").value = String(a.passes || 1);
   const n = $("loop-note");
-  n.replaceChildren(ok ? `Adapter: ${a.repo}.` : a ? "" : "No loop adapter for this model.");
+  const m = currentModel();
+  const other = ok && a.base && m && !`${m.name} ${m.path}`.toLowerCase().includes(a.base.toLowerCase());
+  n.replaceChildren(ok ? `Adapter: ${a.repo}.${other ? ` It was trained for ${a.base}; with this model the results can differ.` : ""}`
+    : a ? "" : "No loop adapter for this model.");
   if (a && !ok) n.append("Download the loop adapter on ", el("a", { href: "#", onclick: (e) => { e.preventDefault(); show("models"); } }, "Models"), " to use it.");
 }
 $("f-loop").addEventListener("change", schedulePlan);
