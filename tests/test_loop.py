@@ -7,7 +7,7 @@ import json
 import pytest
 import torch
 
-from seventy.config import LOOP_INDEX, LoopSpec, loop_adapter_file, loop_spec
+from seventy.config import LOOP_INDEX, LoopSpec, loop_adapter_choice, loop_adapter_file, loop_spec
 from seventy.model import loop
 from seventy.model.layers import ACTIVE_LORA, Linear
 
@@ -274,3 +274,11 @@ def test_memory_counts_the_adapter_and_its_prompt_step(tmp_path):
     assert memory.loop_activation_bytes(cfg, rows) == want
     none = SimpleNamespace(text=SimpleNamespace(hidden_size=hidden, loop=None))
     assert memory.loop_adapter_bytes(none) == 0 and memory.loop_activation_bytes(none, rows) == 0
+
+
+def test_a_download_takes_one_adapter_file_with_its_json():
+    """loop_adapter_choice: the first of LOOP_ADAPTER_FILES that the repository has with its JSON file."""
+    both = ["README.md", "ckpt_final.safetensors", "ckpt_final.json", "v3.1/ckpt_200.safetensors", "v3.1/ckpt_200.json"]
+    assert loop_adapter_choice(both) == ("v3.1/ckpt_200.safetensors", "v3.1/ckpt_200.json")
+    assert loop_adapter_choice(both[:3] + both[3:4]) == ("ckpt_final.safetensors", "ckpt_final.json")
+    assert loop_adapter_choice(["ckpt_final.safetensors"]) is None

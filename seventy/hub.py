@@ -42,19 +42,30 @@ def resolve(name: str, what: str = "model") -> str:
 
 
 def resolve_loop_adapter(name: str) -> str:
-    """The loop adapter file for name (config.loop_adapter_file): a file or folder as it is, or of a model ID only the
-    adapter files (config.LOOP_ADAPTER_FILES and their JSON) from the Hub."""
-    from .config import LOOP_ADAPTER_FILES, loop_adapter_file
+    """The loop adapter file for name (config.loop_adapter_file): a file or folder as it is; of a model ID, the first
+    of config.LOOP_ADAPTER_FILES that the Hugging Face cache holds with its JSON file, else the first that the
+    repository has (config.loop_adapter_choice), downloaded with its JSON file and nothing else."""
+    from .config import LOOP_ADAPTER_FILES, loop_adapter_choice, loop_adapter_file
 
     path = Path(name).expanduser()
     if not path.exists():
         if not is_model_id(name):
             raise ModelNotFound(f"the loop adapter {name!r} is not a file or folder, and it is not a model ID")
-        from huggingface_hub import snapshot_download
+        from huggingface_hub import HfApi, hf_hub_download, try_to_load_from_cache
 
-        patterns = [p for f in LOOP_ADAPTER_FILES for p in (f, f[: -len(".safetensors")] + ".json")]
+        for f in LOOP_ADAPTER_FILES:
+            a, j = (try_to_load_from_cache(name, x) for x in (f, f[: -len(".safetensors")] + ".json"))
+            if isinstance(a, str) and isinstance(j, str):
+                return a
         try:
-            path = Path(snapshot_download(name, allow_patterns=patterns))
+            choice = loop_adapter_choice(HfApi().list_repo_files(name))
+            if choice is None:
+                raise ModelNotFound(f"{name} has no loop adapter (one of {', '.join(LOOP_ADAPTER_FILES)} with its "
+                                    f"JSON file)")
+            hf_hub_download(name, choice[1])
+            return hf_hub_download(name, choice[0])
+        except ModelNotFound:
+            raise
         except Exception as e:
             raise ModelNotFound(f"cannot get the loop adapter {name} from the Hugging Face Hub: "
                                 f"{type(e).__name__}: {e}") from e

@@ -117,6 +117,27 @@ def model_path() -> Path:
     return path
 
 
+LOOP_ADAPTER_REPO = "sliderforthewin/Looped-Qwen3.8-27B"
+
+
+@pytest.fixture(scope="session")
+def loop_adapter_path() -> Path:
+    """The 27B's loop adapter file: SEVENTY_TEST_LOOP_ADAPTER, else the first of config.LOOP_ADAPTER_FILES of
+    LOOP_ADAPTER_REPO in the Hugging Face cache (with its JSON file)."""
+    from seventy.config import LOOP_ADAPTER_FILES, loop_adapter_file
+
+    path = os.environ.get("SEVENTY_TEST_LOOP_ADAPTER")
+    if path:
+        return loop_adapter_file(path)
+    from huggingface_hub import try_to_load_from_cache
+
+    for f in LOOP_ADAPTER_FILES:
+        a, j = (try_to_load_from_cache(LOOP_ADAPTER_REPO, x) for x in (f, f[: -len(".safetensors")] + ".json"))
+        if isinstance(a, str) and isinstance(j, str):
+            return Path(a)
+    pytest.skip(f"loop adapter not found (set SEVENTY_TEST_LOOP_ADAPTER or download {LOOP_ADAPTER_REPO})")
+
+
 DRAFTER_REPO = "incoai/Qwen3.8-27B-DFlash2"
 
 

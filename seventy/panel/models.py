@@ -395,12 +395,6 @@ RECOMMENDED_ADAPTERS = (
 """Loop adapters (seventy/model/loop.py) of the Models page, and the models they fit (details of check)."""
 
 
-def adapter_files() -> list[str]:
-    """The files of a loop adapter repository that a download gets (config.LOOP_ADAPTER_FILES and their JSON)."""
-    from ..config import LOOP_ADAPTER_FILES
-
-    return [p for f in LOOP_ADAPTER_FILES for p in (f, f[: -len(".safetensors")] + ".json")]
-
 
 def installed_adapter(repo: str) -> str | None:
     """The loop adapter file of repo in the Hugging Face cache (config.loop_adapter_file of a snapshot), or None."""
@@ -497,8 +491,9 @@ class Downloads:
         self.gguf_dir = gguf_dir
 
     def start(self, repo: str, revision: str | None = None, endpoint: str | None = None,
-              token: str | None = None, gguf: dict | None = None, files: list[str] | None = None) -> Download:
-        """files: only these files of the repository (their patterns), as a loop adapter's (adapter_files)."""
+              token: str | None = None, gguf: dict | None = None, adapter: bool = False) -> Download:
+        """adapter: a loop adapter repository; only its adapter file and the JSON file beside it
+        (config.loop_adapter_choice)."""
         repo = repo.strip()
         if repo.count("/") != 1 or any(c.isspace() for c in repo):
             raise ValueError("a repository id looks like owner/name")
@@ -509,7 +504,7 @@ class Downloads:
             d = Download(uuid.uuid4().hex[:10], repo, revision, endpoint, gguf=gguf)
             self.items[d.id] = d
         target = self._run_gguf if gguf else self._run
-        threading.Thread(target=target, args=(d, token, files) if not gguf else (d, token), daemon=True,
+        threading.Thread(target=target, args=(d, token, adapter) if not gguf else (d, token), daemon=True,
                          name=f"download-{repo}").start()
         return d
 
@@ -559,13 +554,21 @@ class Downloads:
         except Exception as e:
             d.state, d.error = "failed", f"{type(e).__name__}: {e}"
 
-    def _run(self, d: Download, token: str | None, files: list[str] | None = None) -> None:
+    def _run(self, d: Download, token: str | None, adapter: bool = False) -> None:
         from huggingface_hub import HfApi, snapshot_download
+
+        from ..config import loop_adapter_choice
 
         d.state = "running"
         try:
             api = HfApi(endpoint=d.endpoint or None, token=token or None)
             info = api.model_info(d.repo, revision=d.revision, files_metadata=True)
+            files = None
+            if adapter:
+                files = loop_adapter_choice(s.rfilename for s in info.siblings or [])
+                if files is None:
+                    raise ValueError(f"{d.repo} has no loop adapter file with its JSON file")
+                files = list(files)
             d.total = sum(s.size or 0 for s in info.siblings or [] if files is None or s.rfilename in files)
             stop = threading.Event()
             watcher = threading.Thread(target=self._watch, args=(d, stop), daemon=True)

@@ -231,6 +231,17 @@ def loop_adapter_file(path: str | Path) -> Path:
     raise FileNotFoundError(f"{path} has no loop adapter (one of {', '.join(LOOP_ADAPTER_FILES)})")
 
 
+def loop_adapter_choice(names) -> tuple[str, str] | None:
+    """The loop adapter of a repository with the files names: the first of LOOP_ADAPTER_FILES that it has together with
+    its JSON file, as (safetensors, JSON) paths; None if it has none."""
+    have = set(names)
+    for f in LOOP_ADAPTER_FILES:
+        j = f[: -len(".safetensors")] + ".json"
+        if f in have and j in have:
+            return f, j
+    return None
+
+
 def loop_spec(adapter: str | Path, passes: int, layer_types: tuple[str, ...]) -> LoopSpec | None:
     """The LoopSpec of a loop adapter file (its JSON beside it gives the core layers and the most passes it was
     trained for, T_max) for passes passes; None for one pass (the model as it is)."""
