@@ -223,6 +223,7 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
                 weights -= memory.vision_bytes(s.model) // tp
         if s.draft_model and not mtp:
             weights += memory.checkpoint_bytes(s.draft_model) // tp
+        weights += memory.loop_adapter_bytes(cfg)
         overhead = OVERHEAD_GUESS.get(tp, OVERHEAD_GUESS_TP)
         graphs = None
     slots = s.max_num_seqs + memory.prefix_entries(s.max_num_seqs, s.prefix_cache, s.cache_entries)

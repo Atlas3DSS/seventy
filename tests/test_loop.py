@@ -213,3 +213,64 @@ def test_mixer_pass_matches_the_mixers_and_the_norm(rows):
             sf = want_s.float()
             want = sf * torch.rsqrt(sf.pow(2).mean(dim=-1, keepdim=True) + 1e-6) * weight
             torch.testing.assert_close(normed.float(), want, rtol=4e-3, atol=4e-3)
+
+
+def test_prompt_steps_run_the_loop_math_in_pieces(monkeypatch):
+    """Steps of more than CHUNK_ROWS rows run the entry, the mixers and LoopCD in pieces with the same results."""
+    torch.manual_seed(3)
+    dim, rank, layers, rows = 64, 8, 2, 23
+    t = {"workspace_entry.g_state_base": torch.randn(dim), "workspace_entry.g_mix_base": torch.randn(dim) * 0.1,
+         "workspace_entry.norm_s.weight": 1 + torch.randn(dim) * 0.1,
+         "workspace_entry.norm_a.weight": 1 + torch.randn(dim) * 0.1,
+         "workspace_entry.entry_a": torch.randn(rank, 2 * dim) * 0.1, "workspace_entry.entry_b": torch.randn(dim, rank)}
+    for i in range(layers):
+        p = f"core_steps.{i}.mixer."
+        t[p + "gamma"], t[p + "delta_kappa"] = torch.randn(dim) * 0.1, torch.randn(dim) * 0.1
+        t[p + "norm.weight"] = 1 + torch.randn(dim) * 0.1
+        t[p + "mix_a"], t[p + "mix_b"] = torch.randn(rank, dim) * 0.1, torch.randn(dim, rank) * 0.1
+    entry = loop.Entry(t, 0, 0, "cpu", {})
+    mp = loop.MixerPass([loop.Mixer(t, i, 0, 0, "cpu", {}) for i in range(layers)], {})
+    a, s, x = (torch.randn(rows, dim).half() for _ in range(3))
+    w = 1 + torch.randn(dim) * 0.1
+
+    def run():
+        state = mp.prepare(s)
+        return [entry(a, s), loop.loop_cd(a, s, 0.15), *mp.mix(1, x, state, w, 1e-6)]
+
+    monkeypatch.setattr(loop, "MIX_ROWS", 4)
+    whole = run()
+    monkeypatch.setattr(loop, "CHUNK_ROWS", 5)
+    for got, want in zip(run(), whole):
+        torch.testing.assert_close(got, want, rtol=0, atol=0)
+
+
+def test_memory_counts_the_adapter_and_its_prompt_step(tmp_path):
+    """memory.loop_adapter_bytes (FP32 entry and mixers, FP16 low-rank terms with the core B for each extra pass) and
+    memory.loop_activation_bytes (four FP16 streams, the mixer product, one piece of FP32 temporaries) from the
+    adapter file's header."""
+    from types import SimpleNamespace
+
+    from safetensors.torch import save_file
+
+    from seventy import memory
+
+    hidden, rank = 64, 8
+    f = tmp_path / "ckpt.safetensors"
+    save_file({"workspace_entry.entry_a": torch.zeros(rank, 2 * hidden),
+               "workspace_entry.entry_b": torch.zeros(hidden, rank),
+               "core_steps.0.mixer.mix_a": torch.zeros(rank, hidden),
+               "core_steps.0.mixer.mix_b": torch.zeros(hidden, rank),
+               "core_steps.0.mixer.gamma": torch.zeros(hidden),
+               "core_steps.0.layer.mlp.up_proj.lora_a": torch.zeros(4, hidden),
+               "core_steps.0.layer.mlp.up_proj.lora_b": torch.zeros(3 * hidden, 4),
+               "coda_steps.0.layer.mlp.up_proj.lora_a": torch.zeros(4, hidden),
+               "coda_steps.0.layer.mlp.up_proj.lora_b": torch.zeros(3 * hidden, 4)}, str(f))
+    cfg = SimpleNamespace(text=SimpleNamespace(hidden_size=hidden, loop=LoopSpec(2, 6, 3, str(f))))
+    fp32 = (3 * hidden * rank + 2 * hidden * rank) * 4
+    lora = 4 * hidden * 2 + 3 * hidden * 4 * 2 * 2 + (4 * hidden + 3 * hidden * 4) * 2
+    assert memory.loop_adapter_bytes(cfg) == fp32 + lora
+    rows = 3000
+    want = rows * (hidden * 8 + rank * 4) + loop.CHUNK_ROWS * hidden * 32
+    assert memory.loop_activation_bytes(cfg, rows) == want
+    none = SimpleNamespace(text=SimpleNamespace(hidden_size=hidden, loop=None))
+    assert memory.loop_adapter_bytes(none) == 0 and memory.loop_activation_bytes(none, rows) == 0

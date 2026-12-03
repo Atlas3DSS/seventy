@@ -253,7 +253,8 @@ def activation_estimate(cfg: ModelConfig, tp: int, prefill_budget: int = 8192, m
     logits of LOGIT_ROWS rows over the whole vocabulary (FP32, twice, on rank 0; prompt logprobs take them
     LOGIT_ROWS at a time), the hidden states of the
     step (12 bytes a value; Qwen4-Exp models also their hc_count residual streams in FP32, 3 copies) and, with
-    DFlash2, the captured features of 5 layers; the vision tower holds about 0.19
+    DFlash2, the captured features of 5 layers (with a loop adapter, loop_activation_bytes); the vision tower holds
+    about 0.19
     GiB per megapixel at a width of 1152 (16.8 MP: 3.1 GiB on one GPU), and its attention splits over the GPUs, its
     other parts do not; the CUDA graphs take up to a quarter GiB; and a tenth (at least 512 MiB) is kept for the
     allocator."""
@@ -265,6 +266,7 @@ def activation_estimate(cfg: ModelConfig, tp: int, prefill_budget: int = 8192, m
         prompt += prefill_budget * t.hidden_size * t.exp.hc_count * 12
     if dflash2:
         prompt += prefill_budget * t.hidden_size * 5 * 2
+    prompt += loop_activation_bytes(cfg, prefill_budget)
     image = 0
     if vision and cfg.vision is not None:
         pixels = max_image_pixels or 16777216
@@ -279,6 +281,48 @@ def vision_bytes(path: str | Path) -> int:
     """Bytes of the vision tower's tensors (model.visual.*) in a checkpoint's files: the GPU memory that --no-vision
     leaves for the KV cache (split over the GPUs like the tower)."""
     return _tensor_bytes(path, lambda name: name.startswith("model.visual."))
+
+
+def loop_activation_bytes(cfg: ModelConfig, rows: int) -> int:
+    """The extra memory of a prompt step of rows tokens with a loop adapter (seventy/model/loop.py): four FP16 copies
+    of the residual stream (the anchor, the last two passes' outputs and the stream), the FP32 product of the mixers
+    (their ranks from the adapter's header) and the FP32 temporaries of one piece of loop.CHUNK_ROWS rows."""
+    lp = cfg.text.loop
+    if lp is None:
+        return 0
+    from .model.loop import CHUNK_ROWS
+
+    hidden = cfg.text.hidden_size
+    try:
+        st = Path(lp.adapter).stat()
+        sizes = _shard_sizes(str(lp.adapter), st.st_size, st.st_mtime_ns)
+    except (OSError, ValueError):
+        sizes = ()
+    mixer_row = sum(b for name, b in sizes if name.endswith(".mixer.mix_a")) // hidden
+    return rows * (hidden * 2 * 4 + mixer_row) + min(rows, CHUNK_ROWS) * hidden * 4 * 8
+
+
+def loop_adapter_bytes(cfg: ModelConfig) -> int:
+    """GPU bytes of a model's loop adapter (config.LoopSpec) on each rank, from the header of its FP32 file: the entry
+    and the mixers stay FP32, the low-rank terms are FP16 (their A once, the B of the core layers for each extra pass),
+    counted whole on every rank."""
+    lp = cfg.text.loop
+    if lp is None:
+        return 0
+    try:
+        st = Path(lp.adapter).stat()
+        sizes = _shard_sizes(str(lp.adapter), st.st_size, st.st_mtime_ns)
+    except (OSError, ValueError):
+        return 0
+    total = 0
+    for name, b in sizes:
+        if ".mixer.mix_" in name or name.startswith("workspace_entry.entry_"):
+            total += b
+        elif name.startswith("core_steps.") and name.endswith(".lora_b"):
+            total += b // 2 * (lp.passes - 1)
+        elif name.endswith((".lora_a", ".lora_b")):
+            total += b // 2
+    return total
 
 
 def host_table_bytes(path: str | Path) -> int:

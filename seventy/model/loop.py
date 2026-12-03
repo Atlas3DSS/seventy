@@ -57,6 +57,18 @@ def _rms(v: torch.Tensor) -> torch.Tensor:
     return torch.sqrt(v.pow(2).mean(dim=-1, keepdim=True) + 1e-6)
 
 
+CHUNK_ROWS = 1024
+"""Rows of one piece of the FP32 work of the entry, the mixers and LoopCD in a prompt step: their temporaries then take
+little memory at any number of prompt tokens per step."""
+
+
+def _by_rows(f, out: torch.Tensor, *rows: torch.Tensor) -> torch.Tensor:
+    """out[c] = f(*(t[c] for t in rows)) for the pieces c of CHUNK_ROWS rows."""
+    for c in range(0, out.shape[0], CHUNK_ROWS):
+        out[c : c + CHUNK_ROWS] = f(*(t[c : c + CHUNK_ROWS] for t in rows))
+    return out
+
+
 @dataclass
 class LoraTerm:
     """One low-rank term on a Linear: y[:, off:off + n] += (x a_t) b_t for each (off, b_t [r, n]) of parts."""
@@ -130,6 +142,8 @@ class Entry:
         self.ws, self.wa, self.a_t, self.b_t = shared["entry"]
 
     def __call__(self, anchor: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+        if anchor.shape[0] > CHUNK_ROWS:
+            return _by_rows(self, torch.empty_like(anchor), anchor, s)
         a, sf = anchor.float(), s.float()
         ns, na = _rms_norm(sf, self.ws), _rms_norm(a, self.wa)
         s_hat = ns * (_rms(a) / _rms(ns))
@@ -182,16 +196,26 @@ class MixerPass:
     def prepare(self, m: torch.Tensor) -> torch.Tensor:
         """u [rows, layers * rank] (FP32, the norm's scale applied), or for up to MIX_ROWS rows the deltas
         [layers, rows, dim]."""
-        mf = m.float()
-        u = (mf @ self.a) * torch.rsqrt(mf.pow(2).mean(dim=-1, keepdim=True) + 1e-5)
         rows, (layers, rank, _) = m.shape[0], self.b.shape
         if rows > MIX_ROWS:
-            return u
+            u = torch.empty(rows, self.a.shape[1], dtype=torch.float32, device=m.device)
+            return _by_rows(self._u, u, m)
+        u = self._u(m)
         return torch.bmm(u.view(rows, layers, rank).transpose(0, 1), self.b)
+
+    def _u(self, m: torch.Tensor) -> torch.Tensor:
+        mf = m.float()
+        return (mf @ self.a) * torch.rsqrt(mf.pow(2).mean(dim=-1, keepdim=True) + 1e-5)
 
     def mix(self, j: int, x: torch.Tensor, state: torch.Tensor, weight: torch.Tensor,
             eps: float) -> tuple[torch.Tensor, torch.Tensor]:
         """(RMSNorm(s; weight), s) for s = x (1 + kappa_j) + gamma_j delta_j, rounded to x's dtype."""
+        if state.dim() == 2 and x.shape[0] > CHUNK_ROWS:
+            normed, s = torch.empty_like(x), torch.empty_like(x)
+            for c in range(0, x.shape[0], CHUNK_ROWS):
+                normed[c : c + CHUNK_ROWS], s[c : c + CHUNK_ROWS] = self.mix(j, x[c : c + CHUNK_ROWS],
+                                                                             state[c : c + CHUNK_ROWS], weight, eps)
+            return normed, s
         if state.dim() == 3:
             delta = state[j]
         else:
@@ -208,6 +232,8 @@ class MixerPass:
 
 def loop_cd(m: torch.Tensor, ref: torch.Tensor, omega: float) -> torch.Tensor:
     """LoopCD-Hidden: m + omega (m - ref), with the RMS of each row matched to m's (FP32)."""
+    if m.shape[0] > CHUNK_ROWS:
+        return _by_rows(lambda a, b: loop_cd(a, b, omega), torch.empty_like(m), m, ref)
     mf = m.float()
     h = mf + omega * (mf - ref.float())
     return (h * (_rms(mf) / _rms(h))).to(m.dtype)
