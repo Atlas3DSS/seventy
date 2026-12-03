@@ -910,6 +910,22 @@ def silu_mul_scale(gate_up: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return out, scale
 
 
+LORA_ROWS = 64
+"""Most rows of lora_add (seventy_lora_add)."""
+
+
+def lora_add(y: torch.Tensor, u: torch.Tensor, b: torch.Tensor) -> None:
+    """y += u b in place for FP16 y [rows, n] (rows may be strided, as the columns of a wider output), u [rows, r]
+    (strided too) and b [r, n], up to LORA_ROWS rows and rank 64 (seventy_lora_add)."""
+    for t, name in ((y, "y"), (u, "u"), (b, "b")):
+        if not t.is_cuda or t.dtype != torch.float16:
+            raise ValueError(f"lora_add: {name} must be an FP16 CUDA tensor")
+    if y.stride(1) != 1 or u.stride(1) != 1 or not b.is_contiguous():
+        raise ValueError("lora_add: the rows of y and u and all of b must be contiguous")
+    check("lora_add", lib().seventy_lora_add(y.data_ptr(), y.stride(0), u.data_ptr(), u.stride(0), b.data_ptr(),
+                                             b.shape[0], b.shape[1], y.shape[0], _stream(y)))
+
+
 def silu_mul(gate_up: torch.Tensor) -> torch.Tensor:
     """silu(gate) * up of FP16 [rows, 2 * inter] = [gate | up] -> FP16 [rows, inter]."""
     _expect(gate_up, "gate_up", torch.float16)

@@ -41,6 +41,29 @@ def resolve(name: str, what: str = "model") -> str:
         raise ModelNotFound(f"cannot get the {what} {name} from the Hugging Face Hub: {type(e).__name__}: {e}") from e
 
 
+def resolve_loop_adapter(name: str) -> str:
+    """The loop adapter file for name (config.loop_adapter_file): a file or folder as it is, or of a model ID only the
+    adapter files (config.LOOP_ADAPTER_FILES and their JSON) from the Hub."""
+    from .config import LOOP_ADAPTER_FILES, loop_adapter_file
+
+    path = Path(name).expanduser()
+    if not path.exists():
+        if not is_model_id(name):
+            raise ModelNotFound(f"the loop adapter {name!r} is not a file or folder, and it is not a model ID")
+        from huggingface_hub import snapshot_download
+
+        patterns = [p for f in LOOP_ADAPTER_FILES for p in (f, f[: -len(".safetensors")] + ".json")]
+        try:
+            path = Path(snapshot_download(name, allow_patterns=patterns))
+        except Exception as e:
+            raise ModelNotFound(f"cannot get the loop adapter {name} from the Hugging Face Hub: "
+                                f"{type(e).__name__}: {e}") from e
+    try:
+        return str(loop_adapter_file(path))
+    except FileNotFoundError as e:
+        raise ModelNotFound(str(e)) from e
+
+
 def served_name(name: str, folder: str) -> str:
     """The model name that the API shows: the name part of a model ID, else the folder name.
 

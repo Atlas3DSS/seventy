@@ -47,6 +47,8 @@ class EngineConfig:
     draft_model: str | None = None
     mtp_tokens: int | None = None
     yarn_factor: float | None = None
+    loop_adapter: str | None = None
+    loop_passes: int = 1
     expert_offload: float = 0.0
     expert_profile: str | None = None
     vision: bool = True
@@ -170,7 +172,8 @@ class Engine:
         if self.device.type == "cuda" and self.device.index is None:
             self.device = torch.device("cuda", 0 if tp > 1 else torch.cuda.current_device())
         path = Path(config.model)
-        self.model_config = load_config(path, yarn_factor=config.yarn_factor)
+        loop = (config.loop_adapter, config.loop_passes) if config.loop_adapter and config.loop_passes > 1 else None
+        self.model_config = load_config(path, yarn_factor=config.yarn_factor, loop=loop)
         if self.device.type == "cuda":
             devices = [self.device.index] if tp == 1 else list(range(tp))
             _check_gpus(devices)
@@ -192,7 +195,7 @@ class Engine:
                                 args=(rank, tp, port, "nccl", f"cuda:{rank}", str(path), "float16",
                                       config.gpu_memory_utilization, child, None, self._draft_spec(config),
                                       config.yarn_factor, config.expert_offload, config.expert_profile,
-                                      config.vision))
+                                      config.vision, loop))
                 p.start()
                 child.close()
                 self.workers.append(p)
@@ -205,7 +208,7 @@ class Engine:
         _stage("weights", f"loading {display_name(path)} on {tp} GPU(s)")
         _, self.model = load_shard(str(path), 0, tp, self.device, torch.float16, yarn_factor=config.yarn_factor,
                                    expert_offload=config.expert_offload, expert_profile=config.expert_profile,
-                                   vision=config.vision)
+                                   vision=config.vision, loop=loop)
         torch.cuda.synchronize()
         weights = torch.cuda.memory_allocated(self.device)
         self.drafter = None

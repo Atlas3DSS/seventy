@@ -78,6 +78,7 @@ SIGNATURES = {
     "seventy_drafter_attention": (_I32, [_P, _P, _P, _P, _P, _P, _I32, _I32, _I32, _I32, _I32, _I32, _I32, _F32, _P,
                                          _I64, _P]),
     "seventy_silu_mul": (_I32, [_P, _P, _I64, _I32, _P]),
+    "seventy_lora_add": (_I32, [_P, _I64, _P, _I64, _P, _I32, _I32, _I32, _P]),
     "seventy_silu_mul_scale": (_I32, [_P, _P, _P, _I32, _I32, _P]),
     "seventy_gdn_prepare": (_I32, [_P, _P, _P, _P, _P, _P, _P, _I32, _P, _P, _P, _P, _I32, _I32, _I32, _I32, _I32, _P]),
     "seventy_gdn_chunk_scan": (_I32, [_P, _P, _P, _P, _P, _P, _P, _P, _P, _P, _P, _P, _I32, _I32, _I64, _P, _P, _P]),

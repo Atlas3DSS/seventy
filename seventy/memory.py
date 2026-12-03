@@ -50,7 +50,8 @@ def kv_bytes_per_block(cfg: ModelConfig, block_size: int, kv_dtype: str, tp: int
     t = cfg.text
     per_vec = t.head_dim + 4 if kv_dtype == "int8" else 2 * t.head_dim
     kv_heads = max_head_split(t.num_heads, t.num_kv_heads, tp)[0]
-    kv = (len(t.attention_layers) + extra_layers) * 2 * (block_size // split) * kv_heads * per_vec
+    layers = len(t.attention_layers) + len(t.loop_attention_visits) + extra_layers
+    kv = layers * 2 * (block_size // split) * kv_heads * per_vec
     if t.exp is not None:
         e = t.exp
         per_layer = e.indexer_head_dim * 2
@@ -71,7 +72,8 @@ def state_bytes_per_slot(cfg: ModelConfig, tp: int = 1, extra_layers: int = 0) -
     t = cfg.text
     hk, hv = max_head_split(t.gdn_v_heads, t.gdn_k_heads, tp)
     conv = 2 * hk * t.gdn_k_dim + hv * t.gdn_v_dim
-    state = len(t.linear_layers) * (hv * t.gdn_k_dim * t.gdn_v_dim * 4 + conv * (t.conv_kernel - 1) * 2)
+    state = (len(t.linear_layers) + len(t.loop_linear_visits)) * (hv * t.gdn_k_dim * t.gdn_v_dim * 4
+                                                                   + conv * (t.conv_kernel - 1) * 2)
     if t.exp is not None:
         from .engine.cache import IDX_RING
 

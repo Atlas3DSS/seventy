@@ -448,7 +448,7 @@ function renderTiles() {
 addEventListener("resize", () => { clearTimeout(window._rz); window._rz = setTimeout(redrawCharts, 150); });
 
 /* ---------- start ---------- */
-let inv = null, modelList = [], planTimer = null;
+let inv = null, modelList = [], planTimer = null, adapters = [];
 const field = {
   model: "f-model", draft_model: "f-draft", mtp_tokens: "f-mtp", max_model_len: "f-maxlen", max_num_seqs: "f-seqs", gpu_memory_utilization: "f-util",
   prefill_budget: "f-prefill", kv_cache_dtype: "f-kv", max_images_per_request: "f-images", max_videos_per_request: "f-videos",
@@ -509,6 +509,7 @@ slider("f-entries", { min: 1, max: 8, label: "Saved prompts per stream" });
 async function loadStart() {
   try {
     [inv, modelList] = await Promise.all([api("/api/inventory"), api("/api/models")]);
+    adapters = (await api("/api/recommended").catch(() => [])).filter((r) => r.adapter);
   } catch (e) { $("machine").textContent = e.message; return; }
   renderMachine();
   const targets = modelList.filter((m) => m.kind === "target");
@@ -525,6 +526,7 @@ async function loadStart() {
   if (s.gpus) for (const c of $("f-gpus").querySelectorAll("input")) c.checked = s.gpus.includes(+c.value);
   for (const [k, id] of Object.entries(field)) if (k in s && s[k] !== null && k !== "model" && k !== "draft_model" && k !== "api_key") $(id).value = s[k];
   if ("thinking" in s) $("f-think").value = s.thinking ? "1" : "0";
+  if (s.loop_passes) $("f-loop").value = String(s.loop_passes);
   $("f-preserve").checked = s.preserve_thinking !== false;
   if ("cuda_graphs" in s) $("f-graphs").checked = s.cuda_graphs;
   if ("gguf_int8" in s) $("f-int8").checked = !!s.gguf_int8;
@@ -610,6 +612,23 @@ let nameByHand = false;
 /* The model name in the API when none is set: the name part of the model ID, else the folder name (seventy.hub). */
 function defaultName() { const m = currentModel(); return m ? m.name.split("/").pop() : ""; }
 
+/* The loop adapter (Models page) that fits the model: its layers and hidden size, safetensors weights, no experts;
+   installed or not. */
+function modelAdapter() {
+  const m = currentModel(), d = (m && m.details) || {};
+  return adapters.find((a) => a.fits && a.fits.layers === d.layers && a.fits.hidden === d.hidden && d.weights !== "gguf" && !d.moe);
+}
+function loopState() {
+  const a = modelAdapter(), ok = !!(a && a.installed);
+  $("f-loop").disabled = !ok;
+  $("f-loop-box").classList.toggle("disabled", !ok);
+  if (!ok) $("f-loop").value = "1";
+  const n = $("loop-note");
+  n.replaceChildren(ok ? `Adapter: ${a.repo}.` : a ? "" : "No loop adapter for this model.");
+  if (a && !ok) n.append("Download the loop adapter on ", el("a", { href: "#", onclick: (e) => { e.preventDefault(); show("models"); } }, "Models"), " to use it.");
+}
+$("f-loop").addEventListener("change", schedulePlan);
+
 function modelIsGguf() { const m = currentModel(); return !!(m && m.details && m.details.weights === "gguf"); }
 function ggufMoe() { const m = currentModel(); return modelIsGguf() && !!(m.details && m.details.moe); }
 let mtpByHand = false;
@@ -619,6 +638,7 @@ function mtpDefault() {
 }
 
 function visionState() {
+  loopState();
   const gguf = modelIsGguf();
   $("f-int8").disabled = !gguf;
   $("f-int8-box").classList.toggle("disabled", !gguf);
@@ -686,6 +706,8 @@ function settingsFromForm() {
     yarn_factor: num("f-yarn") > 1 ? num("f-yarn") : null, activation_reserve: num("f-reserve"),
     cache_entries: entriesSetting(), max_tokens_default: num("f-maxtok") || null,
     chat_template_kwargs: templateKwargs(),
+    loop_adapter: +$("f-loop").value > 1 && modelAdapter() ? modelAdapter().path : null,
+    loop_passes: +$("f-loop").value > 1 && modelAdapter() ? +$("f-loop").value : 1,
   };
 }
 
@@ -760,6 +782,9 @@ const TIPS = {
   think: ["Thinking by default",
     "When it is on, the model writes out its reasoning before the answer. This gives better answers to hard questions, but uses more tokens and time.",
     "Each request can still turn it on or off (chat_template_kwargs: enable_thinking)."],
+  loop: ["Loop passes (recurrent depth)",
+    "With a loop adapter (Models page), the model runs its middle layers more than once for each token, with small trained layers between the passes. The model then thinks in fewer tokens and solves more hard tasks within a reply limit, but each token takes longer: about 0.65 of the speed with 3 passes. Each extra pass keeps its own KV cache and state, so the KV cache holds fewer tokens (3 passes: about two thirds).",
+    "Off gives the model as it is. 3 passes is the adapter's default. The adapter was trained for Qwen3.8-27B; it works with the NVFP4 checkpoints of that model, not with GGUF files."],
   preserve: ["Keep the thinking of earlier turns",
     "When it is on, the prompt keeps the model's reasoning from the earlier replies of a conversation (the chat template option preserve_thinking). Each request then starts with the same text as the request before it, so the prefix cache reads that text instead of computing it again, and the model sees how it reasoned before. Agents get faster turns and steadier answers as the conversation grows.",
     "The client must send the reasoning back with each earlier reply (reasoning_content), as agent frameworks do. When it is off, the earlier thinking is dropped at each new user message: prompts are shorter, but the engine reads the replies since the previous user message again. Qwen3.6 templates drop it by default, Qwen3.8 templates keep it. A request can still set preserve_thinking in its chat_template_kwargs."],
@@ -1006,15 +1031,16 @@ async function renderRecommended() {
     el("td", {}, el("span", { class: "mono" }, r.repo + (r.variant ? ` (${r.variant})` : "")), el("div", { class: "muted" }, r.about)),
     el("td", { class: "num" }, fmt.gib(r.size)), el("td", {}, r.needs), el("td", {}, status(r)));
   const head = (t) => el("tr", {}, el("th", {}, t), el("th", {}, "Repository"), el("th", {}, "Download"), el("th", {}, "GPUs"), el("th", {}, ""));
-  $("recommended").replaceChildren(el("table", { class: "list" }, head("Model"), ...rec.filter((r) => !r.drafter).map(row)),
-    el("table", { class: "list", style: "margin-top:12px" }, head("Drafter"), ...rec.filter((r) => r.drafter).map(row)));
+  $("recommended").replaceChildren(el("table", { class: "list" }, head("Model"), ...rec.filter((r) => !r.drafter && !r.adapter).map(row)),
+    el("table", { class: "list", style: "margin-top:12px" }, head("Drafter"), ...rec.filter((r) => r.drafter).map(row)),
+    el("table", { class: "list", style: "margin-top:12px" }, head("Loop adapter"), ...rec.filter((r) => r.adapter).map(row)));
 }
 
 async function getRecommended(r, btn) {
   btn.disabled = true;
   btn.textContent = "Starting…";
   try {
-    await api("/api/downloads", { body: { repo: r.repo, ...(r.variant ? { variant: r.variant, mtp: true } : {}) } });
+    await api("/api/downloads", { body: { repo: r.repo, ...(r.variant ? { variant: r.variant, mtp: true } : {}), ...(r.adapter ? { adapter: true } : {}) } });
   } catch (e) {
     btn.disabled = false;
     btn.textContent = "Download";

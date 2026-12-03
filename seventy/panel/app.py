@@ -307,6 +307,12 @@ def create_app(host: str = "127.0.0.1", home: Path | None = None, require_token:
 
     @app.post("/api/downloads")
     async def download(body: dict):
+        if body.get("adapter"):
+            repo = str(body.get("repo", ""))
+            if repo not in {r["repo"] for r in models.RECOMMENDED_ADAPTERS}:
+                raise HTTPException(422, f"{repo} is not a loop adapter of the Models page")
+            endpoint, hf_token = hub_access(body)
+            return downloads.start(repo, None, endpoint, hf_token, files=models.adapter_files()).to_dict()
         info = None
         if not body.get("force") or body.get("variant"):
             info = await remote_check(body)

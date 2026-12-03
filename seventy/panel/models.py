@@ -89,7 +89,7 @@ def classify(raw: dict, where: str, name: str, size: int, tokenizer: bool, mtp: 
     return ModelInfo(where, name, "target", not reasons, size, reasons, {
         "architecture": cfg.architecture, "layers": t.num_layers, "hidden": t.hidden_size,
         "weights": cfg.quant.method, "vision": cfg.vision is not None,
-        "max_context": t.max_context, "kv_heads": t.num_kv_heads, "mtp": mtp,
+        "max_context": t.max_context, "kv_heads": t.num_kv_heads, "mtp": mtp, "moe": t.is_moe,
         "mtp_tokens": 4,
         "gpu_counts": [n for n in GPU_COUNTS if not split_problems(cfg, n)],
         "fits": fits(cfg, size, gpu_bytes, gpu_count) if gpu_bytes and size else None,
@@ -384,11 +384,47 @@ RECOMMENDED_DRAFTERS = (
 )
 
 
+RECOMMENDED_ADAPTERS = (
+    {"key": "loop-27b", "flavor": "Loop adapter", "kind": "for Qwen3.8-27B",
+     "repo": "sliderforthewin/Looped-Qwen3.8-27B", "variant": None, "size": 0.25e9,
+     "needs": "about 0.2 GB on each GPU; each extra pass adds KV cache and state",
+     "about": "recurrent depth: the core layers 24 to 39 run 2 to 4 times for each token (Looped-Qwen3.8, adapter "
+              "v3.1): slower tokens, but fewer of them for hard tasks", "fits": {"layers": 64, "hidden": 5120}},
+)
+"""Loop adapters (seventy/model/loop.py) of the Models page, and the models they fit (details of check)."""
+
+
+def adapter_files() -> list[str]:
+    """The files of a loop adapter repository that a download gets (config.LOOP_ADAPTER_FILES and their JSON)."""
+    from ..config import LOOP_ADAPTER_FILES
+
+    return [p for f in LOOP_ADAPTER_FILES for p in (f, f[: -len(".safetensors")] + ".json")]
+
+
+def installed_adapter(repo: str) -> str | None:
+    """The loop adapter file of repo in the Hugging Face cache (config.loop_adapter_file of a snapshot), or None."""
+    from ..config import loop_adapter_file
+
+    snaps = hub_cache() / ("models--" + repo.replace("/", "--")) / "snapshots"
+    for snap in sorted(snaps.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True) if snaps.is_dir() else ():
+        try:
+            f = loop_adapter_file(snap)
+        except FileNotFoundError:
+            continue
+        if f.with_suffix(".json").is_file():
+            return str(f)
+    return None
+
+
 def recommended(found: list["ModelInfo"], gguf_dir: Path | None) -> list[dict]:
-    """RECOMMENDED and RECOMMENDED_DRAFTERS with what this machine has: installed (a folder of the scan, found by its
-    Hugging Face cache folder or, for a GGUF variant, the folder that Downloads makes in gguf_dir), its path and
-    whether seventy can serve it."""
+    """RECOMMENDED, RECOMMENDED_DRAFTERS and RECOMMENDED_ADAPTERS with what this machine has: installed (a folder of
+    the scan, found by its Hugging Face cache folder or, for a GGUF variant, the folder that Downloads makes in
+    gguf_dir; for an adapter, its file in the cache), its path and whether seventy can serve it."""
     out = []
+    for r in RECOMMENDED_ADAPTERS:
+        path = installed_adapter(r["repo"])
+        out.append({**r, "drafter": False, "adapter": True, "installed": path is not None, "path": path,
+                    "ok": path is not None})
     for r in RECOMMENDED + RECOMMENDED_DRAFTERS:
         org, name = r["repo"].split("/")
         if r["variant"]:
@@ -396,7 +432,7 @@ def recommended(found: list["ModelInfo"], gguf_dir: Path | None) -> list[dict]:
             hit = next((m for m in found if want and str(Path(m.path).resolve()) == want), None)
         else:
             hit = next((m for m in found if f"models--{org}--{name}" in m.path), None)
-        out.append({**r, "drafter": r in RECOMMENDED_DRAFTERS, "installed": hit is not None,
+        out.append({**r, "drafter": r in RECOMMENDED_DRAFTERS, "adapter": False, "installed": hit is not None,
                     "path": hit.path if hit else None, "ok": bool(hit and hit.ok)})
     return out
 
@@ -460,7 +496,8 @@ class Downloads:
         self.gguf_dir = gguf_dir
 
     def start(self, repo: str, revision: str | None = None, endpoint: str | None = None,
-              token: str | None = None, gguf: dict | None = None) -> Download:
+              token: str | None = None, gguf: dict | None = None, files: list[str] | None = None) -> Download:
+        """files: only these files of the repository (their patterns), as a loop adapter's (adapter_files)."""
         repo = repo.strip()
         if repo.count("/") != 1 or any(c.isspace() for c in repo):
             raise ValueError("a repository id looks like owner/name")
@@ -471,7 +508,8 @@ class Downloads:
             d = Download(uuid.uuid4().hex[:10], repo, revision, endpoint, gguf=gguf)
             self.items[d.id] = d
         target = self._run_gguf if gguf else self._run
-        threading.Thread(target=target, args=(d, token), daemon=True, name=f"download-{repo}").start()
+        threading.Thread(target=target, args=(d, token, files) if not gguf else (d, token), daemon=True,
+                         name=f"download-{repo}").start()
         return d
 
     def _run_gguf(self, d: Download, token: str | None) -> None:
@@ -520,20 +558,20 @@ class Downloads:
         except Exception as e:
             d.state, d.error = "failed", f"{type(e).__name__}: {e}"
 
-    def _run(self, d: Download, token: str | None) -> None:
+    def _run(self, d: Download, token: str | None, files: list[str] | None = None) -> None:
         from huggingface_hub import HfApi, snapshot_download
 
         d.state = "running"
         try:
             api = HfApi(endpoint=d.endpoint or None, token=token or None)
             info = api.model_info(d.repo, revision=d.revision, files_metadata=True)
-            d.total = sum(s.size or 0 for s in info.siblings or [])
+            d.total = sum(s.size or 0 for s in info.siblings or [] if files is None or s.rfilename in files)
             stop = threading.Event()
             watcher = threading.Thread(target=self._watch, args=(d, stop), daemon=True)
             watcher.start()
             try:
                 d.path = snapshot_download(d.repo, revision=d.revision, endpoint=d.endpoint or None,
-                                           token=token or None)
+                                           token=token or None, allow_patterns=files)
             finally:
                 stop.set()
             d.done = d.total

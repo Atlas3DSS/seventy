@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import dataclasses
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,27 @@ class UnsupportedModel(ValueError):
     def __init__(self, reasons: list[str]):
         super().__init__("; ".join(reasons))
         self.reasons = list(reasons)
+
+
+LOOP_INDEX = 1000
+"""The KV cache and the state slots of layer l in pass p >= 1 of a looped model are those of layer index p * LOOP_INDEX
++ l (LoopSpec.visit_index)."""
+
+
+@dataclass(frozen=True)
+class LoopSpec:
+    """Recurrent depth (seventy/model/loop.py): the core layers core_start .. core_end - 1 run passes times for each
+    token, each pass after the first with a KV cache and Gated DeltaNet state of its own; adapter: the loop adapter
+    file (safetensors) with the entry, the mixers and the low-rank terms of the passes."""
+
+    core_start: int
+    core_end: int
+    passes: int
+    adapter: str
+
+    def visit_index(self, p: int, layer: int) -> int:
+        """The cache index of layer in pass p (the layer's own index in pass 0)."""
+        return layer if p == 0 else p * LOOP_INDEX + layer
 
 
 @dataclass(frozen=True)
@@ -66,6 +88,7 @@ class TextConfig:
     rope_beta_fast: float = 32.0
     rope_beta_slow: float = 1.0
     rope_truncate: bool = True
+    loop: LoopSpec | None = None
 
     @property
     def max_context(self) -> int:
@@ -87,6 +110,23 @@ class TextConfig:
     @property
     def attention_layers(self) -> tuple[int, ...]:
         return tuple(i for i, t in enumerate(self.layer_types) if t in ("full_attention", "indexed_attention"))
+
+    def _loop_visits(self, kinds: tuple[str, ...]) -> tuple[int, ...]:
+        lp = self.loop
+        if lp is None:
+            return ()
+        return tuple(lp.visit_index(p, i) for p in range(1, lp.passes) for i in range(lp.core_start, lp.core_end)
+                     if self.layer_types[i] in kinds)
+
+    @property
+    def loop_linear_visits(self) -> tuple[int, ...]:
+        """The cache indices of the linear-attention layers of the extra passes of a looped model."""
+        return self._loop_visits(("linear_attention",))
+
+    @property
+    def loop_attention_visits(self) -> tuple[int, ...]:
+        """The cache indices of the attention layers of the extra passes of a looped model."""
+        return self._loop_visits(("full_attention", "indexed_attention"))
 
     @property
     def gdn_key_size(self) -> int:
@@ -176,12 +216,47 @@ def is_gguf_folder(path: str | Path) -> bool:
     return p.is_dir() and any(p.glob("*.gguf")) and not any(p.glob("*.safetensors"))
 
 
-def load_config(path: str | Path, yarn_factor: float | None = None) -> ModelConfig:
+LOOP_ADAPTER_FILES = ("v3.1/ckpt_200.safetensors", "ckpt_final.safetensors")
+"""The loop adapter file that a folder (or Hugging Face repository) of loop adapters gives, first found first."""
+
+
+def loop_adapter_file(path: str | Path) -> Path:
+    """The loop adapter safetensors file of path: the file itself, or in a folder the first of LOOP_ADAPTER_FILES."""
+    path = Path(path).expanduser()
+    if path.is_file():
+        return path
+    for name in LOOP_ADAPTER_FILES:
+        if (path / name).is_file():
+            return path / name
+    raise FileNotFoundError(f"{path} has no loop adapter (one of {', '.join(LOOP_ADAPTER_FILES)})")
+
+
+def loop_spec(adapter: str | Path, passes: int, layer_types: tuple[str, ...]) -> LoopSpec | None:
+    """The LoopSpec of a loop adapter file (its JSON beside it gives the core layers and the most passes it was
+    trained for, T_max) for passes passes; None for one pass (the model as it is)."""
+    file = loop_adapter_file(adapter)
+    meta = json.loads(file.with_suffix(".json").read_text())
+    lc = meta.get("loop_config", meta)
+    t_max = int(meta.get("T_max", lc.get("T_max", lc.get("max_passes", 8))))
+    if not 1 <= passes <= t_max:
+        raise ValueError(f"the loop adapter takes 1 to {t_max} passes, not {passes}")
+    if passes == 1:
+        return None
+    start, end = int(lc["core_start"]), int(lc["core_end"])
+    if not 0 < start < end <= len(layer_types):
+        raise ValueError(f"the loop adapter's core layers {start} .. {end - 1} do not fit a model of "
+                         f"{len(layer_types)} layers")
+    return LoopSpec(core_start=start, core_end=end, passes=passes, adapter=str(file))
+
+
+def load_config(path: str | Path, yarn_factor: float | None = None,
+                loop: tuple[str, int] | None = None) -> ModelConfig:
     """Read config.json (and generation_config.json, if present) from a checkpoint folder. yarn_factor: extend the
     context with YaRN by this factor over the checkpoint's original length (see parse_config). In a GGUF folder
     (GGUF files and no safetensors) the config.json comes from the Hugging Face model, so its quantization_config
     (of that model's files) does not apply, the GGUF metadata sets the expert counts (gguf.config_overrides), and the
-    vision tower comes from the folder's vision projector file (mmproj-*.gguf; without one, the model has none)."""
+    vision tower comes from the folder's vision projector file (mmproj-*.gguf; without one, the model has none).
+    loop: (loop adapter file or folder, passes) for recurrent depth (loop_spec)."""
     path = Path(path)
     raw = json.loads((path / "config.json").read_text())
     if is_gguf_folder(path):
@@ -194,7 +269,14 @@ def load_config(path: str | Path, yarn_factor: float | None = None) -> ModelConf
     generation = None
     if (path / "generation_config.json").is_file():
         generation = json.loads((path / "generation_config.json").read_text())
-    return parse_config(raw, path=path, generation=generation, yarn_factor=yarn_factor)
+    cfg = parse_config(raw, path=path, generation=generation, yarn_factor=yarn_factor)
+    if loop is not None:
+        spec = loop_spec(loop[0], int(loop[1]), cfg.text.layer_types)
+        if spec is not None:
+            if cfg.text.exp is not None:
+                raise UnsupportedModel(["loop adapters are for Qwen3.5/3.6/3.8 models, not Qwen4-Exp (Flash-Next)"])
+            cfg = dataclasses.replace(cfg, text=dataclasses.replace(cfg.text, loop=spec))
+    return cfg
 
 
 def yarn_attention_factor(factor: float, mscale: float | None = None, mscale_all_dim: float | None = None) -> float:

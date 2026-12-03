@@ -49,6 +49,8 @@ def profile_key(s: Settings, gpu_bytes: int) -> str:
         key += ["expert offload", round(s.expert_offload, 3)]
     if s.yarn_factor and s.yarn_factor > 1:
         key += ["yarn", s.yarn_factor]
+    if s.loop_adapter and s.loop_passes > 1:
+        key += ["loop", s.loop_passes]
     return json.dumps(key)
 
 
@@ -163,9 +165,11 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
     if s.yarn_factor is not None and not 1 <= s.yarn_factor <= 8:
         errors.append("the YaRN factor is from 1 (off) to 8")
         return out
+    loop = (s.loop_adapter, s.loop_passes) if s.loop_adapter and s.loop_passes > 1 else None
     try:
-        cfg = load_config(s.model, yarn_factor=s.yarn_factor if s.yarn_factor and s.yarn_factor > 1 else None)
-    except (OSError, ValueError) as e:
+        cfg = load_config(s.model, yarn_factor=s.yarn_factor if s.yarn_factor and s.yarn_factor > 1 else None,
+                          loop=loop)
+    except (OSError, ValueError, KeyError) as e:
         reasons = e.reasons if isinstance(e, UnsupportedModel) else [str(e)]
         errors.extend(reasons)
         return out

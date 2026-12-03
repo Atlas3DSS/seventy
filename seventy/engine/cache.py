@@ -41,7 +41,9 @@ class ModelCache:
         rows in CUDA-graph steps.
 
         extra_attention_layers: layer indices past the model's layers with a KV cache of their own (the MTP
-        drafter's attention layer), in the same blocks as the model's attention layers.
+        drafter's attention layer), in the same blocks as the model's attention layers. A looped model (cfg.loop)
+        also keeps the KV cache and the states of its layers in the extra passes (cfg.loop_attention_visits,
+        cfg.loop_linear_visits), after the others.
 
         kv_split: the ranks of each group that shares a KV head (split.kv_groups, memory.kv_split) keep one share of
         its tokens each: this rank, index kv_part of its group, keeps the keys and values of slots s with
@@ -65,8 +67,9 @@ class ModelCache:
         gdn = par.heads(cfg.gdn_v_heads, cfg.gdn_k_heads)
         hk, hv = gdn.num_kv, gdn.num_heads
         conv_dim = 2 * hk * cfg.gdn_k_dim + hv * cfg.gdn_v_dim
-        attn = tuple(cfg.attention_layers) + tuple(extra_attention_layers)
-        na, nl = len(attn), len(cfg.linear_layers)
+        attn = tuple(cfg.attention_layers) + tuple(extra_attention_layers) + cfg.loop_attention_visits
+        linear = tuple(cfg.linear_layers) + cfg.loop_linear_visits
+        na, nl = len(attn), len(linear)
         kv_shape = (na, num_blocks + 1, block_size // kv_split, kv_heads, cfg.head_dim)
         self.k_all = torch.zeros(kv_shape, dtype=self.kv_dtype, device=device)
         self.v_all = torch.zeros(kv_shape, dtype=self.kv_dtype, device=device)
@@ -84,8 +87,8 @@ class ModelCache:
         if self.k_scale_all is not None:
             self.k_scale = {layer: self.k_scale_all[i] for i, layer in enumerate(attn)}
             self.v_scale = {layer: self.v_scale_all[i] for i, layer in enumerate(attn)}
-        self.conv = {layer: self.conv_all[i] for i, layer in enumerate(cfg.linear_layers)}
-        self.state = {layer: self.state_all[i] for i, layer in enumerate(cfg.linear_layers)}
+        self.conv = {layer: self.conv_all[i] for i, layer in enumerate(linear)}
+        self.state = {layer: self.state_all[i] for i, layer in enumerate(linear)}
         self.slot_peers: list = []
         self.idx_all = self.pooled_all = self.positions = self.ple_tokens = self.ple_conv = self.idx_ring_all = None
         self.idx_k: dict[int, torch.Tensor] = {}

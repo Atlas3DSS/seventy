@@ -60,6 +60,8 @@ class Settings:
     cache_entries: int = 0
     max_tokens_default: int | None = None
     chat_template_kwargs: dict | None = None
+    loop_adapter: str | None = None
+    loop_passes: int = 1
 
     @staticmethod
     def from_dict(raw: dict) -> "Settings":
@@ -100,6 +102,8 @@ class Settings:
             cmd += ["--default-chat-template-kwargs", json.dumps(kwargs)]
         if self.yarn_factor and self.yarn_factor > 1:
             cmd += ["--yarn-factor", f"{self.yarn_factor:g}"]
+        if self.loop_adapter and self.loop_passes > 1:
+            cmd += ["--loop-adapter", self.loop_adapter, "--loop-passes", str(self.loop_passes)]
         if self.activation_reserve is not None:
             cmd += ["--activation-reserve", f"{self.activation_reserve:g}"]
         if self.cache_entries:

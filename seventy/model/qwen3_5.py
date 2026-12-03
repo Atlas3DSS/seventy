@@ -32,7 +32,8 @@ from ..upload import to_device
 RECURRENT_MAX_TOKENS = 32
 FINAL = -1
 GDN_COMMIT_LAYERS = os.environ.get("SEVENTY_GDN_COMMIT", "layers") != "loop"
-from .layers import Linear, Source, _to_dtype
+from .layers import ACTIVE_LORA, Linear, Source, _to_dtype
+from .loop import loop_cd
 
 
 def gguf_head(ckpt, module: str, v0: int, v1: int, dtype, device):
@@ -162,11 +163,13 @@ class GatedDeltaNetLayer:
         self.par = par
         self.sigmoid_gate = cfg.exp is not None
 
-    def __call__(self, x, step: StepInput, cache: ModelCache, layer: int, rope, slots, stash=None):
+    def __call__(self, x, step: StepInput, cache: ModelCache, layer: int, rope, slots, stash=None,
+                 slot: int | None = None):
+        """slot: this layer visit's place in stash["y_all"] (default the layer's own, gdn_index)."""
         t = x.shape[0]
         key, val = self.hk * self.dk, self.hv * self.dv
         y_all = stash.get("y_all") if stash is not None else None
-        y = self.in_proj(x, out=y_all[self.gdn_index] if y_all is not None else None)
+        y = self.in_proj(x, out=y_all[self.gdn_index if slot is None else slot] if y_all is not None else None)
         if y.is_cuda and step.max_query_len <= RECURRENT_MAX_TOKENS:
             tiled = self.tiled_out if self.own is None else 0
             o = kernels.gdn_recurrent(y, self.conv_weight, cache.conv[layer], cache.state[layer], self.a_log,
@@ -320,14 +323,32 @@ class Qwen35TextModel:
         self.gdn_params = None
         for j, m in enumerate(self.gdn):
             m.gdn_index = j
+        lp = t.loop
+        self.gdn_visits = [(i, i) for i, layer in enumerate(self.layers) if layer.kind != "full_attention"]
+        if lp is not None:
+            self.gdn_visits += [(lp.visit_index(p, i), i) for p in range(1, lp.passes)
+                                for i in range(lp.core_start, lp.core_end) if self.layers[i].kind != "full_attention"]
+        self.gdn_slot = {ci: j for j, (ci, _) in enumerate(self.gdn_visits)}
+        """The Gated DeltaNet layer visits (cache index, layer) in the order of the cache's states and of a verify
+        step's stash (one per layer, and in a looped model then the extra passes'), and each visit's place there."""
         if self.gdn and self.device.type == "cuda":
             stacked = []
             for name in ("conv_weight", "a_log", "dt_bias", "norm"):
                 both = torch.stack([getattr(m, name) for m in self.gdn])
                 for j, m in enumerate(self.gdn):
                     setattr(m, name, both[j])
+                if lp is not None:
+                    index = torch.tensor([self.layers[i].mixer.gdn_index for _, i in self.gdn_visits], device=device)
+                    both = both.index_select(0, index)
                 stacked.append(both)
             self.gdn_params = tuple(stacked)
+        self.loop = None
+        if lp is not None:
+            if hasattr(ckpt, "gguf_part"):
+                raise ValueError("loop adapters take checkpoints in safetensors (BF16 or quantized), not GGUF files")
+            from .loop import LoopAdapter
+
+            self.loop = LoopAdapter(lp, self.layers, device, dtype)
         self.final_norm = _norm_weight(ckpt, f"{p}norm.weight", device, 1.0)
         head = "lm_head.weight" if not t.tie_word_embeddings else f"{p}embed_tokens.weight"
         self.lm_head_packed = gguf_head(ckpt, head[: -len(".weight")], v0, v1, dtype, device)
@@ -555,27 +576,75 @@ class Qwen35TextModel:
         x = ops.rms_norm(h, self.layers[0].input_norm, t.rms_norm_eps)[0]
         captured = {}
         if stash is not None and self.gdn_params is not None and GDN_COMMIT_LAYERS:
-            stash["y_all"] = torch.empty(len(self.gdn), h.shape[0], self.gdn[0].in_proj.out_features,
+            stash["y_all"] = torch.empty(len(self.gdn_slot), h.shape[0], self.gdn[0].in_proj.out_features,
                                          dtype=torch.float16, device=h.device)
-        for i, layer in enumerate(self.layers):
-            if stash is not None and layer.kind != "full_attention":
-                x = layer.mixer(x, step, cache, i, rope, slots, stash)
-            else:
-                x = layer.mixer(x, step, cache, i, rope, slots)
-            x, residual = self.par.reduce_norm(x, layer.post_norm, t.rms_norm_eps, residual)
-            nxt = self.layers[i + 1].input_norm if i + 1 < len(self.layers) else self.final_norm
-            if self.par.size == 1 and getattr(layer.mlp, "fuses_norm", False):
-                x, residual = layer.mlp(x, norm=(nxt, t.rms_norm_eps, residual))
-            else:
-                x = layer.mlp(x)
-                x, residual = self.par.reduce_norm(x, nxt, t.rms_norm_eps, residual, full_residual=i in capture)
-            if i in capture:
-                captured[i] = residual.clone()
+        if self.loop is None:
+            for i, layer in enumerate(self.layers):
+                x, residual = self._layer(i, i, x, residual, step, cache, rope, slots, stash, capture, captured)
+        else:
+            x, residual = self._looped(x, residual, step, cache, rope, slots, stash, capture, captured)
         if FINAL in capture:
             captured[FINAL] = x
         if top:
             return self.head_top(x[step.logit_rows], top), captured
         return self.logits(x[step.logit_rows], host=step.all_logits), captured
+
+    def _layer(self, i: int, ci: int, x, residual, step: StepInput, cache: ModelCache, rope, slots, stash, capture,
+               captured: dict):
+        """Layer i on x (normed) with its residual stream: the mixer (with the cache and state of index ci), the MLP
+        and the next layer's input norm (or the final norm). Returns (the normed input of the next layer, the
+        stream)."""
+        t, layer = self.cfg, self.layers[i]
+        if stash is not None and layer.kind != "full_attention":
+            x = layer.mixer(x, step, cache, ci, rope, slots, stash, self.gdn_slot[ci])
+        else:
+            x = layer.mixer(x, step, cache, ci, rope, slots)
+        full = self.loop is not None or i in capture
+        x, residual = self.par.reduce_norm(x, layer.post_norm, t.rms_norm_eps, residual)
+        nxt = self.layers[i + 1].input_norm if i + 1 < len(self.layers) else self.final_norm
+        if self.par.size == 1 and getattr(layer.mlp, "fuses_norm", False):
+            x, residual = layer.mlp(x, norm=(nxt, t.rms_norm_eps, residual))
+        else:
+            x = layer.mlp(x)
+            x, residual = self.par.reduce_norm(x, nxt, t.rms_norm_eps, residual, full_residual=full)
+        if i in capture:
+            captured[i] = residual.clone()
+        return x, residual
+
+    def _looped(self, x, residual, step: StepInput, cache: ModelCache, rope, slots, stash, capture, captured: dict):
+        """The layers of a looped model (seventy/model/loop.py): the prelude, the core layers in every pass (each
+        pass after the first from its entry, through its mixers, with its own caches and low-rank terms), LoopCD and
+        the coda (with its low-rank terms). Core layers capture their last pass."""
+        lp, ad, eps = self.cfg.loop, self.loop, self.cfg.rms_norm_eps
+        core = range(lp.core_start, lp.core_end)
+        last = lp.passes - 1
+        try:
+            for i in range(lp.core_start):
+                x, residual = self._layer(i, i, x, residual, step, cache, rope, slots, stash, capture, captured)
+            anchor = residual.clone()
+            for i in core:
+                x, residual = self._layer(i, i, x, residual, step, cache, rope, slots, stash,
+                                          capture if last == 0 else (), captured)
+            m = ref = residual.clone()
+            for p in range(1, lp.passes):
+                ref, stream = m, ad.entries[p - 1](anchor, m)
+                for j, i in enumerate(core):
+                    stream = ad.mixers[p - 1][j](stream, m)
+                    ACTIVE_LORA.clear()
+                    ACTIVE_LORA.update(ad.terms.get((p, i), {}))
+                    x = ops.rms_norm(stream, self.layers[i].input_norm, eps)[0]
+                    x, stream = self._layer(i, lp.visit_index(p, i), x, stream, step, cache, rope, slots, stash,
+                                            capture if p == last else (), captured)
+                m = stream.clone()
+            h = loop_cd(m, ref, ad.omega) if ad.omega and lp.passes >= 3 else m
+            x, residual = ops.rms_norm(h, self.layers[lp.core_end].input_norm, eps)[0], h
+            for i in range(lp.core_end, len(self.layers)):
+                ACTIVE_LORA.clear()
+                ACTIVE_LORA.update(ad.terms.get((None, i), {}))
+                x, residual = self._layer(i, i, x, residual, step, cache, rope, slots, stash, capture, captured)
+        finally:
+            ACTIVE_LORA.clear()
+        return x, residual
 
     @torch.inference_mode()
     def commit(self, step: StepInput, cache: ModelCache, stash: dict, commit_lens: torch.Tensor) -> None:
@@ -583,15 +652,13 @@ class Qwen35TextModel:
         commit_lens[b] new tokens of every sequence had run. With the in_proj outputs of all layers in one buffer
         (stash["y_all"]), one launch commits every layer."""
         y_all = stash.get("y_all")
-        if y_all is not None and len(stash) == len(self.gdn) + 1:
+        if y_all is not None and len(stash) == len(self.gdn_slot) + 1:
             m = self.gdn[0]
             kernels.gdn_commit_layers(y_all, cache.conv_all, cache.state_all, *self.gdn_params, step.query_start_t,
                                       step.context_lens_t, step.state_slots_t, commit_lens, m.hk, m.hv, m.eps)
             return
-        for i, layer in enumerate(self.layers):
-            if layer.kind == "full_attention":
-                continue
-            m = layer.mixer
-            kernels.gdn_recurrent(stash[i], m.conv_weight, cache.conv[i], cache.state[i], m.a_log, m.dt_bias, m.norm,
-                                  step.query_start_t, step.context_lens_t, step.state_slots_t, m.hk, m.hv, m.eps,
-                                  commit_lens=commit_lens)
+        for ci, i in self.gdn_visits:
+            m = self.layers[i].mixer
+            kernels.gdn_recurrent(stash[ci], m.conv_weight, cache.conv[ci], cache.state[ci], m.a_log, m.dt_bias,
+                                  m.norm, step.query_start_t, step.context_lens_t, step.state_slots_t, m.hk, m.hv,
+                                  m.eps, commit_lens=commit_lens)

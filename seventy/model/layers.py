@@ -19,6 +19,9 @@ SMALL_BATCH = 64
 GGUF_COLS = 8
 GGUF_ROWS = 32
 GGUF_STEP_ROWS = 128
+ACTIVE_LORA: dict = {}
+"""The low-rank terms of the layer visit that runs now (a looped model, seventy/model/loop.py): id(Linear) ->
+LoraGroup. Linear.__call__ adds them to its output."""
 GGUF_TILE_ROWS = 4096
 """Dense Q4_K, Q5_K and Q6_K weights (kernels.GGUF_TILED) with whole 32-row tiles load as tiles for the tiled
 kernel, this many rows at a time (a multiple of 32)."""
@@ -79,6 +82,13 @@ class Linear:
         quantize: bool = False,
     ):
         self.dtype = dtype
+        self.cols = cols
+        self.row_map: list[tuple[str, int, int, int]] = []
+        off = 0
+        for s in sources:
+            for r0, r1 in s.rows or ((0, ckpt.out_rows(s.module)),):
+                self.row_map.append((s.module, r0, r1, off))
+                off += r1 - r0
         self.parts: list[Nvfp4Weight] = []
         self.dense: torch.Tensor | None = None
         self.packed = None
@@ -216,6 +226,7 @@ class Linear:
         """A Linear of one GGUF part w (uint8 [rows, bytes per row] on the GPU) on the exact kernel."""
         lin = cls.__new__(cls)
         lin.dtype, lin.parts, lin.dense, lin.packed, lin.gemm = torch.float16, [], None, None, None
+        lin.cols, lin.row_map = None, []
         lin.fp8 = lin.fp8_tail = None
         lin.gguf = [(w, kind, k)]
         lin.gguf_exact = [not GGUF_INT8 and w.is_cuda and kernels.gguf_gemv_fits(kind, k)]
@@ -300,7 +311,16 @@ class Linear:
         return self._dequantize()
 
     def __call__(self, x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
-        """x W^T, written to out when given (a contiguous [rows, out_features] tensor)."""
+        """x W^T, written to out when given (a contiguous [rows, out_features] tensor), plus the low-rank terms that
+        ACTIVE_LORA holds for this layer."""
+        y = self._product(x, out)
+        group = ACTIVE_LORA.get(id(self)) if ACTIVE_LORA else None
+        if group is not None:
+            group.apply(x, y)
+        return y
+
+    def _product(self, x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
+        """x W^T, written to out when given."""
         if self.gguf is not None and 0 < x.shape[0] <= GGUF_ROWS:
             return self._gguf_call(x, out)
         if self.gguf is not None and x.shape[0] <= GGUF_STEP_ROWS and x.is_cuda:
