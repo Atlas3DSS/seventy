@@ -99,10 +99,10 @@ def test_dense_gemm_writes_into_a_column_slice(m):
     assert bool((y[:, :100] == -7).all()) and bool((y[:, 196:] == -7).all())
 
 
-@pytest.mark.parametrize("m", [1, 16])
+@pytest.mark.parametrize("m", [1, 16, 40])
 def test_dense_gemm_k_split_adds_its_partials(m):
-    """FP16 weights with up to 16 rows take seventy_dense_gemm_wk with k split over blocks (9 splits for 257 columns
-    of 2560): twice in a row against FP64, the counters back to 0 after each call."""
+    """FP16 weights with up to 64 rows take seventy_dense_gemm_wk with k split over blocks (9 splits for 257 columns
+    of 2560): twice in a row against FP64, the counters back to 0 after each call, and each row the same as alone."""
     from seventy.ops import kernels
 
     g = torch.Generator().manual_seed(m)
@@ -114,3 +114,4 @@ def test_dense_gemm_k_split_adds_its_partials(m):
         got = kernels.dense_gemm(x.cuda(), dw)
         torch.testing.assert_close(got.double().cpu(), want, rtol=1e-5, atol=1e-5 * float(want.abs().max()))
         assert int(dw.counters.abs().sum()) == 0
+    assert torch.equal(kernels.dense_gemm(x[-1:].cuda(), dw), got[-1:])

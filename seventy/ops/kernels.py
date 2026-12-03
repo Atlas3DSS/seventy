@@ -726,10 +726,10 @@ def _tile_counters(device: torch.device, tiles: int) -> torch.Tensor:
 
 
 DENSE_WK_SPLIT = os.environ.get("SEVENTY_DENSE_WK_SPLIT", "1") == "1"
-"""FP16 weights of fewer than 100 column tiles (3200 columns) with at most 16 rows take seventy_dense_gemm_wk: 4 warps
+"""FP16 weights of fewer than 100 column tiles (3200 columns) with at most 64 rows take seventy_dense_gemm_wk: 4 warps
 per 32-column tile and k split over about 80 / tiles blocks (at most k / 256), the last block of a tile adding the
-partials, no reduce kernel; other shapes take the other dense_gemm kernels. 0: the other kernels everywhere
-(SEVENTY_DENSE_WK_SPLIT)."""
+partials, no reduce kernel; the split follows the weight only, so each row's sums are the same for any number of
+rows. Other shapes take the other dense_gemm kernels. 0: the other kernels everywhere (SEVENTY_DENSE_WK_SPLIT)."""
 
 
 def fp8_wk_config(m: int, tiles: int, ksteps: int) -> tuple[int, int] | None:
@@ -757,7 +757,7 @@ def dense_gemm(x: torch.Tensor, w: "DenseWeight | DenseWeightFP8", out_fp32: boo
         _expect(row_scale, "row_scale", torch.float32)
     tiles = w.n_padded // 32
     counters = getattr(w, "counters", None)
-    if (DENSE_WK_SPLIT and not isinstance(w, DenseWeightFP8) and m <= 16 and tiles < 100 and k // 64 >= 4
+    if (DENSE_WK_SPLIT and not isinstance(w, DenseWeightFP8) and m <= 64 and tiles < 100 and k // 64 >= 4
             and counters is not None and counters.device == x.device):
         splits = max(1, min(round(80 / tiles), (k // 64) // 4))
         if out is not None and (out.stride(1) != 1 or tuple(out.shape) != (m, w.n)
