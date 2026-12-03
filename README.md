@@ -23,8 +23,9 @@ seventy serves three Qwen architectures:
 It reads NVFP4 weights (compressed-tensors and ModelOpt), FP8 weights (ModelOpt), BF16 and FP16 weights, and the GGUF
 files of llama.cpp in 21 block formats ([GGUF checkpoints](docs/ADVANCED.md#gguf-checkpoints)). A DFlash2 drafter, or
 the MTP layer of the model, makes decoding faster (speculative decoding). [docs/MOE.md](docs/MOE.md) describes the
-mixture-of-experts models, with expert offload to host memory. A loop adapter runs the middle layers of Qwen3.8-27B
-or Qwen3.8 Flash-Next several times for each token ([recurrent depth](docs/ADVANCED.md#recurrent-depth-loop-adapters)).
+mixture-of-experts models, with expert offload to host memory. A loop adapter runs the middle layers of Qwen3.8-27B,
+Qwen3.6-35B-A3B or Qwen3.8 Flash-Next several times for each token
+([recurrent depth](docs/ADVANCED.md#recurrent-depth-loop-adapters)).
 
 The **Models** page of the control panel has a recommended model of each kind with a one-click download, and checks
 any Hugging Face repository before you download it.
@@ -38,6 +39,7 @@ any Hugging Face repository before you download it.
 | `incoai/Qwen3.8-27B-DFlash2` | drafter for the model above |
 | `sliderforthewin/Looped-Qwen3.8-27B` (v3.1) | loop adapter for Qwen3.8-27B (NVFP4 and BF16 checkpoints), 1 to 4 GPUs |
 | `sliderforthewin/Looped-Qwen3.8-Flash-Next` (ckpt_final) | loop adapter for Qwen3.8 Flash-Next, 4 GPUs |
+| `SV212/Qwen3.6-35B-A3B-Looped` | loop adapter (PEFT) for Qwen3.6-35B-A3B, 1 GPU |
 | `unsloth/Qwen3.8-27B-GGUF` (UD-Q4_K_M) | GGUF files of the 27B model, with their MTP layer as the drafter |
 | `empero-ai/Qwen3.8-4B-Distill`, `empero-ai/Qwen3.8-9B-Distill`, `empero-ai/Qwen3.8-2B-Distill` | Qwen3.5-4B, 9B and 2B distilled from Qwen3.8 (the repository names say 3.8 for that reason): smaller dense models (BF16), tested on 16 GB GPUs (the 9B also with its MTP layer as the drafter) |
 | `empero-ai/Qwen3.8-2B-Distill-GGUF` (Q8_0) | GGUF files of the 2B model above, with their MTP layer as the drafter |

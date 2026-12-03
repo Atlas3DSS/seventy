@@ -267,15 +267,18 @@ A loop adapter runs the middle layers of the model more than once for each token
 layers of the adapter (an entry, a mixer before each layer and low-rank terms on the projections) prepare the next
 pass. Each token takes longer, and each extra pass keeps a KV cache and a state of its own.
 
-seventy reads these adapters (MIT License; seventy downloads only the adapter file and its JSON file):
+seventy reads these adapters (seventy downloads only the adapter file and the files it needs beside it):
 
-| Adapter | Model | Core layers | Passes (default) | File |
-|---|---|---|---|---|
-| [sliderforthewin/Looped-Qwen3.8-27B](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) | Qwen3.8-27B | 24 to 39 | 1 to 4 (3) | `v3.1/ckpt_200.safetensors` |
-| [sliderforthewin/Looped-Qwen3.8-Flash-Next](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-Flash-Next) | Qwen3.8 Flash-Next | 16 to 31 | 1 to 9 (2) | `ckpt_final.safetensors` |
+| Adapter | License | Model | Core layers | Passes (default) | Files |
+|---|---|---|---|---|---|
+| [sliderforthewin/Looped-Qwen3.8-27B](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) | MIT | Qwen3.8-27B | 24 to 39 | 1 to 4 (3) | `v3.1/ckpt_200.safetensors` and its JSON file |
+| [sliderforthewin/Looped-Qwen3.8-Flash-Next](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-Flash-Next) | MIT | Qwen3.8 Flash-Next | 16 to 31 | 1 to 9 (2) | `ckpt_final.safetensors` and its JSON file |
+| [SV212/Qwen3.6-35B-A3B-Looped](https://huggingface.co/SV212/Qwen3.6-35B-A3B-Looped) | Apache-2.0 | Qwen3.6-35B-A3B | 12 to 27 | 1 to 3 (3) | `adapter_model.safetensors`, `adapter_config.json`, `train_meta.json`, `router_weights.safetensors` |
 
 One pass is the model as it is. The adapters work with the NVFP4 and BF16 checkpoints of their model, not with GGUF
-files.
+files. The 35B-A3B adapter is of another kind (a PEFT LoRA): each extra pass starts from the core layers' input mixed
+with the last pass's output by a learned gate, its low-rank terms act on every layer in every pass, and its routers
+replace the model's.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -289,6 +292,16 @@ To start the 27B model on four GPUs with 3 passes:
   --model QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4 \
   --loop-adapter sliderforthewin/Looped-Qwen3.8-27B \
   --gpus 0,1,2,3
+```
+
+To start Qwen3.6-35B-A3B on one GPU with 3 passes and its MTP layer as the drafter:
+
+```bash
+~/seventy-env/bin/seventy engine \
+  --model nvidia/Qwen3.6-35B-A3B-NVFP4 \
+  --loop-adapter SV212/Qwen3.6-35B-A3B-Looped \
+  --draft-model mtp \
+  --gpus 0
 ```
 
 To start Flash-Next on four GPUs with 2 passes and its MTP layer as the drafter:
@@ -305,7 +318,7 @@ In the control panel, download the adapter on the **Models** page (**Loop adapte
 **Loop passes** in **Options** offers 2, 3 or 4 passes for the models that an adapter fits, and marks the adapter's
 default.
 
-Each adapter takes about 0.2 GB of the memory of each GPU. Each extra pass keeps its own KV cache, and its own Gated
+Each adapter takes 0.2 to 0.35 GB of the memory of each GPU. Each extra pass keeps its own KV cache, and its own Gated
 DeltaNet state for each stream and each prefix cache entry, so the KV cache holds fewer tokens. The panel's plan
 shows the number before the start.
 
@@ -321,8 +334,23 @@ cell, output tokens per second of all streams together:
 | 1 | DFlash2 | 97 | 226 | 149,856 |
 | 3 | DFlash2 | 65 | 146 | 52,016 |
 
+Qwen3.8 Flash-Next FP4-Local on four V100 GPUs at 250 W, MTP drafter, the same test:
+
+| Passes | 1 stream | 4 streams | KV cache tokens |
+|---:|---:|---:|---:|
+| 1 | 183 | 464 | 2,120,336 |
+| 2 | 117 | 294 | 1,474,688 |
+| 3 | 79 | 228 | 1,159,200 |
+
+Qwen3.6-35B-A3B NVFP4 on one V100 at 300 W, MTP drafter, the same test:
+
+| Passes | 1 stream | 4 streams | KV cache tokens |
+|---:|---:|---:|---:|
+| 1 | 214 | 533 | 669,952 |
+| 3 | 111 | 260 | 325,408 |
+
 The speed of one stream changes with the text, because the number of accepted drafts changes. On four GPUs with the
-BF16 checkpoint, 3 passes keep 57 % of the KV cache tokens of one pass (1,175,392 of 2,055,440).
+BF16 checkpoint of the 27B, 3 passes keep 57 % of the KV cache tokens of one pass (1,175,392 of 2,055,440).
 
 Checks of the outputs:
 
@@ -338,17 +366,23 @@ Checks of the outputs:
   | QUASAR NVFP4 | 4 | | | 1.6220 |
 
 The gain is in hard tasks with a reply limit. On the 30 problems of AIME 2025, with thinking on, replies of up to
-16,384 tokens and one reply for each problem (QUASAR NVFP4, one GPU, MTP, 4 streams):
+16,384 tokens, one reply for each problem and the MTP drafter:
 
-| Passes | Solved | Mean reply length (tokens) | Replies cut at the limit | Time (two runs of 15, summed) |
-|---:|---:|---:|---:|---:|
-| 1 | 15 | 10,781 | 15 | 24 minutes |
-| 3 | 26 | 7,432 | 4 | 22 minutes |
+| Model | GPUs (streams) | Passes | Solved | Mean reply length (tokens) | Replies cut at the limit |
+|---|---|---:|---:|---:|---:|
+| Qwen3.8-27B QUASAR NVFP4 | 1 (4) | 1 | 15 | 10,781 | 15 |
+| | | 3 | 26 | 7,432 | 4 |
+| Qwen3.8 Flash-Next FP4-Local | 4 (8) | 1 | 19 | 10,038 | 11 |
+| | | 2 | 24 | 7,825 | 6 |
+| Qwen3.6-35B-A3B NVFP4 | 1 (4) | 1 | 4 | 16,210 | 26 |
+| | | 3 | 13 | 10,086 | 10 |
 
-On easy tasks there is no gain: on the first 60 problems of GSM8K, 1 pass solved 59 with replies of 333 tokens on
-average, and 3 passes solved 58 with 315 tokens. The adapter's authors report similar gains on math and code tasks,
+With the 27B and Flash-Next, all 30 problems took about the same time with and without the loop: the replies are
+shorter, the tokens slower. The 35B-A3B without the loop thinks longer than the limit on most problems. On easy tasks
+there is no gain: on the first 60 problems of GSM8K, the 27B with 1 pass solved 59 with replies of 333 tokens on
+average, and with 3 passes 58 with 315 tokens. The adapters' authors report similar gains on math and code tasks,
 and an independent test ([NInfer](https://github.com/iamwavecut/ninfer-all/blob/master/docs/looped-qwen.md)) on AIME
-2025.
+2025 with the 27B.
 
 ## Download models in advance
 
