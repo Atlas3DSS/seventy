@@ -154,8 +154,8 @@ def test_lora_group_on_the_gpu_matches_the_products(rows):
 
 @pytest.mark.parametrize("rows", [3, 17])
 def test_lora_group_splits_its_parts_into_launches_of_eight(rows):
-    """Ten parts (ranks 16 and 32) take two lora_add launches; a rank that is not a multiple of 16 takes the cuBLAS
-    path. Both match FP32 products."""
+    """Ten parts (ranks 16 and 32, or 256 and 64) take two lora_add launches; a rank that is not a multiple of 16
+    takes the cuBLAS path. All match FP32 products."""
     from seventy.ops import kernels, kernels_available
 
     if not (torch.cuda.is_available() and kernels_available()):
@@ -163,12 +163,12 @@ def test_lora_group_splits_its_parts_into_launches_of_eight(rows):
     torch.manual_seed(rows)
     k, width = 256, 10 * 48
     x = torch.randn(rows, k).half().cuda()
-    for ranks in ((16, 32), (16, 8)):
+    for ranks in ((16, 32), (16, 8), (256, 64)):
         a = [(torch.randn(k, r) * 0.05).half().cuda() for r in ranks]
         bs = [[(torch.randn(r, 48) * 0.05).half().cuda() for _ in range(5)] for r in ranks]
         terms = [loop.LoraTerm(a[i], [(48 * (5 * i + j), bs[i][j]) for j in range(5)]) for i in range(2)]
         group = loop.LoraGroup(terms)
-        assert (group.launches is not None) == (ranks == (16, 32))
+        assert (group.launches is not None) == (ranks != (16, 8))
         if group.launches is not None:
             assert [p.count for p in group.launches] == [kernels.LORA_PARTS, 2]
         y = torch.randn(rows, width).half().cuda()
@@ -282,6 +282,9 @@ def test_a_download_takes_one_adapter_file_with_its_json():
     assert loop_adapter_choice(both) == ("v3.1/ckpt_200.safetensors", "v3.1/ckpt_200.json")
     assert loop_adapter_choice(both[:3] + both[3:4]) == ("ckpt_final.safetensors", "ckpt_final.json")
     assert loop_adapter_choice(["ckpt_final.safetensors"]) is None
+    peft = ["adapter_model.safetensors", "adapter_config.json", "train_meta.json", "router_weights.safetensors"]
+    assert loop_adapter_choice(peft + ["gates.txt"]) == tuple(peft)
+    assert loop_adapter_choice(peft[:3]) is None
 
 
 def test_grouped_entry_and_mixers_follow_the_version_3_formulas():

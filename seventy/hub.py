@@ -43,9 +43,10 @@ def resolve(name: str, what: str = "model") -> str:
 
 def resolve_loop_adapter(name: str) -> str:
     """The loop adapter file for name (config.loop_adapter_file): a file or folder as it is; of a model ID, the first
-    of config.LOOP_ADAPTER_FILES that the Hugging Face cache holds with its JSON file, else the first that the
-    repository has (config.loop_adapter_choice), downloaded with its JSON file and nothing else."""
-    from .config import LOOP_ADAPTER_FILES, loop_adapter_choice, loop_adapter_file
+    of config.LOOP_ADAPTER_FILES that the Hugging Face cache holds with its companion files
+    (config.loop_adapter_companions), else the first that the repository has (config.loop_adapter_choice), downloaded
+    with its companion files and nothing else."""
+    from .config import LOOP_ADAPTER_FILES, loop_adapter_choice, loop_adapter_companions, loop_adapter_file
 
     path = Path(name).expanduser()
     if not path.exists():
@@ -54,15 +55,16 @@ def resolve_loop_adapter(name: str) -> str:
         from huggingface_hub import HfApi, hf_hub_download, try_to_load_from_cache
 
         for f in LOOP_ADAPTER_FILES:
-            a, j = (try_to_load_from_cache(name, x) for x in (f, f[: -len(".safetensors")] + ".json"))
-            if isinstance(a, str) and isinstance(j, str):
-                return a
+            found = [try_to_load_from_cache(name, x) for x in (f, *loop_adapter_companions(f))]
+            if all(isinstance(x, str) for x in found):
+                return found[0]
         try:
             choice = loop_adapter_choice(HfApi().list_repo_files(name))
             if choice is None:
                 raise ModelNotFound(f"{name} has no loop adapter (one of {', '.join(LOOP_ADAPTER_FILES)} with its "
-                                    f"JSON file)")
-            hf_hub_download(name, choice[1])
+                                    f"companion files)")
+            for f in choice[1:]:
+                hf_hub_download(name, f)
             return hf_hub_download(name, choice[0])
         except ModelNotFound:
             raise

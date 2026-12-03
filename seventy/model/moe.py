@@ -690,6 +690,18 @@ class MoE:
         torch.cuda.empty_cache()
         return True
 
+    def set_router(self, weight: torch.Tensor) -> None:
+        """Replace the router weight (FP32 [E, H], a loop adapter's), then keep it as FP16 times 2^e again when that
+        is exact (use_fp16_gates), else FP32 with an FP32 shared expert's gate."""
+        if tuple(weight.shape) != tuple(self.router.shape):
+            raise ValueError(f"router weight {tuple(weight.shape)} for a router of {tuple(self.router.shape)}")
+        self.shared_gate = self.shared_gate.float() * self.gate_scale
+        self.router = weight.float().to(self.router.device)
+        self.gates, self.gate_scale = None, 1.0
+        if self.device.type == "cuda" and self.dtype == torch.float16:
+            self.use_fp16_gates()
+            torch.cuda.empty_cache()
+
     def route(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """(expert ids [tokens, k] int64, or int32 from the kernel, weights [tokens, k] FP32) of each token. The router
         weights are FP32, or FP16 times 2^e (gate_scale = 2^-e) when that holds the BF16 weights exactly (with

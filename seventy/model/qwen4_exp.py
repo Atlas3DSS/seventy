@@ -857,11 +857,15 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         last = lp.passes - 1
         try:
             for i in range(lp.core_start):
+                ACTIVE_LORA.clear()
+                ACTIVE_LORA.update(ad.terms.get((None, i), {}))
                 h = self._exp_layer(i, i, h, *run)
                 if i in capture:
                     captured[i] = h.clone()
             anchor = h.clone()
             for i in core:
+                ACTIVE_LORA.clear()
+                ACTIVE_LORA.update(ad.terms.get((0, i), {}))
                 h = self._exp_layer(i, i, h, *run)
                 if last == 0 and i in capture:
                     captured[i] = h.clone()
@@ -869,9 +873,10 @@ class Qwen4ExpTextModel(Qwen35TextModel):
             for p in range(1, lp.passes):
                 ref, h = m, ad.entries[p - 1](anchor, m)
                 mixers = ad.mixers[p - 1]
-                state = mixers.prepare(m)
+                state = mixers.prepare(m) if mixers is not None else None
                 for j, i in enumerate(core):
-                    h = mixers.stream(j, h, state)
+                    if mixers is not None:
+                        h = mixers.stream(j, h, state)
                     ACTIVE_LORA.clear()
                     ACTIVE_LORA.update(ad.terms.get((p, i), {}))
                     h = self._exp_layer(i, lp.visit_index(p, i), h, *run)

@@ -216,8 +216,21 @@ def is_gguf_folder(path: str | Path) -> bool:
     return p.is_dir() and any(p.glob("*.gguf")) and not any(p.glob("*.safetensors"))
 
 
-LOOP_ADAPTER_FILES = ("v3.1/ckpt_200.safetensors", "ckpt_final.safetensors")
+LOOP_ADAPTER_FILES = ("v3.1/ckpt_200.safetensors", "ckpt_final.safetensors", "adapter_model.safetensors")
 """The loop adapter file that a folder (or Hugging Face repository) of loop adapters gives, first found first."""
+
+PEFT_LOOP_FILES = ("adapter_config.json", "train_meta.json", "router_weights.safetensors")
+"""The files beside a PEFT loop adapter (adapter_model.safetensors, as SV212/Qwen3.6-35B-A3B-Looped's): its LoRA
+config, its training metadata (band_start, band_end, passes, loop_gates) and its routers."""
+
+
+def loop_adapter_companions(file: str) -> tuple[str, ...]:
+    """The files that a loop adapter file needs beside it (paths in the same folder): the JSON file of the same name,
+    or for a PEFT adapter PEFT_LOOP_FILES."""
+    folder, _, name = file.rpartition("/")
+    if name == "adapter_model.safetensors":
+        return tuple(f"{folder}/{f}" if folder else f for f in PEFT_LOOP_FILES)
+    return (file[: -len(".safetensors")] + ".json",)
 
 
 def loop_adapter_file(path: str | Path) -> Path:
@@ -231,47 +244,73 @@ def loop_adapter_file(path: str | Path) -> Path:
     raise FileNotFoundError(f"{path} has no loop adapter (one of {', '.join(LOOP_ADAPTER_FILES)})")
 
 
-def loop_adapter_choice(names) -> tuple[str, str] | None:
+def loop_adapter_choice(names) -> tuple[str, ...] | None:
     """The loop adapter of a repository with the files names: the first of LOOP_ADAPTER_FILES that it has together with
-    its JSON file, as (safetensors, JSON) paths; None if it has none."""
+    its companion files (loop_adapter_companions), as (safetensors, companions...) paths; None if it has none."""
     have = set(names)
     for f in LOOP_ADAPTER_FILES:
-        j = f[: -len(".safetensors")] + ".json"
-        if f in have and j in have:
-            return f, j
+        more = loop_adapter_companions(f)
+        if f in have and all(m in have for m in more):
+            return (f, *more)
     return None
 
 
-def loop_adapter_width(file: str | Path) -> int | None:
-    """The stream width of a loop adapter file (the rows of its entry's B, from the safetensors header), or None."""
+def _safetensors_header(file: str | Path) -> dict:
     import struct
 
     with open(file, "rb") as fh:
-        header = json.loads(fh.read(struct.unpack("<Q", fh.read(8))[0]))
-    entry = header.get("workspace_entry.entry_b")
+        return json.loads(fh.read(struct.unpack("<Q", fh.read(8))[0]))
+
+
+def loop_meta(file: str | Path) -> dict:
+    """The metadata of a loop adapter file in the form of the Looped-Qwen3.8 JSON files ({"T_max", "loop_config"}):
+    the JSON file beside it, or for a PEFT adapter from its train_meta.json and adapter_config.json, with "peft":
+    true, the core layers band_start .. band_end, passes as T_max and num_passes, the gates of the passes, the LoRA
+    alpha and the alpha of each module pattern."""
+    file = Path(file)
+    if file.name != "adapter_model.safetensors":
+        return json.loads(file.with_suffix(".json").read_text())
+    train = json.loads((file.parent / "train_meta.json").read_text())
+    lora = json.loads((file.parent / "adapter_config.json").read_text())
+    passes = int(train["passes"])
+    return {"peft": True, "T_max": passes, "loop_config": {
+        "core_start": int(train["band_start"]), "core_end": int(train["band_end"]) + 1, "num_passes": passes,
+        "gates": [float(g) for g in train["loop_gates"]], "loop_cd_omega": 0.0,
+        "lora_alpha": float(lora.get("lora_alpha", 8)), "alpha_pattern": lora.get("alpha_pattern") or {}}}
+
+
+def loop_adapter_width(file: str | Path) -> int | None:
+    """The stream width of a loop adapter file, or None: the rows of its entry's B (from the safetensors header), or
+    of a PEFT adapter the columns of its routers."""
+    file = Path(file)
+    if file.name == "adapter_model.safetensors":
+        header = _safetensors_header(file.parent / "router_weights.safetensors")
+        shapes = [v["shape"] for k, v in header.items() if k != "__metadata__"]
+        return int(shapes[0][1]) if shapes else None
+    entry = _safetensors_header(file).get("workspace_entry.entry_b")
     return int(entry["shape"][0]) if entry else None
 
 
 LOOP_PASSES = 3
-"""The passes of a loop adapter with no number given, unless its JSON gives its own (loop_default_passes)."""
+"""The passes of a loop adapter with no number given, unless its metadata gives its own (loop_default_passes)."""
 
 
 def loop_default_passes(adapter: str | Path) -> int:
     """The passes an adapter runs with no number given: the num_passes of a version 3 adapter's JSON (whose number is
-    the trained default, as Looped-Qwen3.8-Flash-Next's 2), else LOOP_PASSES (Looped-Qwen3.8-27B's JSON gives the most
-    passes it was trained for instead)."""
-    meta = json.loads(loop_adapter_file(adapter).with_suffix(".json").read_text())
+    the trained default, as Looped-Qwen3.8-Flash-Next's 2) or of a PEFT adapter (the passes it was trained for), else
+    LOOP_PASSES (Looped-Qwen3.8-27B's JSON gives the most passes it was trained for instead)."""
+    meta = loop_meta(loop_adapter_file(adapter))
     lc = meta.get("loop_config", meta)
-    if meta.get("version") == 3 and "num_passes" in lc:
+    if (meta.get("version") == 3 or meta.get("peft")) and "num_passes" in lc:
         return int(lc["num_passes"])
     return LOOP_PASSES
 
 
 def loop_spec(adapter: str | Path, passes: int, layer_types: tuple[str, ...]) -> LoopSpec | None:
-    """The LoopSpec of a loop adapter file (its JSON beside it gives the core layers and the most passes it was
+    """The LoopSpec of a loop adapter file (its metadata, loop_meta, gives the core layers and the most passes it was
     trained for, T_max) for passes passes; None for one pass (the model as it is)."""
     file = loop_adapter_file(adapter)
-    meta = json.loads(file.with_suffix(".json").read_text())
+    meta = loop_meta(file)
     lc = meta.get("loop_config", meta)
     t_max = int(meta.get("T_max", lc.get("T_max", lc.get("max_passes", 8))))
     if not 1 <= passes <= t_max:

@@ -397,14 +397,21 @@ RECOMMENDED_ADAPTERS = (
      "about": "recurrent depth: the core layers 16 to 31 run 2 to 4 times for each token (Looped-Qwen3.8-Flash-Next, "
               "the merged adapter): slower tokens; its authors report fewer of them for hard tasks",
      "fits": {"layers": 48, "hidden": 2560}, "passes": 2},
+    {"key": "loop-35b-a3b", "flavor": "Loop adapter", "kind": "for Qwen3.6-35B-A3B",
+     "repo": "SV212/Qwen3.6-35B-A3B-Looped", "variant": None, "size": 0.76e9,
+     "needs": "about 0.3 GB on each GPU; each extra pass adds KV cache and state",
+     "about": "recurrent depth: the layers 12 to 27 run 3 times for each token (Loop-V3: low-rank terms on every "
+              "layer and trained routers): slower tokens; its authors report fewer of them for hard tasks",
+     "fits": {"layers": 40, "hidden": 2048}, "passes": 3},
 )
 """Loop adapters (seventy/model/loop.py) of the Models page, and the models they fit (details of check)."""
 
 
 
 def installed_adapter(repo: str) -> str | None:
-    """The loop adapter file of repo in the Hugging Face cache (config.loop_adapter_file of a snapshot), or None."""
-    from ..config import loop_adapter_file
+    """The loop adapter file of repo in the Hugging Face cache (config.loop_adapter_file of a snapshot, with its
+    companion files), or None."""
+    from ..config import loop_adapter_companions, loop_adapter_file
 
     snaps = hub_cache() / ("models--" + repo.replace("/", "--")) / "snapshots"
     for snap in sorted(snaps.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True) if snaps.is_dir() else ():
@@ -412,7 +419,7 @@ def installed_adapter(repo: str) -> str | None:
             f = loop_adapter_file(snap)
         except FileNotFoundError:
             continue
-        if f.with_suffix(".json").is_file():
+        if all((snap / c).is_file() for c in loop_adapter_companions(str(f.relative_to(snap)))):
             return str(f)
     return None
 

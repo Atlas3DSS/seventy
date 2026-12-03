@@ -430,7 +430,7 @@ SEVENTY_API int seventy_silu_mul(void *out, const void *gate_up, int64_t rows, i
 /*
  * y[t, cols[i] + c] += sum_j u[t, r0s[i] + j] b[i][j, c] for the parts i < parts (up to 8) of one projection's low-rank
  * terms (csrc/activation.cu): FP16 y and u with row strides y_ld and u_ld, b[i] FP16 [rs[i], ns[i]], up to 64 rows,
- * rs[i] a multiple of 16 up to 64, ns[i] and cols[i] even. The host arrays are read at the call.
+ * rs[i] a multiple of 16 up to 256, ns[i] and cols[i] even. The host arrays are read at the call.
  */
 SEVENTY_API int seventy_lora_add(void *y, int64_t y_ld, const void *u, int64_t u_ld, const void *const *b,
                                  const int *cols, const int *ns, const int *r0s, const int *rs, int parts, int rows,

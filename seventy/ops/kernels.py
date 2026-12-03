@@ -936,11 +936,14 @@ LORA_ROWS = 64
 LORA_PARTS = 8
 """Most parts of one lora_add launch."""
 
+LORA_RANK = 256
+"""Most rank of one part of lora_add."""
+
 
 class LoraParts:
     """The parts of one lora_add launch, up to LORA_PARTS: (first output column, first column of u, b) each, b FP16
-    [r, n] contiguous on the GPU with r a multiple of 16 up to 64 and n and the column even. Holds the host arrays of
-    seventy_lora_add (made once) and keeps the b tensors alive."""
+    [r, n] contiguous on the GPU with r a multiple of 16 up to LORA_RANK and n and the column even. Holds the host
+    arrays of seventy_lora_add (made once) and keeps the b tensors alive."""
 
     def __init__(self, parts: list[tuple[int, int, torch.Tensor]]):
         if not 1 <= len(parts) <= LORA_PARTS:
@@ -948,8 +951,9 @@ class LoraParts:
         for col, r0, b in parts:
             if not b.is_cuda or b.dtype != torch.float16 or not b.is_contiguous() or b.dim() != 2:
                 raise ValueError("lora_add: each b must be a contiguous FP16 CUDA matrix")
-            if b.shape[0] % 16 or b.shape[0] > 64 or b.shape[1] % 2 or col % 2 or col < 0 or r0 < 0:
-                raise ValueError("lora_add: ranks must be multiples of 16 up to 64, columns and widths even")
+            if b.shape[0] % 16 or b.shape[0] > LORA_RANK or b.shape[1] % 2 or col % 2 or col < 0 or r0 < 0:
+                raise ValueError(f"lora_add: ranks must be multiples of 16 up to {LORA_RANK}, columns and widths "
+                                 "even")
         n = len(parts)
         self.b = [b for _, _, b in parts]
         self.ptrs = (ctypes.c_void_p * n)(*[b.data_ptr() for b in self.b])

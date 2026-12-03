@@ -306,7 +306,8 @@ def loop_activation_bytes(cfg: ModelConfig, rows: int) -> int:
 def loop_adapter_bytes(cfg: ModelConfig) -> int:
     """GPU bytes of a model's loop adapter (config.LoopSpec) on each rank, from the header of its FP32 file: the entry,
     the mixers and the routers' low-rank terms stay FP32, the other low-rank terms are FP16 (their A once, the B of
-    the core layers for each extra pass), counted whole on every rank."""
+    the core layers for each extra pass), counted whole on every rank. A PEFT adapter: its low-rank terms in FP16,
+    once for all passes (its routers replace the model's)."""
     lp = cfg.text.loop
     if lp is None:
         return 0
@@ -315,6 +316,8 @@ def loop_adapter_bytes(cfg: ModelConfig) -> int:
         sizes = _shard_sizes(str(lp.adapter), st.st_size, st.st_mtime_ns)
     except (OSError, ValueError):
         return 0
+    if Path(lp.adapter).name == "adapter_model.safetensors":
+        return sum(b for _, b in sizes) // 2
     total = 0
     for name, b in sizes:
         if ".mixer.mix_" in name or name.startswith("workspace_entry.entry_") or ".mlp.gate.lora_" in name:

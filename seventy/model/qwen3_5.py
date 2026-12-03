@@ -620,25 +620,33 @@ class Qwen35TextModel:
 
     def _looped(self, x, residual, step: StepInput, cache: ModelCache, rope, slots, stash, capture, captured: dict):
         """The layers of a looped model (seventy/model/loop.py): the prelude, the core layers in every pass (each
-        pass after the first from its entry, through its mixers, with its own caches and low-rank terms), LoopCD and
-        the coda (with its low-rank terms). Core layers capture their last pass."""
+        pass after the first from its entry, through its mixers if it has them, with its own caches and low-rank
+        terms), LoopCD and the coda (with its low-rank terms; a PEFT adapter's also act in the prelude and the first
+        pass). Core layers capture their last pass."""
         lp, ad, eps = self.cfg.loop, self.loop, self.cfg.rms_norm_eps
         core = range(lp.core_start, lp.core_end)
         last = lp.passes - 1
         try:
             for i in range(lp.core_start):
+                ACTIVE_LORA.clear()
+                ACTIVE_LORA.update(ad.terms.get((None, i), {}))
                 x, residual = self._layer(i, i, x, residual, step, cache, rope, slots, stash, capture, captured)
             anchor = residual.clone()
             for i in core:
+                ACTIVE_LORA.clear()
+                ACTIVE_LORA.update(ad.terms.get((0, i), {}))
                 x, residual = self._layer(i, i, x, residual, step, cache, rope, slots, stash,
                                           capture if last == 0 else (), captured)
             m = ref = residual.clone()
             for p in range(1, lp.passes):
                 ref, stream = m, ad.entries[p - 1](anchor, m)
                 mixers = ad.mixers[p - 1]
-                state = mixers.prepare(m)
+                state = mixers.prepare(m) if mixers is not None else None
                 for j, i in enumerate(core):
-                    x, stream = mixers.mix(j, stream, state, self.layers[i].input_norm, eps)
+                    if mixers is not None:
+                        x, stream = mixers.mix(j, stream, state, self.layers[i].input_norm, eps)
+                    else:
+                        x = ops.rms_norm(stream, self.layers[i].input_norm, eps)[0]
                     ACTIVE_LORA.clear()
                     ACTIVE_LORA.update(ad.terms.get((p, i), {}))
                     x, stream = self._layer(i, lp.visit_index(p, i), x, stream, step, cache, rope, slots, stash,

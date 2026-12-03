@@ -34,7 +34,6 @@ row-parallel ones, whose partial sums the all-reduce adds).
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -163,7 +162,7 @@ class LoraGroup:
             from ..ops import kernels
 
             parts = [(off, r0, b_t) for (r0, _), term in zip(self.ranks, self.terms) for off, b_t in term.parts]
-            if all((r1 - r0) % 16 == 0 and r1 - r0 <= 64 for r0, r1 in self.ranks) and all(
+            if all((r1 - r0) % 16 == 0 and r1 - r0 <= kernels.LORA_RANK for r0, r1 in self.ranks) and all(
                     off % 2 == 0 and b_t.shape[1] % 2 == 0 for off, _, b_t in parts):
                 step = kernels.LORA_PARTS
                 self.launches = [kernels.LoraParts(parts[i : i + step]) for i in range(0, len(parts), step)]
@@ -192,6 +191,17 @@ class RouterTerm:
     def apply(self, x: torch.Tensor, logits: torch.Tensor) -> None:
         n = self.b_t.shape[1]
         logits[:, :n].addmm_(x.float() @ self.a_t, self.b_t)
+
+
+class GateEntry:
+    """The entry of a pass of a PEFT loop adapter (SV212/Qwen3.6-35B-A3B-Looped): anchor + g (m - anchor) in FP32, the
+    pass's learned gate g between the band's input in the first pass and the last pass's output."""
+
+    def __init__(self, gate: float):
+        self.gate = float(gate)
+
+    def __call__(self, anchor: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+        return torch.lerp(anchor.float(), m.float(), self.gate).to(anchor.dtype)
 
 
 class Entry:
@@ -333,11 +343,16 @@ class LoopAdapter:
                  width: int | None = None):
         from safetensors.torch import load_file
 
+        from ..config import loop_meta
+
         file = Path(spec.adapter)
-        meta = json.loads(file.with_suffix(".json").read_text())
+        meta = loop_meta(file)
         lc = meta.get("loop_config", meta)
         t = load_file(str(file), device="cpu")
         T, self.spec = spec.passes, spec
+        if meta.get("peft"):
+            self._peft(t, lc, file, layers, device, dtype)
+            return
         t_max = int(meta.get("T_max", lc.get("T_max", 0)))
         slots = t["workspace_entry.g_state_pass"].shape[0] if "workspace_entry.g_state_pass" in t else 1
         cap = min(slots - 1, t_max - 2) if t_max >= 2 else slots - 1
@@ -366,6 +381,60 @@ class LoopAdapter:
         for j in range(min(coda, len(layers) - spec.core_end)):
             layer = spec.core_end + j
             self.terms[(None, layer)] = self._terms(t, f"coda.{j}", layers[layer], alpha, None, device, dtype)
+
+    def _peft(self, t: dict, lc: dict, file: Path, layers: list, device, dtype) -> None:
+        """A PEFT loop adapter (config.loop_meta "peft"): the entry of each pass is its gate (GateEntry), there are no
+        mixers and no LoopCD, one set of LoRA terms of each layer acts in every pass and in the prelude and coda
+        (keys of the looped model's layers: the core layers once, then the coda after the extra passes; scale alpha /
+        rank, with the alpha of the layer's pattern), and the adapter's routers (keyed by the looped model's layers
+        too) replace the model's (MoE.set_router)."""
+        import re
+
+        from safetensors.torch import load_file
+
+        spec, T = self.spec, self.spec.passes
+        start, end = spec.core_start, spec.core_end
+        band, trained = end - start, int(lc["num_passes"])
+        gates = lc["gates"]
+        self.math, self.omega = LoopMath(), 0.0
+        self.entries = [GateEntry(gates[min(p - 1, len(gates) - 1)]) for p in range(1, T)]
+        self.mixers = [None] * (T - 1)
+        self.terms = {}
+        pattern = re.compile(r"(?:.*\.)?layers\.(\d+)\.(?:layer\.)?(.+)\.lora_([AB])\.weight$")
+
+        def layer_of(k: int) -> int:
+            if k < end:
+                return k
+            return start + (k - end) % band if k < end + (trained - 1) * band else k - (trained - 1) * band
+
+        per_layer: dict = {}
+        for key, v in t.items():
+            m = pattern.match(key)
+            if m is None:
+                continue
+            k, module, ab = int(m.group(1)), m.group(2), m.group(3)
+            base = layer_of(k)
+            alpha = float(lc["alpha_pattern"].get(f"layers.{k}.{module}", lc["lora_alpha"]))
+            entry = per_layer.setdefault(base, {})
+            entry[f"x.{module}.lora_{ab.lower()}"] = v
+            entry[f"x.{module}.alpha"] = alpha
+        for base, entry in sorted(per_layer.items()):
+            if base >= len(layers):
+                continue
+            alphas = {v for k, v in entry.items() if k.endswith(".alpha")}
+            if len(alphas) != 1:
+                raise ValueError(f"the loop adapter's layer {base} has several LoRA alphas")
+            groups = self._terms(entry, "x", layers[base], alphas.pop(), None, device, dtype)
+            if start <= base < end:
+                for p in range(T):
+                    self.terms[(p, base)] = groups
+            else:
+                self.terms[(None, base)] = groups
+        routers = load_file(str(file.parent / "router_weights.safetensors"), device="cpu")
+        for key, w in routers.items():
+            i = layer_of(int(key.split(".")[1]))
+            if i < len(layers) and hasattr(getattr(layers[i], "mlp", None), "set_router"):
+                layers[i].mlp.set_router(w.float().to(device))
 
     @staticmethod
     def _terms(t: dict, prefix: str, layer, alpha: float, gates, device, dtype, first: dict | None = None) -> dict:
