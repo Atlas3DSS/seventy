@@ -55,8 +55,8 @@ def kv_bytes_per_block(cfg: ModelConfig, block_size: int, kv_dtype: str, tp: int
     if t.exp is not None:
         e = t.exp
         per_layer = e.indexer_head_dim * 2
-        kv += block_size * 3 * 4 + (len(t.attention_layers) + extra_layers) * per_layer * (
-            block_size // e.indexer_compress)
+        kv += block_size * 3 * 4 + (len(t.attention_layers) + len(t.loop_attention_visits) + extra_layers) * (
+            per_layer * (block_size // e.indexer_compress))
     return kv
 
 
@@ -80,7 +80,8 @@ def state_bytes_per_slot(cfg: ModelConfig, tp: int = 1, extra_layers: int = 0) -
         e = t.exp
         state += (e.ngram_size - 1) * 8
         state += len(e.ple_layers) * (e.ple_conv_kernel - 1) * e.ngram_size * e.hc_count * t.hidden_size * 4
-        state += (len(t.attention_layers) + extra_layers) * IDX_RING * e.indexer_head_dim * 2
+        state += (len(t.attention_layers) + len(t.loop_attention_visits) + extra_layers) * IDX_RING * (
+            e.indexer_head_dim * 2)
     return state
 
 
@@ -303,9 +304,9 @@ def loop_activation_bytes(cfg: ModelConfig, rows: int) -> int:
 
 
 def loop_adapter_bytes(cfg: ModelConfig) -> int:
-    """GPU bytes of a model's loop adapter (config.LoopSpec) on each rank, from the header of its FP32 file: the entry
-    and the mixers stay FP32, the low-rank terms are FP16 (their A once, the B of the core layers for each extra pass),
-    counted whole on every rank."""
+    """GPU bytes of a model's loop adapter (config.LoopSpec) on each rank, from the header of its FP32 file: the entry,
+    the mixers and the routers' low-rank terms stay FP32, the other low-rank terms are FP16 (their A once, the B of
+    the core layers for each extra pass), counted whole on every rank."""
     lp = cfg.text.loop
     if lp is None:
         return 0
@@ -316,7 +317,7 @@ def loop_adapter_bytes(cfg: ModelConfig) -> int:
         return 0
     total = 0
     for name, b in sizes:
-        if ".mixer.mix_" in name or name.startswith("workspace_entry.entry_"):
+        if ".mixer.mix_" in name or name.startswith("workspace_entry.entry_") or ".mlp.gate.lora_" in name:
             total += b
         elif name.startswith("core_steps.") and name.endswith(".lora_b"):
             total += b // 2 * (lp.passes - 1)

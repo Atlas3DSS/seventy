@@ -118,24 +118,36 @@ def model_path() -> Path:
 
 
 LOOP_ADAPTER_REPO = "sliderforthewin/Looped-Qwen3.8-27B"
+FLASH_NEXT_LOOP_REPO = "sliderforthewin/Looped-Qwen3.8-Flash-Next"
 
 
-@pytest.fixture(scope="session")
-def loop_adapter_path() -> Path:
-    """The 27B's loop adapter file: SEVENTY_TEST_LOOP_ADAPTER, else the first of config.LOOP_ADAPTER_FILES of
-    LOOP_ADAPTER_REPO in the Hugging Face cache (with its JSON file)."""
+def _cached_loop_adapter(env: str, repo: str) -> Path:
+    """A loop adapter file: the environment variable env, else the first of config.LOOP_ADAPTER_FILES of repo in the
+    Hugging Face cache (with its JSON file)."""
     from seventy.config import LOOP_ADAPTER_FILES, loop_adapter_file
 
-    path = os.environ.get("SEVENTY_TEST_LOOP_ADAPTER")
+    path = os.environ.get(env)
     if path:
         return loop_adapter_file(path)
     from huggingface_hub import try_to_load_from_cache
 
     for f in LOOP_ADAPTER_FILES:
-        a, j = (try_to_load_from_cache(LOOP_ADAPTER_REPO, x) for x in (f, f[: -len(".safetensors")] + ".json"))
+        a, j = (try_to_load_from_cache(repo, x) for x in (f, f[: -len(".safetensors")] + ".json"))
         if isinstance(a, str) and isinstance(j, str):
             return Path(a)
-    pytest.skip(f"loop adapter not found (set SEVENTY_TEST_LOOP_ADAPTER or download {LOOP_ADAPTER_REPO})")
+    pytest.skip(f"loop adapter not found (set {env} or download {repo})")
+
+
+@pytest.fixture(scope="session")
+def loop_adapter_path() -> Path:
+    """The 27B's loop adapter file (SEVENTY_TEST_LOOP_ADAPTER or LOOP_ADAPTER_REPO)."""
+    return _cached_loop_adapter("SEVENTY_TEST_LOOP_ADAPTER", LOOP_ADAPTER_REPO)
+
+
+@pytest.fixture(scope="session")
+def flash_next_loop_path() -> Path:
+    """Flash-Next's loop adapter file (SEVENTY_TEST_FLASH_NEXT_LOOP or FLASH_NEXT_LOOP_REPO)."""
+    return _cached_loop_adapter("SEVENTY_TEST_FLASH_NEXT_LOOP", FLASH_NEXT_LOOP_REPO)
 
 
 DRAFTER_REPO = "incoai/Qwen3.8-27B-DFlash2"

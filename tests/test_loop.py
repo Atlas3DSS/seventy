@@ -282,3 +282,41 @@ def test_a_download_takes_one_adapter_file_with_its_json():
     assert loop_adapter_choice(both) == ("v3.1/ckpt_200.safetensors", "v3.1/ckpt_200.json")
     assert loop_adapter_choice(both[:3] + both[3:4]) == ("ckpt_final.safetensors", "ckpt_final.json")
     assert loop_adapter_choice(["ckpt_final.safetensors"]) is None
+
+
+def test_grouped_entry_and_mixers_follow_the_version_3_formulas():
+    """With hc_count 4 and a version 3 adapter (LoopMath.of): the entry and the mixers norm each stream (eps 1e-6,
+    the stored weight), s_hat = RMSNorm(s) rms(anchor) per stream, against the formulas of loopedqwen-next's
+    PreFoldedFourStreamEntry and PreFoldedGroupedCrossPassMixer."""
+    torch.manual_seed(5)
+    hc, d, rank, rows = 4, 16, 8, 6
+    w = hc * d
+    meta = {"version": 3, "loop_config": {"hc_count": hc}}
+    math = loop.LoopMath.of(meta)
+    assert (math.groups, math.norm_eps, math.s_hat) == (hc, 1e-6, "mul_ref_rms")
+    t = {"workspace_entry.g_state_base": torch.randn(w), "workspace_entry.g_mix_base": torch.randn(w) * 0.1,
+         "workspace_entry.norm_s.weight": 1 + torch.randn(w) * 0.1,
+         "workspace_entry.norm_a.weight": 1 + torch.randn(w) * 0.1,
+         "workspace_entry.entry_a": torch.randn(rank, 2 * w) * 0.1, "workspace_entry.entry_b": torch.randn(w, rank),
+         "core_steps.0.mixer.gamma": torch.randn(w) * 0.1, "core_steps.0.mixer.delta_kappa": torch.randn(w) * 0.1,
+         "core_steps.0.mixer.norm.weight": 1 + torch.randn(w) * 0.1,
+         "core_steps.0.mixer.mix_a": torch.randn(rank, w) * 0.1, "core_steps.0.mixer.mix_b": torch.randn(w, rank)}
+    a, s, x = (torch.randn(rows, w) for _ in range(3))
+
+    def norm(v, weight):
+        v4 = v.reshape(rows, hc, d)
+        return (v4 * torch.rsqrt(v4.pow(2).mean(dim=-1, keepdim=True) + 1e-6) * weight.reshape(hc, d)).reshape(rows, w)
+
+    ns, na = norm(s, t["workspace_entry.norm_s.weight"]), norm(a, t["workspace_entry.norm_a.weight"])
+    s_hat = (ns.reshape(rows, hc, d) * torch.sqrt(a.reshape(rows, hc, d).pow(2).mean(dim=-1, keepdim=True) + 1e-6))
+    delta = (torch.cat((ns, na), dim=-1) @ t["workspace_entry.entry_a"].T) @ t["workspace_entry.entry_b"].T
+    want = a + torch.tanh(t["workspace_entry.g_state_base"]) * (s_hat.reshape(rows, w) - a)
+    want = want + t["workspace_entry.g_mix_base"] * delta
+    got = loop.Entry(t, 0, 0, "cpu", {}, math)(a, s)
+    torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
+    p = "core_steps.0.mixer."
+    mdelta = (norm(s, t[p + "norm.weight"]) @ t[p + "mix_a"].T) @ t[p + "mix_b"].T
+    want = x + t[p + "delta_kappa"] * x + t[p + "gamma"] * mdelta
+    mp = loop.MixerPass([loop.Mixer(t, 0, 0, 0, "cpu", {}, math)], {})
+    torch.testing.assert_close(mp.stream(0, x, mp.prepare(s)), want, rtol=1e-5, atol=1e-5)
+    assert loop.LoopMath.of({"loop_config": {"core_start": 24}}) == loop.LoopMath()

@@ -37,8 +37,9 @@ from ..engine.step import StepInput
 from ..parallel import SINGLE, VOCAB_ALIGN, Parallel
 from ..rope import frequencies
 from ..upload import to_device
-from .layers import Linear, Source, _to_dtype
+from .layers import ACTIVE_LORA, Linear, Source, _to_dtype
 from ..split import balanced, head_split, kv_groups
+from .loop import loop_cd
 from .moe import MoE, link_prefill_stage
 from .qwen3_5 import (CONF_ROWS, FINAL, GDN_COMMIT_LAYERS, AttentionLayer, GatedDeltaNetLayer, Qwen35TextModel,
                       gguf_head, load_embedding)
@@ -734,20 +735,7 @@ class Qwen4ExpTextModel(Qwen35TextModel):
             if layer.kind == "full_attention":
                 layer.mixer.attn.inv_freq = self.inv_freq
                 layer.mixer.attn.rope_scale = self.rope_scale
-        self.gdn = [layer.mixer for layer in self.layers if layer.kind != "full_attention"]
-        for j, m in enumerate(self.gdn):
-            m.gdn_index = j
-        self.gdn_visits = [(i, i) for i, layer in enumerate(self.layers) if layer.kind != "full_attention"]
-        self.gdn_slot = {ci: j for j, (ci, _) in enumerate(self.gdn_visits)}
-        self.gdn_params = None
-        if self.gdn and self.device.type == "cuda":
-            stacked = []
-            for name in ("conv_weight", "a_log", "dt_bias", "norm"):
-                both = torch.stack([getattr(m, name) for m in self.gdn])
-                for j, m in enumerate(self.gdn):
-                    setattr(m, name, both[j])
-                stacked.append(both)
-            self.gdn_params = tuple(stacked)
+        self._gdn_and_loop(ckpt, device, dtype, t.hidden_size * t.exp.hc_count)
         self.mixer = HyperConnection(t, ckpt, f"{p}hyper_connection_mixer", dtype, device, combine=False)
         self.lm_head_packed = gguf_head(ckpt, "lm_head", v0, v1, dtype, device)
         self.lm_head = None
@@ -810,31 +798,23 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         else:
             slots = ops.kv_slots(step.query_start, step.context_lens, step.block_tables, step.block_size)
         cache.positions.view(-1, 3)[slots] = step.positions.T.to(cache.positions.dtype)
-        if (x0.is_cuda and stash is None and self.par.size > 1 and 0 < SP_ROWS <= x0.shape[0]
+        if (x0.is_cuda and stash is None and self.loop is None and self.par.size > 1 and 0 < SP_ROWS <= x0.shape[0]
                 and all(layer.ple is None or layer.ple.gpu is not None for layer in self.layers)):
             return self._forward_sp(step, cache, capture, top, x0, rope, slots)
         h = x0.repeat(1, e.hc_count)
         captured = {}
         if stash is not None and self.gdn_params is not None and GDN_COMMIT_LAYERS:
-            stash["y_all"] = torch.empty(len(self.gdn), h.shape[0], self.gdn[0].in_proj.out_features,
+            stash["y_all"] = torch.empty(len(self.gdn_slot), h.shape[0], self.gdn[0].in_proj.out_features,
                                          dtype=torch.float16, device=h.device)
         ple_stash = [] if stash is not None else None
-        for i, layer in enumerate(self.layers):
-            if layer.ple is not None:
-                h = h + layer.ple(h, step, cache, e.ple_layers.index(i), self.par, ple_stash)
-            x, inject = layer.attn_hc(h)
-            xin = x.to(self.dtype)
-            if layer.kind == "full_attention":
-                y = layer.mixer(xin, step, cache, i, rope, slots, self)
-            elif stash is not None:
-                y = layer.mixer(xin, step, cache, i, rope, slots, stash)
-            else:
-                y = layer.mixer(xin, step, cache, i, rope, slots)
-            h = self._inject(h, self.par.all_reduce(y), inject)
-            x, inject = layer.mlp_hc(h)
-            h = self._inject(h, self.par.all_reduce(layer.mlp(x.to(self.dtype))), inject)
-            if i in capture:
-                captured[i] = h.clone()
+        run = (step, cache, rope, slots, stash, ple_stash)
+        if self.loop is None:
+            for i in range(len(self.layers)):
+                h = self._exp_layer(i, i, h, *run)
+                if i in capture:
+                    captured[i] = h.clone()
+        else:
+            h = self._looped(h, run, capture, captured)
         if ple_stash:
             stash["ple"] = ple_stash
         if STREAMS in capture:
@@ -846,6 +826,68 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         if top:
             return self.head_top(x[step.logit_rows], top), captured
         return self.logits(x[step.logit_rows], host=step.all_logits), captured
+
+    def _exp_layer(self, i: int, ci: int, h: torch.Tensor, step: StepInput, cache: ModelCache, rope, slots, stash,
+                   ple_stash) -> torch.Tensor:
+        """Layer i on the streams h (FP32 [rows, hc_count x hidden]), with the cache and state of index ci; returns
+        the new streams."""
+        e, layer = self.cfg.exp, self.layers[i]
+        if layer.ple is not None:
+            h = h + layer.ple(h, step, cache, e.ple_layers.index(i), self.par, ple_stash)
+        x, inject = layer.attn_hc(h)
+        xin = x.to(self.dtype)
+        if layer.kind == "full_attention":
+            y = layer.mixer(xin, step, cache, ci, rope, slots, self)
+        elif stash is not None:
+            y = layer.mixer(xin, step, cache, ci, rope, slots, stash, self.gdn_slot[ci])
+        else:
+            y = layer.mixer(xin, step, cache, ci, rope, slots)
+        h = self._inject(h, self.par.all_reduce(y), inject)
+        x, inject = layer.mlp_hc(h)
+        return self._inject(h, self.par.all_reduce(layer.mlp(x.to(self.dtype))), inject)
+
+    def _looped(self, h: torch.Tensor, run: tuple, capture: tuple[int, ...], captured: dict) -> torch.Tensor:
+        """The layers of a looped model (seventy/model/loop.py) on the streams h: the prelude, the core layers in every
+        pass (each pass after the first from its entry, through its mixers, with its own caches and low-rank terms),
+        LoopCD and the coda (with its low-rank terms). Core layers capture their last pass. The layers add their
+        outputs to h in place, so the anchor is a copy; each pass's output stays as it is (the next pass starts from
+        a new tensor, its entry's)."""
+        lp, ad = self.cfg.loop, self.loop
+        core = range(lp.core_start, lp.core_end)
+        last = lp.passes - 1
+        try:
+            for i in range(lp.core_start):
+                h = self._exp_layer(i, i, h, *run)
+                if i in capture:
+                    captured[i] = h.clone()
+            anchor = h.clone()
+            for i in core:
+                h = self._exp_layer(i, i, h, *run)
+                if last == 0 and i in capture:
+                    captured[i] = h.clone()
+            m = ref = h
+            for p in range(1, lp.passes):
+                ref, h = m, ad.entries[p - 1](anchor, m)
+                mixers = ad.mixers[p - 1]
+                state = mixers.prepare(m)
+                for j, i in enumerate(core):
+                    h = mixers.stream(j, h, state)
+                    ACTIVE_LORA.clear()
+                    ACTIVE_LORA.update(ad.terms.get((p, i), {}))
+                    h = self._exp_layer(i, lp.visit_index(p, i), h, *run)
+                    if p == last and i in capture:
+                        captured[i] = h.clone()
+                m = h
+            h = loop_cd(m, ref, ad.omega) if ad.omega else m
+            for i in range(lp.core_end, len(self.layers)):
+                ACTIVE_LORA.clear()
+                ACTIVE_LORA.update(ad.terms.get((None, i), {}))
+                h = self._exp_layer(i, i, h, *run)
+                if i in capture:
+                    captured[i] = h.clone()
+        finally:
+            ACTIVE_LORA.clear()
+        return h
 
     def _forward_sp(self, step: StepInput, cache: ModelCache, capture: tuple[int, ...], top: int, x0: torch.Tensor,
                     rope, slots):

@@ -242,6 +242,31 @@ def loop_adapter_choice(names) -> tuple[str, str] | None:
     return None
 
 
+def loop_adapter_width(file: str | Path) -> int | None:
+    """The stream width of a loop adapter file (the rows of its entry's B, from the safetensors header), or None."""
+    import struct
+
+    with open(file, "rb") as fh:
+        header = json.loads(fh.read(struct.unpack("<Q", fh.read(8))[0]))
+    entry = header.get("workspace_entry.entry_b")
+    return int(entry["shape"][0]) if entry else None
+
+
+LOOP_PASSES = 3
+"""The passes of a loop adapter with no number given, unless its JSON gives its own (loop_default_passes)."""
+
+
+def loop_default_passes(adapter: str | Path) -> int:
+    """The passes an adapter runs with no number given: the num_passes of a version 3 adapter's JSON (whose number is
+    the trained default, as Looped-Qwen3.8-Flash-Next's 2), else LOOP_PASSES (Looped-Qwen3.8-27B's JSON gives the most
+    passes it was trained for instead)."""
+    meta = json.loads(loop_adapter_file(adapter).with_suffix(".json").read_text())
+    lc = meta.get("loop_config", meta)
+    if meta.get("version") == 3 and "num_passes" in lc:
+        return int(lc["num_passes"])
+    return LOOP_PASSES
+
+
 def loop_spec(adapter: str | Path, passes: int, layer_types: tuple[str, ...]) -> LoopSpec | None:
     """The LoopSpec of a loop adapter file (its JSON beside it gives the core layers and the most passes it was
     trained for, T_max) for passes passes; None for one pass (the model as it is)."""
@@ -284,8 +309,11 @@ def load_config(path: str | Path, yarn_factor: float | None = None,
     if loop is not None:
         spec = loop_spec(loop[0], int(loop[1]), cfg.text.layer_types)
         if spec is not None:
-            if cfg.text.exp is not None:
-                raise UnsupportedModel(["loop adapters are for Qwen3.5/3.6/3.8 models, not Qwen4-Exp (Flash-Next)"])
+            width = cfg.text.hidden_size * (cfg.text.exp.hc_count if cfg.text.exp is not None else 1)
+            have = loop_adapter_width(spec.adapter)
+            if have is not None and have != width:
+                raise ValueError(f"the loop adapter works on a stream of {have} values, this model's has {width}: "
+                                 f"the adapter is for another model")
             cfg = dataclasses.replace(cfg, text=dataclasses.replace(cfg.text, loop=spec))
     return cfg
 

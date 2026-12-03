@@ -1,8 +1,10 @@
-"""A looped model on the GPU (the first 12 layers of the real 27B checkpoint, model_path, with the first core steps and
-coda layers of the real loop adapter, loop_adapter_path, at 3 passes; the core is layers 4 .. 7, whose kinds match the
-adapter's first four core steps): the caches and states of the extra passes stay right. A prompt read in two chunks
-gives the logits of the prompt read at once; decoding six tokens one at a time gives the logits of a speculative
-verify of [t1, t2, x, x, x] with three wrong drafts, its commit of 2 rows, then t3 .. t6 one at a time."""
+"""Looped models on the GPU (the first layers of a real checkpoint with the first core steps and coda layers of its real
+loop adapter; the core is layers 4 .. 7, whose kinds match the adapter's first four core steps): the 27B (model_path,
+loop_adapter_path, 12 layers, 3 passes) and Flash-Next (flash_next_path, flash_next_loop_path, 10 layers, 2 passes,
+a prompt longer than the indexer budget). The caches and states of the extra passes stay right: a prompt read in two
+chunks gives the logits of the prompt read at once; decoding six tokens one at a time gives the logits of a
+speculative verify of [t1, t2, x, x, x] with three wrong drafts, its commit of 2 rows, then t3 .. t6 one at a
+time."""
 
 import json
 from dataclasses import replace
@@ -20,11 +22,12 @@ pytestmark = [pytest.mark.gpu, pytest.mark.model]
 if not (torch.cuda.is_available() and kernels_available()):
     pytestmark = [*pytestmark, pytest.mark.skip(reason="needs a CUDA GPU and the kernel library")]
 
-LAYERS, CORE = 12, (4, 8)
+CORE = (4, 8)
 
 
 def small_adapter(src, folder):
-    """The adapter's entry, its first four core steps and first two coda layers, for the core layers CORE."""
+    """The adapter's entry, its first four core steps and first two coda layers, for the core layers CORE (its JSON
+    with that core and coda)."""
     from safetensors.torch import load_file, save_file
 
     t = load_file(str(src))
@@ -33,29 +36,27 @@ def small_adapter(src, folder):
             or (k.startswith("coda.") and int(k.split(".")[1]) < 2)}
     f = folder / "small.safetensors"
     save_file(keep, str(f))
-    f.with_suffix(".json").write_text(json.dumps({"T_max": 4, "loop_config": {
-        "core_start": CORE[0], "core_end": CORE[1], "coda_lora_layers": 2, "lora_alpha": 32.0,
-        "per_pass_conditioning": True}}))
+    meta = json.loads(src.with_suffix(".json").read_text())
+    meta.setdefault("loop_config", {}).update(core_start=CORE[0], core_end=CORE[1], coda_lora_layers=2)
+    f.with_suffix(".json").write_text(json.dumps(meta))
     return f
 
 
-def test_looped_caches_and_verify_match_step_by_step(model_path, loop_adapter_path, tmp_path):
-    from seventy.model.qwen3_5 import Qwen35TextModel
-
-    adapter = small_adapter(loop_adapter_path, tmp_path)
-    cfg = load_config(model_path)
-    text = replace(cfg.text, num_layers=LAYERS, layer_types=cfg.text.layer_types[:LAYERS],
-                   loop=LoopSpec(CORE[0], CORE[1], 3, str(adapter)))
+def check_looped(model_cls, path, adapter_src, tmp_path, layers, passes, prompt_len, blocks):
+    adapter = small_adapter(adapter_src, tmp_path)
+    cfg = load_config(path)
+    text = replace(cfg.text, num_layers=layers, layer_types=cfg.text.layer_types[:layers],
+                   loop=LoopSpec(CORE[0], CORE[1], passes, str(adapter)))
     cfg = replace(cfg, text=text)
     dev = torch.device("cuda", 0)
-    with Checkpoint(model_path) as ckpt:
-        model = Qwen35TextModel(cfg, ckpt, dev, torch.float16)
-    assert len(model.loop.terms) == 2 * (CORE[1] - CORE[0]) + 2
-    cache = ModelCache(cfg.text, 120, 16, 3, torch.float16, dev)
+    with Checkpoint(path) as ckpt:
+        model = model_cls(cfg, ckpt, dev, torch.float16)
+    assert len(model.loop.terms) == (passes - 1) * (CORE[1] - CORE[0]) + 2
+    cache = ModelCache(cfg.text, 3 * blocks, 16, 3, torch.float16, dev)
     g = torch.Generator().manual_seed(2)
-    prompt = torch.randint(1000, 60000, (300,), generator=g).tolist()
+    prompt = torch.randint(1000, 60000, (prompt_len,), generator=g).tolist()
     cont = torch.randint(1000, 60000, (6,), generator=g).tolist()
-    tables = [list(range(40 * s, 40 * s + 40)) for s in range(3)]
+    tables = [list(range(blocks * s, blocks * s + blocks)) for s in range(3)]
 
     def run(slot, tokens, start, logits="last", stash=None):
         step = StepInput.build([SequenceChunk(tokens, start, tables[slot], slot, logits=logits)], 16, dev)
@@ -63,8 +64,9 @@ def test_looped_caches_and_verify_match_step_by_step(model_path, loop_adapter_pa
         return out.float(), step
 
     whole = [run(slot, prompt, 0)[0][-1] for slot in (0, 1)]
-    run(2, prompt[:170], 0)
-    chunked = run(2, prompt[170:], 170)[0][-1]
+    cut = prompt_len * 4 // 7
+    run(2, prompt[:cut], 0)
+    chunked = run(2, prompt[cut:], cut)[0][-1]
     assert int(whole[0].argmax()) == int(chunked.argmax())
     assert (whole[0] - chunked).abs().max().item() < 0.05
     n = len(prompt)
@@ -76,3 +78,15 @@ def test_looped_caches_and_verify_match_step_by_step(model_path, loop_adapter_pa
     for i in range(6):
         assert int(a[i].argmax()) == int(b[i].argmax()), i
         assert (a[i] - b[i]).abs().max().item() < 0.05, i
+
+
+def test_looped_27b_caches_and_verify_match_step_by_step(model_path, loop_adapter_path, tmp_path):
+    from seventy.model.qwen3_5 import Qwen35TextModel
+
+    check_looped(Qwen35TextModel, model_path, loop_adapter_path, tmp_path, 12, 3, 300, 40)
+
+
+def test_looped_flash_next_caches_and_verify_match_step_by_step(flash_next_path, flash_next_loop_path, tmp_path):
+    from seventy.model.qwen4_exp import Qwen4ExpTextModel
+
+    check_looped(Qwen4ExpTextModel, flash_next_path, flash_next_loop_path, tmp_path, 10, 2, 2200, 150)

@@ -616,13 +616,17 @@ function defaultName() { const m = currentModel(); return m ? m.name.split("/").
    installed or not. */
 function modelAdapter() {
   const m = currentModel(), d = (m && m.details) || {};
-  return adapters.find((a) => a.fits && a.fits.layers === d.layers && a.fits.hidden === d.hidden && d.weights !== "gguf" && !d.moe);
+  return adapters.find((a) => a.fits && a.fits.layers === d.layers && a.fits.hidden === d.hidden && d.weights !== "gguf");
 }
 function loopState() {
   const a = modelAdapter(), ok = !!(a && a.installed);
   $("f-loop").disabled = !ok;
   $("f-loop-box").classList.toggle("disabled", !ok);
   if (!ok) $("f-loop").value = "1";
+  for (const o of $("f-loop").options) {
+    const v = +o.value;
+    o.textContent = v === 1 ? "Off: the model as it is" : `${v} passes${a && a.passes === v ? " (the adapter's default)" : ""}`;
+  }
   const n = $("loop-note");
   n.replaceChildren(ok ? `Adapter: ${a.repo}.` : a ? "" : "No loop adapter for this model.");
   if (a && !ok) n.append("Download the loop adapter on ", el("a", { href: "#", onclick: (e) => { e.preventDefault(); show("models"); } }, "Models"), " to use it.");
@@ -783,8 +787,8 @@ const TIPS = {
     "When it is on, the model writes out its reasoning before the answer. This gives better answers to hard questions, but uses more tokens and time.",
     "Each request can still turn it on or off (chat_template_kwargs: enable_thinking)."],
   loop: ["Loop passes (recurrent depth)",
-    "With a loop adapter (Models page), the model runs its middle layers more than once for each token, with small trained layers between the passes. On the 30 problems of AIME 2025 with replies of up to 16,384 tokens, 3 passes solved 26 with 31 % fewer tokens; 1 pass solved 15. On easy tasks there is no gain. Each token takes longer: with 3 passes about two thirds of the speed, with 2 passes about 0.85. Each extra pass keeps its own KV cache and state, so the KV cache holds fewer tokens: with 3 passes 35 to 60 % of them (the least on one GPU with the DFlash2 drafter). The plan shows the number.",
-    "Off gives the model as it is. 3 passes is the adapter's default. The adapter was trained for Qwen3.8-27B; it works with the NVFP4 and BF16 checkpoints of that model, not with GGUF files."],
+    "With a loop adapter (Models page), the model runs its middle layers more than once for each token, with small trained layers between the passes. Qwen3.8-27B on the 30 problems of AIME 2025 with replies of up to 16,384 tokens: 3 passes solved 26 with 31 % fewer tokens; 1 pass solved 15. On easy tasks there is no gain. Each token takes longer (Qwen3.8-27B: with 3 passes about two thirds of the speed, with 2 passes about 0.85). Each extra pass keeps its own KV cache and state, so the KV cache holds fewer tokens (Qwen3.8-27B with 3 passes: 35 to 60 % of them). The plan shows the number.",
+    "Off gives the model as it is. The adapter's own number of passes is marked: 3 for Qwen3.8-27B, 2 for Qwen3.8 Flash-Next. Loop adapters work with the NVFP4 and BF16 checkpoints of their model, not with GGUF files."],
   preserve: ["Keep the thinking of earlier turns",
     "When it is on, the prompt keeps the model's reasoning from the earlier replies of a conversation (the chat template option preserve_thinking). Each request then starts with the same text as the request before it, so the prefix cache reads that text instead of computing it again, and the model sees how it reasoned before. Agents get faster turns and steadier answers as the conversation grows.",
     "The client must send the reasoning back with each earlier reply (reasoning_content), as agent frameworks do. When it is off, the earlier thinking is dropped at each new user message: prompts are shorter, but the engine reads the replies since the previous user message again. Qwen3.6 templates drop it by default, Qwen3.8 templates keep it. A request can still set preserve_thinking in its chat_template_kwargs."],

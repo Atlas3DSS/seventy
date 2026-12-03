@@ -8,10 +8,6 @@ import sys
 
 from . import __version__
 
-LOOP_PASSES = 3
-"""Passes of the core layers with --loop-adapter and no --loop-passes (the adapters' own default)."""
-
-
 def cmd_info(args: argparse.Namespace) -> int:
     import os
 
@@ -130,7 +126,7 @@ def cmd_engine(args: argparse.Namespace) -> int:
         os.environ["SEVENTY_MTP_EXPERTS"] = args.mtp_experts
     from . import memory
     from .api.server import ServerConfig, run
-    from .config import UnsupportedModel, has_mtp, kernel_problems, load_config
+    from .config import UnsupportedModel, has_mtp, kernel_problems, load_config, loop_default_passes
     from .engine.engine import EngineConfig
     from .hub import ModelNotFound, resolve, resolve_loop_adapter, served_name
 
@@ -147,7 +143,7 @@ def cmd_engine(args: argparse.Namespace) -> int:
     except ModelNotFound as e:
         print(f"seventy: {e}", file=sys.stderr)
         return 1
-    passes = args.loop_passes or (LOOP_PASSES if loop_adapter else 1)
+    passes = args.loop_passes or (loop_default_passes(loop_adapter) if loop_adapter else 1)
     try:
         cfg = load_config(model, yarn_factor=args.yarn_factor,
                           loop=(loop_adapter, passes) if loop_adapter and passes > 1 else None)
@@ -239,10 +235,10 @@ def main(argv: list[str] | None = None) -> int:
     eng.add_argument("--loop-adapter",
                      help="a loop adapter (recurrent depth: the model's core layers run several times for each token), "
                           "a file, folder or Hugging Face model ID, for example sliderforthewin/Looped-Qwen3.8-27B for "
-                          "Qwen3.8-27B")
+                          "Qwen3.8-27B or sliderforthewin/Looped-Qwen3.8-Flash-Next for Qwen3.8 Flash-Next")
     eng.add_argument("--loop-passes", type=int,
-                     help=f"passes of the core layers with --loop-adapter (default {LOOP_PASSES}; 1: the model as "
-                          "it is)")
+                     help="passes of the core layers with --loop-adapter (default: the adapter's own, 3 for "
+                          "Looped-Qwen3.8-27B and 2 for Looped-Qwen3.8-Flash-Next; 1: the model as it is)")
     eng.add_argument("--max-num-seqs", type=int, default=8)
     eng.add_argument("--expert-offload", type=float, default=0.0,
                      help="share (0 to 1) of each GPU's routed experts (NVFP4 mixture-of-experts models) kept in "

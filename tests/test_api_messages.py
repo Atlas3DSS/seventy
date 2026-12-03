@@ -32,5 +32,6 @@ def test_template_options_merge_key_by_key():
     assert template_kwargs(defaults, {"chat_template_kwargs": {"enable_thinking": False}}) == {
         "preserve_thinking": True, "reasoning_effort": "medium", "enable_thinking": False}
     assert template_kwargs(defaults, {"reasoning_effort": "low"})["reasoning_effort"] == "low"
-    both = {"reasoning_effort": "low", "chat_template_kwargs": {"reasoning_effort": "xhigh", "preserve_thinking": False}}
+    both = {"reasoning_effort": "low",
+            "chat_template_kwargs": {"reasoning_effort": "xhigh", "preserve_thinking": False}}
     assert template_kwargs(defaults, both) == {"preserve_thinking": False, "reasoning_effort": "xhigh"}

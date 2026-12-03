@@ -33,7 +33,7 @@ from ..config import TextConfig
 from ..parallel import MLP_ALIGN, Parallel
 from ..split import balanced
 from ..upload import to_device
-from .layers import Linear, Source, _to_dtype, side_stream
+from .layers import ACTIVE_LORA, Linear, Source, _to_dtype, side_stream
 
 SMALL_TOKENS = 64
 FUSED_ROUTE_TOKENS = 8
@@ -700,6 +700,7 @@ class MoE:
             logits = x.float() @ self.router.float().T
         if self.gate_scale != 1.0:
             logits = logits * self.gate_scale
+        self._router_term(x, logits)
         if logits.is_cuda:
             from ..ops import kernels
 
@@ -748,6 +749,7 @@ class MoE:
             from ..ops import kernels
 
             lg = kernels.dense_gemm(x, self.gates, row_scale=self.gate_rows[: x.shape[0]])
+            self._router_term(x, lg)
             return lg, lg[:, self.cfg.num_experts]
         if self.router.dtype == torch.float16:
             logits = torch.mm(x, self.router.T, out_dtype=torch.float32) * self.gate_scale
@@ -755,7 +757,14 @@ class MoE:
         else:
             logits = x.float() @ self.router.T
             gate = x.float() @ self.shared_gate.T
+        self._router_term(x, logits)
         return logits, gate[:, 0]
+
+    def _router_term(self, x: torch.Tensor, logits: torch.Tensor) -> None:
+        """Adds the active loop adapter's low-rank term of this router (model.layers.ACTIVE_LORA) to its logits."""
+        term = ACTIVE_LORA.get(id(self)) if ACTIVE_LORA else None
+        if term is not None:
+            term.apply(x, logits)
 
     def _small(self, x: torch.Tensor, norm: tuple | None = None):
         """Up to SMALL_TOKENS tokens on the GPU, without host synchronization: the logits (_logits: with FP16 gates

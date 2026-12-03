@@ -319,36 +319,7 @@ class Qwen35TextModel:
             if layer.kind == "full_attention":
                 layer.mixer.inv_freq = inv_freq.to(device)
                 layer.mixer.rope_scale = self.rope_scale
-        self.gdn = [layer.mixer for layer in self.layers if layer.kind != "full_attention"]
-        self.gdn_params = None
-        for j, m in enumerate(self.gdn):
-            m.gdn_index = j
-        lp = t.loop
-        self.gdn_visits = [(i, i) for i, layer in enumerate(self.layers) if layer.kind != "full_attention"]
-        if lp is not None:
-            self.gdn_visits += [(lp.visit_index(p, i), i) for p in range(1, lp.passes)
-                                for i in range(lp.core_start, lp.core_end) if self.layers[i].kind != "full_attention"]
-        self.gdn_slot = {ci: j for j, (ci, _) in enumerate(self.gdn_visits)}
-        """The Gated DeltaNet layer visits (cache index, layer) in the order of the cache's states and of a verify
-        step's stash (one per layer, and in a looped model then the extra passes'), and each visit's place there."""
-        if self.gdn and self.device.type == "cuda":
-            stacked = []
-            for name in ("conv_weight", "a_log", "dt_bias", "norm"):
-                both = torch.stack([getattr(m, name) for m in self.gdn])
-                for j, m in enumerate(self.gdn):
-                    setattr(m, name, both[j])
-                if lp is not None:
-                    index = torch.tensor([self.layers[i].mixer.gdn_index for _, i in self.gdn_visits], device=device)
-                    both = both.index_select(0, index)
-                stacked.append(both)
-            self.gdn_params = tuple(stacked)
-        self.loop = None
-        if lp is not None:
-            if hasattr(ckpt, "gguf_part"):
-                raise ValueError("loop adapters take checkpoints in safetensors (BF16 or quantized), not GGUF files")
-            from .loop import LoopAdapter
-
-            self.loop = LoopAdapter(lp, self.layers, device, dtype)
+        self._gdn_and_loop(ckpt, device, dtype, t.hidden_size)
         self.final_norm = _norm_weight(ckpt, f"{p}norm.weight", device, 1.0)
         head = "lm_head.weight" if not t.tie_word_embeddings else f"{p}embed_tokens.weight"
         self.lm_head_packed = gguf_head(ckpt, head[: -len(".weight")], v0, v1, dtype, device)
@@ -588,6 +559,42 @@ class Qwen35TextModel:
         if top:
             return self.head_top(x[step.logit_rows], top), captured
         return self.logits(x[step.logit_rows], host=step.all_logits), captured
+
+    def _gdn_and_loop(self, ckpt: Checkpoint, device, dtype, width: int) -> None:
+        """The Gated DeltaNet layers (gdn, each one's gdn_index, their visits and the stacked parameters of the visits,
+        gdn_params) and the loop adapter of a looped model (loop; width: the stream width the adapter must have)."""
+        self.gdn = [layer.mixer for layer in self.layers if layer.kind != "full_attention"]
+        self.gdn_params = None
+        for j, m in enumerate(self.gdn):
+            m.gdn_index = j
+        lp = self.cfg.loop
+        self.gdn_visits = [(i, i) for i, layer in enumerate(self.layers) if layer.kind != "full_attention"]
+        if lp is not None:
+            self.gdn_visits += [(lp.visit_index(p, i), i) for p in range(1, lp.passes)
+                                for i in range(lp.core_start, lp.core_end) if self.layers[i].kind != "full_attention"]
+        self.gdn_slot = {ci: j for j, (ci, _) in enumerate(self.gdn_visits)}
+        """The Gated DeltaNet layer visits (cache index, layer) in the order of the cache's states and of a verify
+        step's stash (one per layer, and in a looped model then the extra passes'), and each visit's place there."""
+        if self.gdn and self.device.type == "cuda":
+            stacked = []
+            for name in ("conv_weight", "a_log", "dt_bias", "norm"):
+                both = torch.stack([getattr(m, name) for m in self.gdn])
+                for j, m in enumerate(self.gdn):
+                    setattr(m, name, both[j])
+                if lp is not None:
+                    index = torch.tensor([self.layers[i].mixer.gdn_index for _, i in self.gdn_visits], device=device)
+                    both = both.index_select(0, index)
+                stacked.append(both)
+            self.gdn_params = tuple(stacked)
+        self.loop = None
+        if lp is not None:
+            if hasattr(ckpt, "gguf_part"):
+                raise ValueError("loop adapters take checkpoints in safetensors (BF16 or quantized), not GGUF files")
+            from .loop import LoopAdapter
+
+            if any(getattr(self.layers[i], "ple", None) is not None for i in range(lp.core_start, len(self.layers))):
+                raise ValueError("the loop adapter's core or coda layers include a PLE layer")
+            self.loop = LoopAdapter(lp, self.layers, device, dtype, width=width)
 
     def _layer(self, i: int, ci: int, x, residual, step: StepInput, cache: ModelCache, rope, slots, stash, capture,
                captured: dict):
