@@ -24,7 +24,7 @@ It reads NVFP4 weights (compressed-tensors and ModelOpt), FP8 weights (ModelOpt)
 files of llama.cpp in 21 block formats ([GGUF checkpoints](docs/ADVANCED.md#gguf-checkpoints)). A DFlash2 drafter, or
 the MTP layer of the model, makes decoding faster (speculative decoding). [docs/MOE.md](docs/MOE.md) describes the
 mixture-of-experts models, with expert offload to host memory. A loop adapter runs the middle layers of Qwen3.8-27B
-2 to 4 times for each token ([recurrent depth](docs/ADVANCED.md#recurrent-depth-loop-adapters)).
+or Qwen3.8 Flash-Next several times for each token ([recurrent depth](docs/ADVANCED.md#recurrent-depth-loop-adapters)).
 
 The **Models** page of the control panel has a recommended model of each kind with a one-click download, and checks
 any Hugging Face repository before you download it.
@@ -37,6 +37,7 @@ any Hugging Face repository before you download it.
 | `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4` | dense target model (text, images, videos), 1 to 4 GPUs |
 | `incoai/Qwen3.8-27B-DFlash2` | drafter for the model above |
 | `sliderforthewin/Looped-Qwen3.8-27B` (v3.1) | loop adapter for Qwen3.8-27B (NVFP4 and BF16 checkpoints), 1 to 4 GPUs |
+| `sliderforthewin/Looped-Qwen3.8-Flash-Next` (ckpt_final) | loop adapter for Qwen3.8 Flash-Next, 4 GPUs |
 | `unsloth/Qwen3.8-27B-GGUF` (UD-Q4_K_M) | GGUF files of the 27B model, with their MTP layer as the drafter |
 | `empero-ai/Qwen3.8-4B-Distill`, `empero-ai/Qwen3.8-9B-Distill`, `empero-ai/Qwen3.8-2B-Distill` | Qwen3.5-4B, 9B and 2B distilled from Qwen3.8 (the repository names say 3.8 for that reason): smaller dense models (BF16), tested on 16 GB GPUs (the 9B also with its MTP layer as the drafter) |
 | `empero-ai/Qwen3.8-2B-Distill-GGUF` (Q8_0) | GGUF files of the 2B model above, with their MTP layer as the drafter |
@@ -383,7 +384,7 @@ that uses it.
 | [1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM), a fork of [vLLM](https://github.com/vllm-project/vllm) | The push protocol of its tensor-parallel all-reduce for sm_70: the data in a slot is also its ready flag (`csrc/allreduce.cu`); the split-D structure of its sm_70 D256 prefill attention (`flash_attention_splitd` in `csrc/flash_attention.cu`) | Apache-2.0 |
 | [flash-linear-attention](https://github.com/fla-org/flash-linear-attention) | The split of the chunked gated delta rule into a sequential state recurrence and parallel chunk outputs (`csrc/gdn_chunk.cu`) | MIT |
 | [ggml](https://github.com/ggml-org/llama.cpp) (llama.cpp) | The GGUF file format, its block formats, their dequantization and the i-quant lookup tables (`seventy/gguf.py`, `seventy/gguf_tables.py`, `csrc/gguf.cu`, `csrc/gguf_tables.cuh`); the block definitions and the int8 dot products of its CUDA backend, copied with their license (`csrc/ggml/`), and the method of its `mul_mat_vec_q` kernel and its Q8_1 activations (`csrc/gguf_mmvq.cu`); the 16-entry table lookup of its `get_int_from_table_16` for 4-bit values (`csrc/gguf_gemv.cu`) | MIT |
-| [Looped-Qwen3.8](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) ([loopedqwen](https://github.com/jasontitus/loopedqwen)) | The format of its loop adapters and the forward pass of their passes: the entry, the mixers, the low-rank terms of each pass and LoopCD-Hidden (`seventy/model/loop.py`) | MIT |
+| [Looped-Qwen3.8](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) ([loopedqwen](https://github.com/jasontitus/loopedqwen), [loopedqwen-next](https://github.com/jasontitus/loopedqwen-next)) | The format of its loop adapters and the forward pass of their passes: the entry, the mixers, the low-rank terms of each pass and LoopCD-Hidden; for Qwen4-Exp models the norms of each hyper-connection stream and the router's low-rank term (`seventy/model/loop.py`) | MIT |
 | [Strata](https://github.com/Niko1221/Strata) | The draft vocabulary of MTP drafting (`seventy/data/draft_vocab_qwen3.bin`, with Strata's license in `seventy/data/LICENSE.strata`); the Q2_0 quantization of the MTP layer's experts (`seventy/model/moe.py`); the warp sum of 8 values and the staged first product of hyper-connections (`csrc/hyper.cu`); the fused gate, up and SwiGLU of the int8 expert kernel (`csrc/gguf_mmvq.cu`) | MIT |
 
 ## License

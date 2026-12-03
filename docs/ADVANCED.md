@@ -267,14 +267,20 @@ A loop adapter runs the middle layers of the model more than once for each token
 layers of the adapter (an entry, a mixer before each layer and low-rank terms on the projections) prepare the next
 pass. Each token takes longer, and each extra pass keeps a KV cache and a state of its own.
 
-seventy reads the adapters of [sliderforthewin/Looped-Qwen3.8-27B](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B)
-(MIT License; the default file is `v3.1/ckpt_200.safetensors` with its JSON). It was trained for Qwen3.8-27B: its
-core layers 24 to 39 run up to 4 times. One pass is the model as it is.
+seventy reads these adapters (MIT License; seventy downloads only the adapter file and its JSON file):
+
+| Adapter | Model | Core layers | Passes (default) | File |
+|---|---|---|---|---|
+| [sliderforthewin/Looped-Qwen3.8-27B](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) | Qwen3.8-27B | 24 to 39 | 1 to 4 (3) | `v3.1/ckpt_200.safetensors` |
+| [sliderforthewin/Looped-Qwen3.8-Flash-Next](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-Flash-Next) | Qwen3.8 Flash-Next | 16 to 31 | 1 to 9 (2) | `ckpt_final.safetensors` |
+
+One pass is the model as it is. The adapters work with the NVFP4 and BF16 checkpoints of their model, not with GGUF
+files.
 
 | Option | Default | Effect |
 |---|---|---|
 | `--loop-adapter` | none | The loop adapter: a `.safetensors` file (its JSON file next to it), a folder of the adapter repository, or its Hugging Face model ID (seventy then downloads only the adapter files). |
-| `--loop-passes` | `3` with `--loop-adapter` | The passes of the core layers, 1 to 4 (1: the model as it is). |
+| `--loop-passes` | the adapter's default | The passes of the core layers (1: the model as it is). |
 
 To start the 27B model on four GPUs with 3 passes:
 
@@ -285,10 +291,21 @@ To start the 27B model on four GPUs with 3 passes:
   --gpus 0,1,2,3
 ```
 
-In the control panel, download the adapter on the **Models** page (**Loop adapter**). Then, on the **Start** page,
-**Loop passes** in **Options** offers 2, 3 or 4 passes for the models that the adapter fits.
+To start Flash-Next on four GPUs with 2 passes and its MTP layer as the drafter:
 
-The adapter takes about 0.2 GB of the memory of each GPU. Each extra pass keeps its own KV cache, and its own Gated
+```bash
+~/seventy-env/bin/seventy engine \
+  --model nvidia/Qwen3.8-Flash-Next-FP4-Local \
+  --loop-adapter sliderforthewin/Looped-Qwen3.8-Flash-Next \
+  --draft-model mtp \
+  --gpus 0,1,2,3
+```
+
+In the control panel, download the adapter on the **Models** page (**Loop adapter**). Then, on the **Start** page,
+**Loop passes** in **Options** offers 2, 3 or 4 passes for the models that an adapter fits, and marks the adapter's
+default.
+
+Each adapter takes about 0.2 GB of the memory of each GPU. Each extra pass keeps its own KV cache, and its own Gated
 DeltaNet state for each stream and each prefix cache entry, so the KV cache holds fewer tokens. The panel's plan
 shows the number before the start.
 

@@ -1,15 +1,18 @@
-"""Recurrent depth: a loop adapter runs the core layers of a Qwen3.5/3.6/3.8 model several times for each token.
+"""Recurrent depth: a loop adapter runs the core layers of a Qwen3.5/3.6/3.8 or Qwen4-Exp model several times for each
+token.
 
-The adapter format is that of sliderforthewin/Looped-Qwen3.8-27B (MIT License; its PyTorch reference is
-github.com/jasontitus/loopedqwen, vllm_looped_qwen38, MIT License): a safetensors file of FP32 tensors and a JSON file
-beside it (loop_config: core_start, core_end, lora_alpha, per_pass_conditioning; T_max). With T passes
-(config.LoopSpec), for each token:
+The adapter format is that of sliderforthewin/Looped-Qwen3.8-27B and sliderforthewin/Looped-Qwen3.8-Flash-Next (MIT
+License; their PyTorch references are github.com/jasontitus/loopedqwen, vllm_looped_qwen38, and
+github.com/jasontitus/loopedqwen-next, vllm_looped_qwen4_exp, MIT License): a safetensors file of FP32 tensors and a
+JSON file beside it (loop_config: core_start, core_end, lora_alpha, per_pass_conditioning, and for Qwen4-Exp models
+hc_count; T_max). With T passes (config.LoopSpec), for each token:
 
     a   = the residual stream after the prelude (the layers before core_start), the anchor
     m_0 = the stream after the core layers (pass 0: the model's own layers)
     pass p = 1 .. T - 1: x = entry_p(a, m_{p-1}); for each core layer i: x = mixer_{p,i}(x, m_{p-1}), then the layer
           with its own KV cache and state (LoopSpec.visit_index) and the low-rank terms of pass p; m_p = x
-    LoopCD-Hidden (T >= 3, omega 0.15): h = m + omega (m - m_ref), its RMS matched to m's (m_ref = m_{T-2})
+    LoopCD-Hidden (omega: the JSON's loop_cd_omega, else 0.15 from T = 3): h = m + omega (m - m_ref), its RMS matched
+          to m's (m_ref = m_{T-2})
     the coda (the layers from core_end) runs on h, its first coda_lora_layers layers with their low-rank terms
 
 with, in FP32 (RMSNorm(v; w) = v rsqrt(mean(v^2) + 1e-5) w, rms(v) = sqrt(mean(v^2) + 1e-6)):
@@ -21,7 +24,10 @@ with, in FP32 (RMSNorm(v; w) = v rsqrt(mean(v^2) + 1e-5) w, rms(v) = sqrt(mean(v
 
 where gs, gm, gamma and kappa add a base vector and per-pass rows [p'] and [r'] (p' = p - 1, r' = T - 1 - p, both at
 most T_max - 2 and the rows there are), as do the low-rank gates pd and rd. Pass 0 and the prelude are the model's
-own layers, so one pass is the model itself. All ranks of tensor parallel run the entry, the mixers and LoopCD on
+own layers, so one pass is the model itself. In a Qwen4-Exp model the stream is the hc_count hyper-connection
+streams side by side; RMSNorm and rms then act on each stream (eps 1e-6), and a version 3 adapter's s_hat is
+RMSNorm(s; ws) rms(a) (LoopMath). Its low-rank terms also act on the router logits (RouterTerm) and on the shared
+expert. All ranks of tensor parallel run the entry, the mixers and LoopCD on
 the whole stream; the low-rank terms split as their projections (rows of column-parallel ones, input columns of
 row-parallel ones, whose partial sums the all-reduce adds).
 """
