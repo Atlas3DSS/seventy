@@ -44,7 +44,7 @@ class EngineConfig:
     cuda_graphs: bool = True
     prefix_cache: bool = True
     cache_entries: int = 0
-    host_cache_gib: float | None = None
+    host_cache_gib: float | None = 0.0
     draft_model: str | None = None
     mtp_tokens: int | None = None
     yarn_factor: float | None = None
