@@ -17,6 +17,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from ..api.qwen4_chat import tokenizer_path
 from ..config import UnsupportedModel, has_mtp, is_gguf_folder, kernel_problems, load_config, parse_config
 from ..memory import (can_offload, checkpoint_bytes, index_files, plan, prefix_entries, split_problems, tied_head_bytes,
                       vision_bytes)
@@ -113,7 +114,7 @@ def check(path: str | Path) -> ModelInfo:
     gguf = is_gguf_folder(p)
     if gguf:
         raw = {k: v for k, v in raw.items() if k != "quantization_config"}
-    info = classify(raw, str(p), name, checkpoint_bytes(p), (p / "tokenizer.json").is_file(), has_mtp(p), generation)
+    info = classify(raw, str(p), name, checkpoint_bytes(p), tokenizer_path(p).is_file(), has_mtp(p), generation)
     if gguf and info.details:
         from ..gguf import vision_file
 
@@ -217,7 +218,8 @@ def check_remote(repo: str, revision: str | None = None, endpoint: str | None = 
         with fs.open(f"{base}/model.safetensors", "rb", block_size=0) as f:
             n = int.from_bytes(f.read(8), "little")
             mtp = all(t in json.loads(f.read(n)) for t in MTP_TENSORS) if 0 < n < 1 << 28 else None
-    return classify(raw, repo, repo, size, "tokenizer.json" in files, mtp, gpu_bytes=gpu_bytes, gpu_count=gpu_count)
+    tokenizer = "tokenizer.json" in files or "tokenizer-compat/tokenizer.json" in files
+    return classify(raw, repo, repo, size, tokenizer, mtp, gpu_bytes=gpu_bytes, gpu_count=gpu_count)
 
 
 GGUF_BASE_FILES = ("config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "vocab.json",

@@ -19,6 +19,7 @@ from .. import __version__, multimodal
 from ..config import load_config
 from ..engine.engine import EngineConfig
 from ..engine.sampling import SamplingParams
+from . import qwen4_chat
 from .chat import ChatTemplate, TemplateError
 from .core import EngineClient
 from .detok import IncrementalDecoder
@@ -87,9 +88,11 @@ class StopFilter:
 
 def create_app(config: ServerConfig) -> FastAPI:
     model_path = Path(config.engine.model)
-    tokenizer = Tokenizer.from_file(str(model_path / "tokenizer.json"))
+    tokenizer = Tokenizer.from_file(str(qwen4_chat.tokenizer_path(model_path)))
     prompt_tokens = PrefixTokenizer(tokenizer)
-    template = ChatTemplate(model_path)
+    encoder = qwen4_chat.Encoder.from_file(qwen4_chat.tokenizer_path(model_path)) \
+        if qwen4_chat.is_qwen4_folder(model_path) else None
+    template = ChatTemplate(model_path) if encoder is None else None
     defaults = _generation_defaults(model_path)
     client = EngineClient(config.engine)
     max_len = config.engine.max_model_len
@@ -167,10 +170,16 @@ def create_app(config: ServerConfig) -> FastAPI:
             raise ValueError(f"the request has {n_vid} videos; the limit is {config.max_videos_per_request}")
         kwargs = template_kwargs(config.default_chat_template_kwargs, body)
         tools = body.get("tools") if body.get("tool_choice") != "none" else None
-        text = template.render(multimodal.template_messages(messages) if urls else messages, tools=tools,
-                               add_generation_prompt=True, **kwargs)
-        thinking = kwargs.get("enable_thinking", True) is not False
-        ids = prompt_tokens.encode(text)
+        if encoder is not None:
+            options = {k: kwargs[k] for k in ("enable_thinking", "reasoning_effort", "preserve_thinking")
+                       if k in kwargs}
+            thinking = qwen4_chat.effort(options.get("enable_thinking"), options.get("reasoning_effort")) != "off"
+            ids = encoder.ids(encoder.encode(messages, tools, add_generation_prompt=True, **options))
+        else:
+            text = template.render(multimodal.template_messages(messages) if urls else messages, tools=tools,
+                                   add_generation_prompt=True, **kwargs)
+            thinking = kwargs.get("enable_thinking", True) is not False
+            ids = prompt_tokens.encode(text)
         if not urls:
             return ids, thinking, tools, None
         media = [multimodal.Media("image", [multimodal.load_image(u, images_cfg)]) if kind == "image"

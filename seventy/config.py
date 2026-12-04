@@ -11,10 +11,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ARCHITECTURES = ("Qwen3_5ForConditionalGeneration", "Qwen3_5ForCausalLM", "Qwen3_5MoeForConditionalGeneration",
-                 "Qwen3_5MoeForCausalLM", "Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM")
+                 "Qwen3_5MoeForCausalLM", "Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM",
+                 "Qwen4MoeForConditionalGeneration", "Qwen4MoeForCausalLM")
 MULTIMODAL_ARCHITECTURES = ("Qwen3_5ForConditionalGeneration", "Qwen3_5MoeForConditionalGeneration",
-                            "Qwen4ExpForConditionalGeneration")
-TEXT_MODEL_TYPES = ("qwen3_5_text", "qwen3_5", "qwen3_5_moe_text", "qwen3_5_moe", "qwen4_exp_text", "qwen4_exp")
+                            "Qwen4ExpForConditionalGeneration", "Qwen4MoeForConditionalGeneration")
+EXP_MODEL_TYPES = ("qwen4_exp_text", "qwen4_exp", "qwen4_moe_text", "qwen4_moe")
+"""Model types of the Qwen4-Exp architecture (Qwen3.8 Flash-Next); Qwen4 MoE (Qwen4-35B-A3B) is the same architecture
+under another name."""
+TEXT_MODEL_TYPES = ("qwen3_5_text", "qwen3_5", "qwen3_5_moe_text", "qwen3_5_moe") + EXP_MODEL_TYPES
 MODELOPT_ALGOS = ("NVFP4", "W4A16_NVFP4", "FP8", "MXFP8")
 """ModelOpt formats seventy reads: NVFP4 weights (the activation part of NVFP4 W4A4 is not used; activations stay
 FP16), FP8 E4M3 weights with one scale per tensor, and MXFP8 (E4M3 weights with a power-of-two scale per 32
@@ -189,12 +193,14 @@ class VisionConfig:
 
 @dataclass(frozen=True)
 class QuantConfig:
-    """method: bf16, fp16, nvfp4 (compressed-tensors) or modelopt (NVFP4 and FP8 weights per module, read from the
-    tensors of each module)."""
+    """method: bf16, fp16, nvfp4 (compressed-tensors), modelopt (NVFP4 and FP8 weights per module, read from the
+    tensors of each module) or fp8 (Hugging Face fine-grained FP8: E4M3 weights with one scale per block of
+    block x block values, weight_scale_inv, on the modules that are not in ignore)."""
 
     method: str
     group_size: int = 0
     ignore: tuple[str, ...] = ()
+    block: int = 0
 
 
 @dataclass(frozen=True)
@@ -523,14 +529,14 @@ def _parse_text(raw: dict, generation: dict | None, reasons: list[str]) -> TextC
                    shared_expert_intermediate_size=_require(raw, "shared_expert_intermediate_size", reasons))
         if not 0 < moe["experts_per_token"] <= num_experts:
             reasons.append(f"num_experts_per_tok {moe['experts_per_token']} is not between 1 and {num_experts}")
-        if raw.get("norm_topk_prob", True) is False and model_type not in ("qwen4_exp_text", "qwen4_exp"):
+        if raw.get("norm_topk_prob", True) is False and model_type not in EXP_MODEL_TYPES:
             reasons.append("MoE routing without normalized top-k weights is not supported")
         sparse_step = raw.get("decoder_sparse_step", 1)
         if sparse_step not in (None, 1) or raw.get("mlp_only_layers"):
             reasons.append("MoE models with dense layers between the MoE layers are not supported")
 
     exp = None
-    if model_type in ("qwen4_exp_text", "qwen4_exp"):
+    if model_type in EXP_MODEL_TYPES:
         exp = _parse_exp(raw, reasons)
         if num_experts:
             moe["norm_topk_prob"] = bool(raw.get("norm_topk_prob", True))
@@ -635,6 +641,14 @@ def _parse_quant(raw: dict | None, dtype: str | None, reasons: list[str]) -> Qua
     fmt = raw.get("format")
     if method == "modelopt":
         return _parse_modelopt(raw, reasons)
+    if method == "fp8":
+        block = raw.get("weight_block_size") or []
+        if len(block) != 2 or block[0] != block[1] or block[0] % 16:
+            reasons.append(f"FP8 weight blocks {block} are not supported (square blocks of a multiple of 16)")
+        if raw.get("activation_scheme", "dynamic") != "dynamic":
+            reasons.append(f"FP8 activation scheme {raw.get('activation_scheme')!r} is not supported (only dynamic)")
+        return QuantConfig(method="fp8", block=int(block[0]) if block else 0,
+                           ignore=tuple(raw.get("modules_to_not_convert") or ()))
     if method != "compressed-tensors" or fmt != "nvfp4-pack-quantized":
         reasons.append(f"quantization {method}/{fmt} is not supported (only compressed-tensors nvfp4-pack-quantized)")
         return QuantConfig(method="unsupported")

@@ -101,9 +101,12 @@ class Checkpoint:
         """The weight format of a linear module: "nvfp4" (compressed-tensors: weight_packed, weight_scale and
         weight_global_scale), "modelopt-nvfp4" (weight as packed uint8, weight_scale, weight_scale_2; the block
         scales may be CSF-coded), "fp8" (FP8 E4M3 weight with one FP32 scale per tensor or per row), "mxfp8" (FP8
-        E4M3 weight with one power-of-two scale per 32 columns) or "dense"."""
+        E4M3 weight with one power-of-two scale per 32 columns), "fp8-block" (FP8 E4M3 weight with one FP32 scale
+        per square block, weight_scale_inv: Hugging Face fine-grained FP8) or "dense"."""
         if f"{module}.weight_packed" in self._files:
             return "nvfp4"
+        if f"{module}.weight_scale_inv" in self._files:
+            return "fp8-block"
         if f"{module}.weight_scale_2" in self._files:
             return "modelopt-nvfp4"
         if f"{module}.weight_scale" in self._files:
@@ -184,13 +187,22 @@ class Checkpoint:
 
     def linear_part(self, module: str, rows: tuple[int, int] | None = None,
                     cols: tuple[int, int] | None = None) -> torch.Tensor:
-        """Rows and columns [start, stop) of a linear module's weight that is not NVFP4: dense as stored, or FP8 and
-        MXFP8 dequantized to FP32 (exact: E4M3 values times their scales)."""
+        """Rows and columns [start, stop) of a linear module's weight that is not NVFP4: dense as stored, or FP8,
+        block-scaled FP8 and MXFP8 dequantized to FP32 (exact: E4M3 values times their scales)."""
         kind = self.kind(module)
         weight = self.dense_part(f"{module}.weight", rows=rows, cols=cols)
         if kind == "dense":
             return weight
         values = weight.float()
+        if kind == "fp8-block":
+            scale = self.tensor(f"{module}.weight_scale_inv").float()
+            n, k = self.shape(f"{module}.weight")
+            block = -(-n // scale.shape[0])
+            r0, r1 = rows if rows is not None else (0, n)
+            c0, c1 = cols if cols is not None else (0, k)
+            rs = torch.arange(r0, r1) // block
+            cs = torch.arange(c0, c1) // block
+            return values * scale[rs][:, cs]
         scale = self.tensor(f"{module}.weight_scale")
         if kind == "fp8":
             scale = scale.float()

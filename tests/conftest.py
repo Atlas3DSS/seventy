@@ -163,6 +163,25 @@ def moe_loop_model_path() -> Path:
         pytest.skip(f"Qwen3.6-35B-A3B not found (set SEVENTY_TEST_MOE_LOOP_MODEL or download {MOE_LOOP_MODEL_REPO})")
 
 
+QWEN4_REPOS = ("Qwen/Qwen4-35B-A3B-FP8", "Qwen/Qwen4-35B-A3B")
+
+
+@pytest.fixture(scope="session")
+def qwen4_path() -> Path:
+    """A Qwen4 checkpoint folder (its tokenizer and chat encoding): SEVENTY_TEST_QWEN4_MODEL, else one of
+    QWEN4_REPOS in the Hugging Face cache."""
+    path = os.environ.get("SEVENTY_TEST_QWEN4_MODEL")
+    if path:
+        return Path(path)
+    from huggingface_hub import try_to_load_from_cache
+
+    for repo in QWEN4_REPOS:
+        found = try_to_load_from_cache(repo, "tokenizer-compat/tokenizer.json")
+        if isinstance(found, str):
+            return Path(found).parent.parent
+    pytest.skip(f"no Qwen4 checkpoint (set SEVENTY_TEST_QWEN4_MODEL or download {QWEN4_REPOS[0]})")
+
+
 @pytest.fixture(scope="session")
 def moe_loop_path() -> Path:
     """The 35B-A3B's PEFT loop adapter file (SEVENTY_TEST_MOE_LOOP or MOE_LOOP_REPO)."""
