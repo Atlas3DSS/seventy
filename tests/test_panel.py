@@ -626,7 +626,8 @@ def test_recommended_models_are_found_installed(tmp_path):
     assert rec[models.RECOMMENDED[0]["key"]]["installed"] and rec[models.RECOMMENDED[0]["key"]]["ok"]
     assert rec[gguf["key"]]["installed"] and not rec[gguf["key"]]["ok"]
     assert not any(r["installed"] for r in rec.values() if r["drafter"])
-    assert {r["key"] for r in models.RECOMMENDED} == {"27b", "35b-a3b", "flash-next", "flash-next-coder"}
+    assert {r["key"] for r in models.RECOMMENDED} == {"27b", "35b-a3b", "qwen4-35b-a3b", "flash-next",
+                                                      "flash-next-coder"}
 
 
 def test_a_folder_with_missing_weight_files_is_not_ready(tmp_path):

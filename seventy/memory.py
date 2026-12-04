@@ -234,12 +234,12 @@ def _gguf_tensors(path: Path) -> list[tuple[str, int, int]]:
     """(checkpoint-like name, values, bytes) of the tensors of a folder's GGUF files: routed experts as
     *.mlp.experts.* (those of an MTP file as mtp.*), the PLE table as *.ngram_embedding.shard_0, the vision
     projector's tensors as model.visual.*."""
-    from .gguf import header, model_files, vision_file
+    from .gguf import folder_files, header, model_files, vision_file
 
     out = []
     _, mtp = model_files(path)
     vision = vision_file(path)
-    for f in sorted(path.glob("*.gguf")):
+    for f in folder_files(path):
         prefix = "mtp." if f in mtp else "model.visual." if f == vision else ""
         if f.name.startswith("mmproj") and f != vision:
             continue
@@ -363,10 +363,19 @@ def loop_adapter_bytes(cfg: ModelConfig) -> int:
     return total
 
 
+HOST_TABLE = ".ngram_embedding.shard_"
+"""The name part of the tensors that stay in host memory: the n-gram embedding tables of Qwen4-Exp checkpoints."""
+
+
 def host_table_bytes(path: str | Path) -> int:
-    """Bytes of the tensors that stay in host memory: the n-gram embedding tables of Qwen4-Exp checkpoints
-    (*.ngram_embedding.shard_*), from the headers of their files."""
-    return _tensor_bytes(path, lambda name: ".ngram_embedding.shard_" in name)
+    """Bytes of the tensors that stay in host memory (HOST_TABLE), from the headers of the checkpoint's files."""
+    return _tensor_bytes(path, lambda name: HOST_TABLE in name)
+
+
+def fp8_growth_of(sizes: dict[str, int]) -> int:
+    """fp8_growth from the bytes of each tensor (name: bytes)."""
+    suffix = "_scale_inv"
+    return sum(sizes.get(name[: -len(suffix)], 0) - b for name, b in sizes.items() if name.endswith(suffix))
 
 
 def expert_pool() -> int:
@@ -495,8 +504,7 @@ def fp8_growth(path: str | Path) -> int:
             sizes.update(_shard_sizes(str(f), st.st_size, st.st_mtime_ns))
         except (OSError, ValueError):
             continue
-    suffix = "_scale_inv"
-    return sum(sizes.get(name[: -len(suffix)], 0) - b for name, b in sizes.items() if name.endswith(suffix))
+    return fp8_growth_of(sizes)
 
 
 def checkpoint_bytes(path: str | Path) -> int:

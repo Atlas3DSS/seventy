@@ -70,10 +70,10 @@ def cmd_check_model(args: argparse.Namespace) -> int:
         from collections import Counter
         from pathlib import Path
 
-        from .gguf import header
+        from .gguf import folder_files, header
 
         kinds = Counter()
-        for f in sorted(Path(args.path).glob("*.gguf")):
+        for f in folder_files(args.path):
             for _, _, kind, nbytes in header(f).tensors:
                 kinds[kind] += nbytes
         weights = "GGUF (most bytes in " + ", ".join(k for k, _ in kinds.most_common(3)) + ")"

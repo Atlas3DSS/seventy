@@ -182,7 +182,7 @@ all options:
 | `--activation-reserve` | measured at start | The memory, in GiB, that each GPU keeps free for activations and CUDA graphs. By default the engine measures it (the log shows `keeping ... GiB free on each GPU` and its parts). A smaller `--prefill-budget`, a smaller `--max-image-pixels` or `--no-vision` make it smaller. |
 | `--kv-cache-dtype` | `int8` | With `fp16`, the KV cache is in FP16. Each token then needs two times the memory. |
 | `--cache-entries` | three per stream | The number of earlier prompts and replies that the prefix cache keeps, besides the running requests. Each one keeps a state in GPU memory, like a stream. More entries help many clients that come back to their conversations. |
-| `--mtp-tokens` | `4` | With `--draft-model mtp`: the tokens that the MTP layer drafts for each step. |
+| `--mtp-tokens` | `4` (`3` for Qwen4 MoE models) | With `--draft-model mtp`: the tokens that the MTP layer drafts for each step. |
 | `--mtp-experts` | `model` | GGUF mixture-of-experts models with `--draft-model mtp`: `q2_0` stores the routed experts of the MTP layer in 2 bits, in about a quarter of the memory of 8 bits. The output does not change; fewer drafts can be accepted. |
 | `--gguf-int8` | off | GGUF models: multiplies the weights with activations rounded to 8 bits, as llama.cpp does. Faster on some shapes; the output can change a little. By default the products are exact. |
 | `--host-cache-gib` | a quarter of the free RAM | The host memory (GiB, for all GPUs together) for prefix-cache entries that must leave the GPUs: when the KV cache is full, or when there are more conversations than entries. They move to the RAM instead of being dropped, and so does a request that must wait for memory (preemption). When the conversation comes back, the engine copies its prompt back to the GPUs instead of reading it again. `0` turns it off. The engine locks this memory while it runs. |
@@ -258,7 +258,8 @@ To start on four GPUs with the MTP drafter:
 To use the MTP drafter in the control panel:
 
 1. On the **Start** page, in **2. Model**, set **Drafter** to **MTP layer of the model**.
-2. Optional: change **MTP draft tokens per step** (1 to 7; the default is 4). This is the same as `--mtp-tokens`.
+2. Optional: change **MTP draft tokens per step** (1 to 7; the default is 4, and 3 for Qwen4 models). This is the
+   same as `--mtp-tokens`.
 
 If the model has no MTP layer, the panel disables this option.
 
@@ -420,8 +421,8 @@ To keep a model in a named directory:
 ## GGUF checkpoints
 
 seventy reads the GGUF files of llama.cpp for three Qwen architectures: `qwen35` (Qwen3.8-27B and dense Qwen3.5
-models), `qwen35moe` (Qwen3.6-35B-A3B) and `qwen4exp` (Qwen3.8 Flash-Next, also with some of its
-experts pruned, for example `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF`). It reads the block formats Q4_0,
+models), `qwen35moe` (Qwen3.6-35B-A3B) and `qwen4exp` (Qwen3.8 Flash-Next, also with some of its experts pruned, for
+example `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF`, and Qwen4-35B-A3B). It reads the block formats Q4_0,
 Q4_1, Q5_0, Q5_1, Q8_0, Q2_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
 IQ4_NL, IQ4_XS and MXFP4 (the `MXFP4_MOE` variants), and F32, F16 and BF16.
 
@@ -435,11 +436,12 @@ IQ4_NL, IQ4_XS and MXFP4 (the `MXFP4_MOE` variants), and F32, F16 and BF16.
   with `--gguf-int8`. In prompts, the experts of the exact formats use a tiled kernel of the same kind, and the
   other weights are dequantized to FP16 for cuBLAS.
 - `--draft-model mtp` uses the MTP layer of the model file when it has one (for example unsloth's 27B files and
-  empero-ai's 35B-A3B files), or an MTP file (`mtp-*.gguf`) in the same folder.
+  empero-ai's 35B-A3B files), or an MTP file (`mtp-*.gguf`) in the same folder or in its `MTP` subfolder.
 - The vision tower of a GGUF model is in a separate vision projector file (`mmproj-*.gguf`, llama.cpp's
   `qwen3vl_merger`). With that file in the model folder, the model reads images and videos; without it, text only.
 - A GGUF folder holds the GGUF files of one variant (all of its shards), and the `config.json` and the tokenizer files
-  of the Hugging Face model. The `quantization_config` of that `config.json` does not apply.
+  of the Hugging Face model (for Qwen4 models, `encoding_qwen4.py` and the `tokenizer-compat` folder). The
+  `quantization_config` of that `config.json` does not apply.
 
 In the control panel, on **Models**, enter the repository, select **Check**, choose a variant and select
 **Download**. The variant list gives the size of each variant on the GPUs and in host memory, and on how many of your
@@ -475,8 +477,8 @@ Without the panel, for example `unsloth/Qwen3.8-27B-GGUF` (variant UD-Q4_K_M, 16
      --draft-model mtp
    ```
 
-You can run each download again: `hf download` skips the files that it has. For the GGUF files of Flash-Next, see
-[docs/MOE.md](MOE.md).
+You can run each download again: `hf download` skips the files that it has. For the GGUF files of Flash-Next and
+Qwen4-35B-A3B, see [docs/MOE.md](MOE.md).
 
 ## Use a Hugging Face mirror
 

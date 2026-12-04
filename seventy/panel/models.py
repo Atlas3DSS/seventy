@@ -19,9 +19,9 @@ from pathlib import Path
 
 from ..api.qwen4_chat import tokenizer_path
 from ..config import (UnsupportedModel, has_mtp, is_gguf_folder, kernel_problems, load_config, mtp_tokens_default,
-                      parse_config)
-from ..memory import (can_offload, checkpoint_bytes, index_files, plan, prefix_entries, split_problems, tied_head_bytes,
-                      vision_bytes)
+                      names_have_mtp, parse_config)
+from ..memory import (HOST_TABLE, can_offload, checkpoint_bytes, fp8_growth_of, index_files, plan, prefix_entries,
+                      split_problems, tied_head_bytes, vision_bytes)
 
 
 def hub_cache() -> Path:
@@ -43,7 +43,6 @@ class ModelInfo:
 
 
 GPU_COUNTS = (1, 2, 3, 4, 8)
-MTP_TENSORS = ("mtp.fc.weight", "mtp.layers.0.mlp.down_proj.weight")
 
 
 def fits(cfg, size: int, gpu_bytes: int, gpu_count: int) -> list[int]:
@@ -214,13 +213,38 @@ def check_remote(repo: str, revision: str | None = None, endpoint: str | None = 
     mtp = None
     if "model.safetensors.index.json" in files:
         names = json.loads(fs.read_text(f"{base}/model.safetensors.index.json")).get("weight_map", {})
-        mtp = all(n in names for n in MTP_TENSORS)
+        mtp = names_have_mtp(names)
+        if any(HOST_TABLE in n or n.endswith("_scale_inv") for n in names):
+            try:
+                size = _remote_gpu_bytes(fs, base, files, set(names.values()))
+            except (OSError, ValueError, KeyError):
+                pass
     elif "model.safetensors" in files:
         with fs.open(f"{base}/model.safetensors", "rb", block_size=0) as f:
             n = int.from_bytes(f.read(8), "little")
-            mtp = all(t in json.loads(f.read(n)) for t in MTP_TENSORS) if 0 < n < 1 << 28 else None
+            mtp = names_have_mtp(json.loads(f.read(n))) if 0 < n < 1 << 28 else None
     tokenizer = "tokenizer.json" in files or "tokenizer-compat/tokenizer.json" in files
     return classify(raw, repo, repo, size, tokenizer, mtp, gpu_bytes=gpu_bytes, gpu_count=gpu_count)
+
+
+def _remote_gpu_bytes(fs, base: str, files: dict, shards: set[str]) -> int:
+    """The bytes on the GPUs of a safetensors repository on the Hub whose GPUs do not hold its tensors as stored:
+    the size of its files less the tensors that stay in host memory (memory.HOST_TABLE) plus the growth of its
+    block-scaled FP8 weights to FP16 (memory.fp8_growth_of), from the headers of its files, as
+    memory.checkpoint_bytes counts a folder. If a header cannot be read, the check keeps the size of the files."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def header(name: str) -> dict:
+        with fs.open(f"{base}/{name}", "rb", block_size=0) as f:
+            n = int.from_bytes(f.read(8), "little")
+            return json.loads(f.read(n))
+
+    sizes: dict[str, int] = {}
+    with ThreadPoolExecutor(4) as pool:
+        for h in pool.map(header, sorted(shards)):
+            sizes.update((k, m["data_offsets"][1] - m["data_offsets"][0]) for k, m in h.items() if k != "__metadata__")
+    host = sum(b for k, b in sizes.items() if HOST_TABLE in k)
+    return sum(files.get(s, 0) for s in shards) - host + fp8_growth_of(sizes)
 
 
 GGUF_BASE_FILES = ("config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "vocab.json",
@@ -367,6 +391,11 @@ RECOMMENDED = (
      "repo": "nvidia/Qwen3.6-35B-A3B-NVFP4", "variant": None, "size": 23.5e9,
      "needs": "1 GPU of 32 GB, or 2 or more (two 16 GB GPUs: without the vision tower, or 2 streams)",
      "about": "nvidia's NVFP4 of Qwen3.6-35B-A3B (experts and output head NVFP4, attention FP8), images and video, "
+              "MTP layer"},
+    {"key": "qwen4-35b-a3b", "flavor": "Qwen4-35B-A3B", "kind": "mixture of experts, 3B active",
+     "repo": "unsloth/Qwen4-35B-A3B-GGUF", "variant": "UD-Q4_K_XL", "size": 39.2e9,
+     "needs": "1 GPU of 32 GB and 12 GB of free host memory, or 2 or more GPUs",
+     "about": "GGUF UD-Q4_K_XL of the Qwen4 architecture (its n-gram tables in host memory), images and video, "
               "MTP layer"},
     {"key": "flash-next", "flavor": "Qwen3.8 Flash-Next", "kind": "mixture of experts, 512 experts",
      "repo": "nvidia/Qwen3.8-Flash-Next-FP4-Local", "variant": None, "size": 102.3e9,

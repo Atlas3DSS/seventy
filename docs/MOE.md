@@ -1,11 +1,13 @@
 # Mixture-of-experts models
 
-seventy serves two mixture-of-experts models: Qwen3.6-35B-A3B (the architecture
-`Qwen3_5MoeForConditionalGeneration`: 256 experts, 8 per token, 3B active parameters) and Qwen3.8 Flash-Next
-(`Qwen4ExpForConditionalGeneration`: 512 experts, 10 per token). This page gives the checkpoints, what seventy does
-with them, and its limits. The control panel has recommended checkpoints on its **Models** page, starts them with their
-MTP layer as the drafter, and has every option of this page in **Options** on its **Start** page (experts in host
-memory, the expert profile, YaRN).
+seventy serves three mixture-of-experts models: Qwen3.6-35B-A3B (the architecture
+`Qwen3_5MoeForConditionalGeneration`: 256 experts, 8 per token, 3B active parameters), Qwen3.8 Flash-Next
+(`Qwen4ExpForConditionalGeneration`: 512 experts, 10 per token) and Qwen4-35B-A3B
+(`Qwen4MoeForConditionalGeneration`: the Flash-Next architecture with 256 experts, 8 per token, a hidden size of
+2048 and 3B active parameters). This page gives the checkpoints, what seventy does with them, and its limits. The
+control panel has recommended checkpoints on its **Models** page, starts them with their MTP layer as the drafter,
+and has every option of this page in **Options** on its **Start** page (experts in host memory, the expert profile,
+YaRN).
 
 ## The checkpoints
 
@@ -14,6 +16,9 @@ memory, the expert profile, YaRN).
 | Qwen3.8 Flash-Next | `nvidia/Qwen3.8-Flash-Next-FP4-Local` | ModelOpt: routed experts NVFP4 trained with quantization-aware distillation, attention, Gated DeltaNet and shared experts MXFP8, n-gram table NVFP4; 95 GiB with all 512 experts |
 | Qwen3.8 Flash-Next | `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` (IQ3_XXS) | GGUF, all 512 experts |
 | Qwen3.8 Flash-Next Coder | `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF` (IQ1_M) | GGUF, 256 of the 512 experts of each layer |
+| Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B` | BF16; the n-gram table (41 GB) in host memory; on 3 or 4 GPUs of 32 GB |
+| Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B-FP8` | routed experts in block-scaled FP8 (128 x 128 blocks), the n-gram table FP8 in host memory (20.5 GB), the rest BF16; the GPUs keep the experts in FP16, so it needs the GPU memory of the BF16 checkpoint |
+| Qwen4-35B-A3B | `unsloth/Qwen4-35B-A3B-GGUF` (UD-Q4_K_XL) | GGUF with the MTP layer in a separate file; 39.2 GB with the MTP and vision projector files, of which the n-gram table (11.5 GB) is in host memory; on 1 GPU |
 | Qwen3.6-35B-A3B | `nvidia/Qwen3.6-35B-A3B-NVFP4` | ModelOpt mixed precision: routed and shared experts and the output head NVFP4, attention and Gated DeltaNet FP8, the MTP layer BF16; 23.5 GB |
 | Qwen3.6-35B-A3B | `unsloth/Qwen3.6-35B-A3B-MTP-GGUF` (UD-Q4_K_M, UD-Q4_K_XL, MXFP4_MOE) | GGUF with the MTP layer in the file |
 | Qwen3.6-35B-A3B | `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M) | GGUF with the MTP layer in the file; 21.7 GB |
@@ -35,8 +40,9 @@ The empero-ai checkpoints are Qwen3.6-35B-A3B distilled from Qwen3.8, so their r
   prefill, cuBLAS per expert. GGUF experts stay in their blocks (see
   [GGUF checkpoints](ADVANCED.md#gguf-checkpoints)).
 - Checkpoint formats (`seventy/checkpoint.py`): ModelOpt NVFP4 (with CSF-coded block scales), FP8 with one scale per
-  tensor or row (kept as FP8 for the FP8 GEMM), MXFP8 (kept as FP8 with one scale per row, see below), the fused
-  experts of BF16 checkpoints, and GGUF.
+  tensor or row (kept as FP8 for the FP8 GEMM), MXFP8 (kept as FP8 with one scale per row, see below), block-scaled
+  FP8 (`weight_scale_inv`, one scale per block of 128 x 128: FP16 on the GPUs), the fused experts of BF16
+  checkpoints, and GGUF.
 - 1, 2, 3 and 4 GPUs. With 2 KV heads and 3 or 4 GPUs, the GPUs share each KV head (`seventy/split.py`).
 - The KV split (Flash-Next on 4 GPUs): the two GPUs that share a KV head keep half of its tokens each (even and odd
   cache slots), so the KV cache holds about 1.8 times the tokens. Each GPU attends over its half of every query's
@@ -44,11 +50,13 @@ The empero-ai checkpoints are Qwen3.6-35B-A3B distilled from Qwen3.8, so their r
   and merges the two halves (`seventy_ar_attn_merge` in `csrc/allreduce.cu`; without the peer-to-peer all-reduce,
   NCCL). A QSA selection always puts the positions of each parity at entries of the same parity, so each GPU reads
   only its own entries. The pooled indexer keys stay on every GPU. `SEVENTY_KV_SPLIT=0` turns the split off.
-- The MTP drafter (`--draft-model mtp`) for both models (`seventy/model/mtp.py`, and `seventy/model/mtp_exp.py` for
-  Flash-Next's MTP layer, which works on hyper-connection streams).
-- The Qwen4-Exp text model (`seventy/model/qwen4_exp.py`): hyper-connections (`csrc/hyper.cu`), the n-gram
-  embeddings (PLE: `csrc/ple.cu`, hashing, the table rows read from pinned host memory, the convolution and its
-  state), the QSA indexer and sparse attention (`csrc/qsa.cu`), the sigmoid gate of its Gated DeltaNet layers.
+- The MTP drafter (`--draft-model mtp`) for all three models (`seventy/model/mtp.py`, and `seventy/model/mtp_exp.py`
+  for the MTP layer of Flash-Next and Qwen4, which works on hyper-connection streams). Qwen4 drafts 3 tokens per
+  step by default: its fourth draft is accepted too seldom to pay for its verify row.
+- The Qwen4-Exp text model of Flash-Next and Qwen4 (`seventy/model/qwen4_exp.py`): hyper-connections
+  (`csrc/hyper.cu`), the n-gram embeddings (PLE: `csrc/ple.cu`, hashing, the table rows read from pinned host memory
+  in their NVFP4, GGUF, FP8 or BF16 format, the convolution and its state), the QSA indexer and sparse attention
+  (`csrc/qsa.cu`), the sigmoid gate of its Gated DeltaNet layers.
   - QSA: the indexer queries and raw keys come from one product and one kernel; a block of 4 tokens gets its pooled
     key when it completes. The raw keys are not kept per token: the step's own and a ring of the last 32 per sequence
     and layer give the pooled keys (a block that rejected drafts completed is pooled again from the right keys).
@@ -69,8 +77,9 @@ The empero-ai checkpoints are Qwen3.6-35B-A3B distilled from Qwen3.8, so their r
 
   YaRN applies to every request, short ones too.
 
-- GGUF checkpoints of Flash-Next (llama.cpp's `qwen4exp`, for example `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`
-  and its expert-pruned Coder release with 256 of the 512 experts of each layer): see
+- GGUF checkpoints of Flash-Next and Qwen4 (llama.cpp's `qwen4exp`, for example
+  `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`, its expert-pruned Coder release with 256 of the 512 experts of each
+  layer, and `unsloth/Qwen4-35B-A3B-GGUF`): see
   [GGUF checkpoints](ADVANCED.md#gguf-checkpoints) for the formats, what stays in GGUF blocks and the folder. The
   PLE n-gram table stays in its blocks in pinned host memory (`seventy_gguf_gather`). The loader undoes llama.cpp's
   converter: norm weights stored as 1 + w, A_log as -exp(A_log), the Gated DeltaNet value heads in tile-major order,
@@ -125,6 +134,70 @@ The empero-ai checkpoints are Qwen3.6-35B-A3B distilled from Qwen3.8, so their r
 
   You can run each download again: `hf download` skips the files that it has. At each start, the engine reads all
   of the GGUF files (about 80 GB); when they are in the page cache, loading takes about 2 minutes.
+
+## Qwen4-35B-A3B
+
+The control panel has unsloth's UD-Q4_K_XL GGUF in **Recommended models**: one GPU of 32 GB and 12 GB of free host
+memory. The BF16 and FP8 checkpoints need 3 or 4 GPUs of 32 GB (72.7 GB of weights on the GPUs; their n-gram table
+stays in host memory).
+
+To start the FP8 checkpoint on 4 GPUs with the MTP drafter:
+
+```bash
+seventy engine --model Qwen/Qwen4-35B-A3B-FP8 --gpus 0,1,2,3 --draft-model mtp
+```
+
+The BF16 checkpoint on 4 GPUs with the MTP drafter:
+
+```bash
+seventy engine --model Qwen/Qwen4-35B-A3B --gpus 0,1,2,3 --draft-model mtp
+```
+
+Without the panel, make the folder of the GGUF model (`./qwen4-gguf/UD-Q4_K_XL`, 39.2 GB):
+
+1. Download the UD-Q4_K_XL files (36.2 GB). They go into the `UD-Q4_K_XL` folder of the repository:
+
+   ```bash
+   hf download unsloth/Qwen4-35B-A3B-GGUF --include "UD-Q4_K_XL/*" --local-dir ./qwen4-gguf
+   ```
+
+2. Download the vision projector file (0.9 GB) and the MTP file (2.0 GB) into the same folder (the MTP file goes into
+   its `MTP` subfolder, where seventy also looks for it):
+
+   ```bash
+   hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf \
+     --local-dir ./qwen4-gguf/UD-Q4_K_XL
+   ```
+
+3. Download the configuration, the chat encoding, the tokenizer and the image settings of the Hugging Face model
+   into the same folder:
+
+   ```bash
+   hf download Qwen/Qwen4-35B-A3B config.json generation_config.json encoding_qwen4.py \
+     tokenizer-compat/tokenizer.json tokenizer-compat/tokenizer_config.json preprocessor_config.json \
+     video_preprocessor_config.json --local-dir ./qwen4-gguf/UD-Q4_K_XL
+   ```
+
+4. Start the engine on one GPU with the MTP drafter:
+
+   ```bash
+   seventy engine --model ./qwen4-gguf/UD-Q4_K_XL --gpus 0 --draft-model mtp
+   ```
+
+You can run each download again: `hf download` skips the files that it has.
+
+Speed on the test machine with the MTP drafter (3 drafts per step), 2,000 tokens of context, 256 tokens per
+request, thinking off, greedy decoding; tokens per second of all streams, the mean of two runs:
+
+| Checkpoint | GPUs | 1 stream | 4 streams | 8 streams |
+|---|---|---:|---:|---:|
+| UD-Q4_K_XL GGUF | 1 (300 W) | 162 | 415 | 557 |
+| FP8 | 4 (250 W) | 155 | 369 | 498 |
+| BF16 | 4 (250 W) | 156 | 376 | 496 |
+
+The prompt attention of Qwen4 is sparse (each query attends to 2,048 selected positions), so long prompts read at
+an almost constant speed: on one GPU (300 W) with the GGUF model, 8,000 tokens at about 4,800 tokens/s and 200,000
+tokens at about 4,300 tokens/s.
 
 ## Experts in host memory
 

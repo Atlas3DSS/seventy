@@ -212,11 +212,18 @@ def vision_file(path: str | Path) -> Path | None:
     return found[0] if found else None
 
 
+def folder_files(path: str | Path) -> list[Path]:
+    """The GGUF files of a GGUF folder: its own, then those of its MTP subfolder (where unsloth's repositories keep
+    the MTP file)."""
+    p = Path(path)
+    return sorted(p.glob("*.gguf")) + sorted(p.glob("MTP/*.gguf"))
+
+
 def model_files(path: str | Path) -> tuple[list[Path], list[Path]]:
     """(the model's GGUF files, the MTP files) in a GGUF folder (or a single GGUF file), the first file of a split
-    model first. An MTP file is a single file with llama.cpp's nextn layer and few tensors. Vision projector files
-    (vision_file) are neither."""
-    files = ([f for f in sorted(Path(path).glob("*.gguf")) if not f.name.startswith("mmproj")]
+    model first (folder_files). An MTP file is a single file with llama.cpp's nextn layer and few tensors. Vision
+    projector files (vision_file) are neither."""
+    files = ([f for f in folder_files(path) if not f.name.startswith("mmproj")]
              if Path(path).is_dir() else [Path(path)])
     heads = {f: header(f) for f in files}
     mtp = [f for f, g in heads.items() if int(g.metadata.get(f"{g.metadata.get('general.architecture')}"

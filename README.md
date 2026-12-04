@@ -1,8 +1,8 @@
 # seventy
 
 seventy is an inference engine for Qwen models on NVIDIA V100 (sm_70) GPUs: the dense Qwen3.8-27B, the
-Qwen3.6-35B-A3B mixture of experts and Qwen3.8 Flash-Next. It serves an OpenAI-compatible API and has a control panel
-in the browser.
+Qwen3.6-35B-A3B and Qwen4-35B-A3B mixtures of experts, and Qwen3.8 Flash-Next. It serves an OpenAI-compatible API and
+has a control panel in the browser.
 
 **Status:** version 1.7.1. The tests ran on 4 Tesla V100-SXM2-32GB GPUs with NVLink. The release notes give the other
 systems that the release was tested on.
@@ -12,15 +12,19 @@ systems that the release was tested on.
 
 ## Models
 
-seventy serves three Qwen architectures:
+seventy serves four Qwen architectures:
 
 - `Qwen3_5ForConditionalGeneration`: Qwen3.8-27B and smaller dense models such as Qwen3.5-2B to 9B (text, images and
   videos).
 - `Qwen3_5MoeForConditionalGeneration`: Qwen3.6-35B-A3B, a mixture of experts with 3B active parameters.
 - `Qwen4ExpForConditionalGeneration`: Qwen3.8 Flash-Next, a mixture of experts with 512 experts per layer (text,
   images and videos).
+- `Qwen4MoeForConditionalGeneration`: Qwen4-35B-A3B, the same architecture as Flash-Next with 256 experts per layer
+  and 3B active parameters (text, images and videos). Its chat encoding is Qwen's own (`encoding_qwen4.py` in the
+  model folder), not a Jinja template: text in a message never becomes a control token.
 
-It reads NVFP4 weights (compressed-tensors and ModelOpt), FP8 weights (ModelOpt), BF16 and FP16 weights, and the GGUF
+It reads NVFP4 weights (compressed-tensors and ModelOpt), FP8 weights (ModelOpt, and the block-scaled FP8 of
+Hugging Face checkpoints, kept in FP16 on the GPUs), BF16 and FP16 weights, and the GGUF
 files of llama.cpp in 21 block formats ([GGUF checkpoints](docs/ADVANCED.md#gguf-checkpoints)). A DFlash2 drafter, or
 the MTP layer of the model, makes decoding faster (speculative decoding). [docs/MOE.md](docs/MOE.md) describes the
 mixture-of-experts models, with expert offload to host memory. A loop adapter runs the middle layers of Qwen3.8-27B,
@@ -47,6 +51,9 @@ any Hugging Face repository before you download it.
 | `incoai/Qwen3.6-35B-A3B-DFlash2` | drafter for the model above |
 | `unsloth/Qwen3.6-35B-A3B-MTP-GGUF` (UD-Q4_K_M, UD-Q4_K_XL, MXFP4_MOE) | GGUF files of Qwen3.6-35B-A3B with their MTP layer as the drafter, and its vision projector |
 | `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M) | Qwen3.6-35B-A3B distilled from Qwen3.8 (the repository name says 3.8 for that reason): mixture of experts, 1 to 4 GPUs, with its MTP layer as the drafter |
+| `Qwen/Qwen4-35B-A3B` | mixture of experts (text, images, videos), BF16, 3 or 4 GPUs, with its MTP layer as the drafter |
+| `Qwen/Qwen4-35B-A3B-FP8` | the same model with block-scaled FP8 experts, 3 or 4 GPUs (the GPUs keep the experts in FP16), with its MTP layer as the drafter |
+| `unsloth/Qwen4-35B-A3B-GGUF` (UD-Q4_K_XL) | GGUF files of Qwen4-35B-A3B, 1 to 4 GPUs, with the MTP file of the repository as the drafter, and its vision projector |
 | `nvidia/Qwen3.8-Flash-Next-FP4-Local` | mixture of experts (text, images, videos), 4 GPUs, or 3 GPUs with `--expert-offload 0.25`, with its MTP layer as the drafter |
 | `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` (IQ3_XXS) | GGUF files of Flash-Next, 3 or 4 GPUs, with the MTP layer of `ggml-org/Qwen3.8-Flash-Next-GGUF` as the drafter |
 | `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF` (IQ1_M) | GGUF files of Flash-Next with 256 of the 512 experts of each layer, 1 to 4 GPUs (1 GPU: 1 or 2 streams, `--prefill-budget 2048`, `--expert-offload 0.1` and `--max-image-pixels 4194304`, or `--no-vision` and `--expert-offload 0.05`), with the MTP layer of `ggml-org/Qwen3.8-Flash-Next-GGUF` as the drafter |
@@ -299,9 +306,10 @@ In the panel:
 
 1. Open **Models**. Under **Recommended models**, select **Download** next to a model. The list gives what each one
    needs: Qwen3.8-27B runs on one 32 GB GPU (or two 16 GB GPUs), Qwen3.6-35B-A3B on one 32 GB GPU (or two 16 GB GPUs
-   without the vision tower, or with 2 streams), Qwen3.8 Flash-Next on four 32 GB
-   GPUs (its Coder release on one). The download gets every file that the model needs, and the list shows **installed, ready to use** when it is
-   done. To use the DFlash2 drafter with the 27B model, also select **Download** next to it.
+   without the vision tower, or with 2 streams), Qwen4-35B-A3B on one 32 GB GPU with 12 GB of free host memory,
+   Qwen3.8 Flash-Next on four 32 GB GPUs (its Coder release on one). The download gets every file that the model
+   needs, and the list shows **installed, ready to use** when it is done. To use the DFlash2 drafter with the 27B
+   model, also select **Download** next to it.
 2. Open **Start**, select the model and the GPUs, review the memory plan, and select **Start engine**.
 
 The drafter is optional. With the 27B model, the Start page selects the DFlash2 drafter when it is on the machine.
@@ -387,6 +395,7 @@ that uses it.
 | [flash-linear-attention](https://github.com/fla-org/flash-linear-attention) | The split of the chunked gated delta rule into a sequential state recurrence and parallel chunk outputs (`csrc/gdn_chunk.cu`) | MIT |
 | [ggml](https://github.com/ggml-org/llama.cpp) (llama.cpp) | The GGUF file format, its block formats, their dequantization and the i-quant lookup tables (`seventy/gguf.py`, `seventy/gguf_tables.py`, `csrc/gguf.cu`, `csrc/gguf_tables.cuh`); the block definitions and the int8 dot products of its CUDA backend, copied with their license (`csrc/ggml/`), and the method of its `mul_mat_vec_q` kernel and its Q8_1 activations (`csrc/gguf_mmvq.cu`); the 16-entry table lookup of its `get_int_from_table_16` for 4-bit values (`csrc/gguf_gemv.cu`) | MIT |
 | [Looped-Qwen3.8](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) ([loopedqwen](https://github.com/jasontitus/loopedqwen), [loopedqwen-next](https://github.com/jasontitus/loopedqwen-next)) | The format of its loop adapters and the forward pass of their passes: the entry, the mixers, the low-rank terms of each pass and LoopCD-Hidden; for Qwen4-Exp models the norms of each hyper-connection stream and the router's low-rank term (`seventy/model/loop.py`) | MIT |
+| [Qwen4](https://huggingface.co/Qwen/Qwen4-35B-A3B) | The chat encoding of Qwen4 models, ported from `encoding_qwen4.py` of the model repository: messages, tools and reasoning as protocol and data segments (`seventy/api/qwen4_chat.py`) | Apache-2.0 |
 | [Strata](https://github.com/Niko1221/Strata) | The draft vocabulary of MTP drafting (`seventy/data/draft_vocab_qwen3.bin`, with Strata's license in `seventy/data/LICENSE.strata`); the Q2_0 quantization of the MTP layer's experts (`seventy/model/moe.py`); the warp sum of 8 values and the staged first product of hyper-connections (`csrc/hyper.cu`); the fused gate, up and SwiGLU of the int8 expert kernel (`csrc/gguf_mmvq.cu`) | MIT |
 
 ## License

@@ -302,10 +302,12 @@ def test_dense_weights_stay_in_blocks(tmp_path):
     assert ckpt.gguf_part(p + "linear_attn.in_proj_qkv", cols=(0, 48)) is None
 
 
-def test_checkpoint_reads_a_separate_mtp_file(tmp_path):
-    """A separate MTP file (llama.cpp's nextn layer as the last block) in the folder gives the mtp.* tensors: eh_proj
-    as fc_embedding and fc_hidden, the first hyper-connection products as their mix and injection rows, the norms
-    without the + 1, the experts as GGUF blocks. has_mtp sees it; the main file is still the model."""
+@pytest.mark.parametrize("where", ["", "MTP/"])
+def test_checkpoint_reads_a_separate_mtp_file(tmp_path, where):
+    """A separate MTP file (llama.cpp's nextn layer as the last block) in the folder, or in its MTP subfolder as in
+    unsloth's repositories, gives the mtp.* tensors: eh_proj as fc_embedding and fc_hidden, the first hyper-connection
+    products as their mix and injection rows, the norms without the + 1, the experts as GGUF blocks. has_mtp sees it;
+    the main file is still the model."""
     from seventy.config import has_mtp
 
     rng = np.random.default_rng(2)
@@ -325,9 +327,10 @@ def test_checkpoint_reads_a_separate_mtp_file(tmp_path):
     tensors = [(f"blk.1.{k}", tuple(reversed(v.shape)), t, v.tobytes()) for k, (v, t) in raw.items()]
     tensors.append(("blk.1.ffn_gate_exps.weight", (32, h, 3), "Q8_0", experts.tobytes()))
     tensors.append(("output.weight", (h, 4), "F32", np.zeros((4, h), np.float32).tobytes()))
-    _write_meta(tmp_path / "mtp-m.gguf", {"general.architecture": "qwen4exp", "qwen4exp.block_count": 2,
-                                          "qwen4exp.nextn_predict_layers": 1, "qwen4exp.embedding_length": h,
-                                          "qwen4exp.hyper_connection.low_rank": rank}, tensors)
+    (tmp_path / where).mkdir(exist_ok=True)
+    _write_meta(tmp_path / f"{where}mtp-m.gguf", {"general.architecture": "qwen4exp", "qwen4exp.block_count": 2,
+                                                  "qwen4exp.nextn_predict_layers": 1, "qwen4exp.embedding_length": h,
+                                                  "qwen4exp.hyper_connection.low_rank": rank}, tensors)
     assert has_mtp(tmp_path)
     ckpt = gguf.GGUFCheckpoint(tmp_path)
     assert "model.language_model.layers.0.linear_attn.norm.weight" in ckpt.names()
