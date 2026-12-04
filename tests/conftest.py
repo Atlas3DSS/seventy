@@ -145,22 +145,6 @@ def loop_adapter_path() -> Path:
 
 
 MOE_LOOP_REPO = "SV212/Qwen3.6-35B-A3B-Looped"
-MOE_LOOP_MODEL_REPO = "nvidia/Qwen3.6-35B-A3B-NVFP4"
-
-
-@pytest.fixture(scope="session")
-def moe_loop_model_path() -> Path:
-    """The model of the 35B-A3B's loop adapter (Qwen3.6-35B-A3B): SEVENTY_TEST_MOE_LOOP_MODEL, else
-    MOE_LOOP_MODEL_REPO in the Hugging Face cache (complete)."""
-    path = os.environ.get("SEVENTY_TEST_MOE_LOOP_MODEL")
-    if path:
-        return Path(path)
-    try:
-        from huggingface_hub import snapshot_download
-
-        return Path(snapshot_download(MOE_LOOP_MODEL_REPO, local_files_only=True))
-    except Exception:
-        pytest.skip(f"Qwen3.6-35B-A3B not found (set SEVENTY_TEST_MOE_LOOP_MODEL or download {MOE_LOOP_MODEL_REPO})")
 
 
 QWEN4_REPOS = ("Qwen/Qwen4-35B-A3B-FP8", "Qwen/Qwen4-35B-A3B")
