@@ -213,7 +213,7 @@ Mixture of experts `RadixArk/Qwen4-35B-A3B-NVFP4`, with the DFlash2 drafter `Rad
 
 Mixture of experts `nvidia/Qwen3.8-Flash-Next-FP4-Local`, with its MTP layer as the drafter.
 
-**All experts on the GPUs.** The KV cache holds 1.92M tokens. 8 streams at 256,000 tokens of context need 2.05M
+**All experts on the GPUs.** The KV cache holds 1.96M tokens. 8 streams at 256,000 tokens of context need 2.05M
 tokens, so that cell is not measured.
 
 <picture>
@@ -252,7 +252,7 @@ tokens, so that cell is not measured.
 | 100,000 | 6,695 | 14.9 s |
 | 256,000 | 5,328 | 48.0 s |
 
-**25 % of the experts in host memory** (`--expert-offload 0.25`). The KV cache holds 2.89M tokens, so 8 streams at
+**25 % of the experts in host memory** (`--expert-offload 0.25`). The KV cache holds 2.93M tokens, so 8 streams at
 256,000 tokens of context fit. A step that needs an expert from host memory copies it over PCIe: with more streams, a
 step needs more experts, so the cost grows with the number of streams.
 
