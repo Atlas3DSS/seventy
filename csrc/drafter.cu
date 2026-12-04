@@ -172,7 +172,7 @@ __global__ void __launch_bounds__(kAttnThreads) drafter_attention_kernel(float *
                                                                          const int64_t *slots, const int64_t *starts,
                                                                          int heads, int kv_heads, int block,
                                                                          int window, int ring, int splits,
-                                                                         float scale) {
+                                                                         float scale, int kv_div) {
   __shared__ __align__(32) half qs[kRows * kLd];
   __shared__ __align__(32) half ks[kKeys * kLd];
   __shared__ __align__(32) half vs[kKeys * kLd];
@@ -180,7 +180,8 @@ __global__ void __launch_bounds__(kAttnThreads) drafter_attention_kernel(float *
   half *ps = ks;
 
   const int s = blockIdx.x, g = blockIdx.y, b = blockIdx.z;
-  const int rep = heads / kv_heads;
+  const int groups = gridDim.y;
+  const int rep = heads / groups;
   const int rows = block * rep;
   const int64_t start = starts[b];
   const int64_t end = start + block;
@@ -188,7 +189,7 @@ __global__ void __launch_bounds__(kAttnThreads) drafter_attention_kernel(float *
   const int64_t kb = k0 + static_cast<int64_t>(s) * kKeys;
   const int n = end - kb < kKeys ? static_cast<int>(end - kb) : kKeys;
   const int64_t entries = static_cast<int64_t>(gridDim.z) * gridDim.y * gridDim.x * kRows;
-  const int64_t out_base = ((static_cast<int64_t>(b) * kv_heads + g) * splits + s) * kRows;
+  const int64_t out_base = ((static_cast<int64_t>(b) * groups + g) * splits + s) * kRows;
   float *ws_m = ws_ml, *ws_l = ws_ml + entries;
   const int tid = threadIdx.x;
   if (n <= 0) {
@@ -221,7 +222,7 @@ __global__ void __launch_bounds__(kAttnThreads) drafter_attention_kernel(float *
     kv[i] = vv[i] = make_uint4(0, 0, 0, 0);
     if (j < n) {
       const int idx = base_mod + j < ring ? base_mod + j : base_mod + j - ring;
-      const int64_t off = ((slot * ring + idx) * kv_heads + g) * kD + c;
+      const int64_t off = ((slot * ring + idx) * kv_heads + g / kv_div) * kD + c;
       kv[i] = *reinterpret_cast<const uint4 *>(k_ring + off);
       vv[i] = *reinterpret_cast<const uint4 *>(v_ring + off);
     }
@@ -441,6 +442,16 @@ SEVENTY_API int seventy_drafter_qk(void *q_out, void *k_ring, void *v_ring, cons
   return launch_status();
 }
 
+/* The query groups of the block attention: the KV heads, each cut into 2, 4 ... groups of its query heads until a
+   group's rows (block x query heads of the group) fit in kRows; 0 when they do not. Each group reads its KV head. */
+SEVENTY_API int seventy_drafter_attention_groups(int heads, int kv_heads, int block) {
+  using namespace seventy;
+  if (kv_heads <= 0 || block <= 0 || heads % kv_heads) return 0;
+  int groups = kv_heads;
+  while (block * (heads / groups) > kRows && heads % (groups * 2) == 0) groups *= 2;
+  return block * (heads / groups) <= kRows ? groups : 0;
+}
+
 SEVENTY_API int seventy_drafter_attention_splits(int seqs, int kv_heads, int block, int window) {
   using namespace seventy;
   return (window + block - 1 + kKeys - 1) / kKeys;
@@ -457,23 +468,24 @@ SEVENTY_API int seventy_drafter_attention(void *out, const void *q, const void *
                                           void *workspace, int64_t workspace_bytes, cudaStream_t stream) {
   using namespace seventy;
   if (out == nullptr || q == nullptr || k_ring == nullptr || v_ring == nullptr || slots == nullptr ||
-      starts == nullptr || head_dim != kD || seqs < 0 || kv_heads <= 0 || heads % kv_heads ||
-      block * (heads / kv_heads) > kRows || window + block > ring)
+      starts == nullptr || head_dim != kD || seqs < 0 || window + block > ring)
     return SEVENTY_ERR_INVALID_ARGUMENT;
+  const int groups = seventy_drafter_attention_groups(heads, kv_heads, block);
+  if (groups == 0) return SEVENTY_ERR_INVALID_ARGUMENT;
   if (seqs == 0) return SEVENTY_OK;
-  const int splits = seventy_drafter_attention_splits(seqs, kv_heads, block, window);
-  if (workspace == nullptr || workspace_bytes < seventy_drafter_attention_workspace(seqs, kv_heads, splits))
+  const int splits = seventy_drafter_attention_splits(seqs, groups, block, window);
+  if (workspace == nullptr || workspace_bytes < seventy_drafter_attention_workspace(seqs, groups, splits))
     return SEVENTY_ERR_INVALID_ARGUMENT;
   if (!aligned(q, 16) || !aligned(k_ring, 16) || !aligned(v_ring, 16)) return SEVENTY_ERR_MISALIGNED;
   auto *ws_o = static_cast<float *>(workspace);
-  const int64_t entries = static_cast<int64_t>(seqs) * kv_heads * splits * kRows;
+  const int64_t entries = static_cast<int64_t>(seqs) * groups * splits * kRows;
   float *ws_ml = ws_o + entries * kD;
-  drafter_attention_kernel<<<dim3(splits, kv_heads, seqs), kAttnThreads, 0, stream>>>(
+  drafter_attention_kernel<<<dim3(splits, groups, seqs), kAttnThreads, 0, stream>>>(
       ws_o, ws_ml, static_cast<const half *>(q), static_cast<const half *>(k_ring), static_cast<const half *>(v_ring),
-      slots, starts, heads, kv_heads, block, window, ring, splits, scale);
-  const int rows = block * (heads / kv_heads);
-  drafter_combine_kernel<<<dim3(rows, kv_heads, seqs), kD, 0, stream>>>(static_cast<half *>(out), ws_o, ws_ml, heads,
-                                                                       kv_heads, block, splits, entries);
+      slots, starts, heads, kv_heads, block, window, ring, splits, scale, groups / kv_heads);
+  const int rows = block * (heads / groups);
+  drafter_combine_kernel<<<dim3(rows, groups, seqs), kD, 0, stream>>>(static_cast<half *>(out), ws_o, ws_ml, heads,
+                                                                     groups, block, splits, entries);
   return launch_status();
 }
 

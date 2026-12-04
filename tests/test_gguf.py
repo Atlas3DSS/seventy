@@ -444,3 +444,31 @@ def test_gather_of_plain_rows(kind):
     out = kernels.gguf_gather(ids.cuda(), 1, 1 + heads, raw.cuda(), 10, dim, kind)
     want = values[ids[:, 1 : 1 + heads] - 10].reshape(5, heads * dim)
     torch.testing.assert_close(out.float().cpu(), want.half().float(), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("rows", [1, 5, 40])
+def test_dense_weights_as_q8_0_blocks(tmp_path, monkeypatch, rows):
+    """With DENSE_Q8 (--dense-q8), a dense BF16 projection loads as Q8_0 blocks (d = max |w| / 127 per 32 values,
+    FP16): its products equal those of the dequantized blocks (decode rows on the Q8_0 kernel, prefill rows through
+    the dequantized weight), within 2 % of the original weight's."""
+    from safetensors.torch import save_file
+
+    from seventy.checkpoint import Checkpoint
+    from seventy.model import layers
+
+    g = torch.Generator().manual_seed(rows)
+    w = (torch.randn(96, 256, generator=g) * 0.05).bfloat16()
+    save_file({"p.weight": w}, str(tmp_path / "model.safetensors"))
+    monkeypatch.setattr(layers, "DENSE_Q8", True)
+    with Checkpoint(tmp_path) as ckpt:
+        lin = layers.Linear(ckpt, [layers.Source("p")], torch.float16, "cuda")
+    assert lin.dense is None and lin.gguf[0][1] == "Q8_0T"
+    blocks = w.float().view(96, 8, 32)
+    d = (blocks.abs().amax(-1, keepdim=True) / 127).half().float()
+    q = (blocks / (blocks.abs().amax(-1, keepdim=True) / 127)).round().clamp(-127, 127)
+    wq = (q * d).view(96, 256)
+    x = torch.randn(rows, 256, generator=g).half()
+    got = lin(x.cuda()).float().cpu()
+    torch.testing.assert_close(got, x.float() @ wq.T, rtol=2e-3, atol=2e-3)
+    want = x.float() @ w.float().T
+    assert (got - want).norm() / want.norm() < 0.02

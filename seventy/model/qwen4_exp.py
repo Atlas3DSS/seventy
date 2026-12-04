@@ -766,8 +766,10 @@ class Qwen4ExpTextModel(Qwen35TextModel):
             self.lm_head = to_device(_to_dtype(ckpt.linear_part("lm_head", rows=(v0, v1)), dtype), device)
         if self.lm_head is not None and self.device.type == "cuda" and dtype == torch.float16:
             from ..ops.kernels import DenseWeight
+            from .layers import DENSE_Q8
 
-            self.lm_head_packed = DenseWeight(self.lm_head)
+            q8 = Linear.dense_q8(self.lm_head) if DENSE_Q8 else None
+            self.lm_head_packed = q8 if q8 is not None else DenseWeight(self.lm_head)
             self.lm_head = None
             torch.cuda.empty_cache()
 
@@ -827,10 +829,14 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         ple_stash = [] if stash is not None else None
         run = (step, cache, rope, slots, stash, ple_stash)
         if self.loop is None:
+            last = len(self.layers) - 1
+            self._tap_into = captured
+            self._tap_layers = {i for i in capture if 0 <= i < last} if self.tap else ()
             for i in range(len(self.layers)):
                 h = self._exp_layer(i, i, h, *run)
-                if i in capture:
+                if i in capture and i not in self._tap_layers:
                     captured[i] = h.clone()
+            self._tap_layers = ()
         else:
             h = self._looped(h, run, capture, captured)
         if ple_stash:
@@ -841,9 +847,25 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         x = x.to(self.dtype)
         if FINAL in capture:
             captured[FINAL] = x
+        self._taps(captured)
         if top:
             return self.head_top(x[step.logit_rows], top), captured
         return self.logits(x[step.logit_rows], host=step.all_logits), captured
+
+    tap = False
+    _tap_layers = ()
+
+    def _taps(self, captured: dict) -> None:
+        """With tap (the features of a DFlash2 drafter, hidden_size values per layer, as RadixArk's drafters for
+        Qwen4 read them): layer i gives the mixed input of the attention of layer i + 1 (its attn_hc read of the
+        streams after layer i; the final mix after the last layer). The plain forward takes it from layer i + 1;
+        here the streams captured by the other paths become it."""
+        if not self.tap:
+            return
+        for i in [k for k in captured if k >= 0 and captured[k].shape[-1] != self.cfg.hidden_size]:
+            h = captured[i]
+            v, _ = self.layers[i + 1].attn_hc(h) if i + 1 < len(self.layers) else self.mixer(h)
+            captured[i] = v.to(self.dtype)
 
     def _exp_layer(self, i: int, ci: int, h: torch.Tensor, step: StepInput, cache: ModelCache, rope, slots, stash,
                    ple_stash) -> torch.Tensor:
@@ -854,6 +876,8 @@ class Qwen4ExpTextModel(Qwen35TextModel):
             h = h + layer.ple(h, step, cache, e.ple_layers.index(i), self.par, ple_stash)
         x, inject = layer.attn_hc(h)
         xin = x.to(self.dtype)
+        if i - 1 in self._tap_layers:
+            self._tap_into[i - 1] = xin
         if layer.kind == "full_attention":
             y = layer.mixer(xin, step, cache, ci, rope, slots, self)
         elif stash is not None:
@@ -940,11 +964,14 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         h = torch.zeros(share, e.hc_count * x0.shape[1], dtype=torch.float32, device=x0.device)
         h[: r1 - r0] = x0[r0:r1].repeat(1, e.hc_count)
         captured = {}
+        taps = {i for i in capture if 0 <= i < len(self.layers) - 1} if self.tap else set()
         for i, layer in enumerate(self.layers):
             if layer.ple is not None:
                 h = h + layer.ple._gpu_call(h, step, cache, e.ple_layers.index(i), self.par, shard=(r0, r1, gather))
             x, inject = layer.attn_hc(h)
             xin = gather(x.to(self.dtype))
+            if i - 1 in taps:
+                captured[i - 1] = xin
             if layer.kind == "full_attention":
                 y = layer.mixer(xin, step, cache, i, rope, slots, self)
             else:
@@ -952,7 +979,7 @@ class Qwen4ExpTextModel(Qwen35TextModel):
             h = self._inject(h, scatter(y), inject)
             x, inject = layer.mlp_hc(h)
             h = self._inject(h, scatter(layer.mlp(gather(x.to(self.dtype)))), inject)
-            if i in capture:
+            if i in capture and i not in taps:
                 captured[i] = gather(h)
         if STREAMS in capture:
             captured[STREAMS] = gather(h)
@@ -960,6 +987,7 @@ class Qwen4ExpTextModel(Qwen35TextModel):
         x = gather(x.to(self.dtype))
         if FINAL in capture:
             captured[FINAL] = x
+        self._taps(captured)
         if top:
             return self.head_top(x[step.logit_rows], top), captured
         return self.logits(x[step.logit_rows], host=step.all_logits), captured

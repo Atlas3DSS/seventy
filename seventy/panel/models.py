@@ -20,8 +20,8 @@ from pathlib import Path
 from ..api.qwen4_chat import tokenizer_path
 from ..config import (UnsupportedModel, has_mtp, is_gguf_folder, kernel_problems, load_config, mtp_tokens_default,
                       names_have_mtp, parse_config)
-from ..memory import (HOST_TABLE, can_offload, checkpoint_bytes, fp8_growth_of, index_files, plan, prefix_entries,
-                      split_problems, tied_head_bytes, vision_bytes)
+from ..memory import (HOST_TABLE, can_offload, checkpoint_bytes, drafter_base, drafter_for_exp, fp8_growth_of,
+                      index_files, plan, prefix_entries, split_problems, tied_head_bytes, vision_bytes)
 
 
 def hub_cache() -> Path:
@@ -66,17 +66,20 @@ def fits(cfg, size: int, gpu_bytes: int, gpu_count: int) -> list[int]:
 
 
 def classify(raw: dict, where: str, name: str, size: int, tokenizer: bool, mtp: bool | None = None,
-             generation: dict | None = None, gpu_bytes: int = 0, gpu_count: int = 0) -> ModelInfo:
+             generation: dict | None = None, gpu_bytes: int = 0, gpu_count: int = 0,
+             base: str | None = None) -> ModelInfo:
     """Whether seventy can serve a checkpoint, from its config.json and facts about its files: the size of its
     safetensors files, whether it has tokenizer.json, and whether it holds an MTP layer (None: not known). The same
     rules for a folder on this machine and for a repository on the Hub before its download. With gpu_bytes and
     gpu_count (the smallest GPU and the number of GPUs of this machine), details["fits"] lists the GPU counts whose
-    memory holds the weights."""
+    memory holds the weights. base: the base model of a drafter's model card (memory.drafter_base); details["exp"]
+    tells whether the drafter is for a Qwen4-Exp model (None: not known)."""
     if "DFlash2DraftModel" in (raw.get("architectures") or []):
         d = raw.get("dflash_config") or {}
         return ModelInfo(where, name, "drafter", size > 0, size, [] if size else ["no safetensors files"],
                          {"block_size": d.get("block_size"), "target_layers": d.get("target_layer_ids"),
-                          "layers": raw.get("num_hidden_layers"), "hidden": raw.get("hidden_size")})
+                          "layers": raw.get("num_hidden_layers"), "hidden": raw.get("hidden_size"), "base": base,
+                          "exp": drafter_for_exp(base)})
     try:
         cfg = parse_config(raw, generation=generation)
     except UnsupportedModel as e:
@@ -93,7 +96,6 @@ def classify(raw: dict, where: str, name: str, size: int, tokenizer: bool, mtp: 
         "max_context": t.max_context, "kv_heads": t.num_kv_heads, "mtp": mtp, "moe": t.is_moe,
         "experts": t.num_experts if t.is_moe else 0,
         "mtp_tokens": mtp_tokens_default(cfg.architecture),
-        "dflash2": cfg.text.exp is None,
         "streams": cfg.text.exp.hc_count if cfg.text.exp is not None else 1,
         "gpu_counts": [n for n in GPU_COUNTS if not split_problems(cfg, n)],
         "fits": fits(cfg, size, gpu_bytes, gpu_count) if gpu_bytes and size else None,
@@ -116,7 +118,8 @@ def check(path: str | Path) -> ModelInfo:
     gguf = is_gguf_folder(p)
     if gguf:
         raw = {k: v for k, v in raw.items() if k != "quantization_config"}
-    info = classify(raw, str(p), name, checkpoint_bytes(p), tokenizer_path(p).is_file(), has_mtp(p), generation)
+    info = classify(raw, str(p), name, checkpoint_bytes(p), tokenizer_path(p).is_file(), has_mtp(p), generation,
+                    base=drafter_base(p))
     if gguf and info.details:
         from ..gguf import vision_file
 
@@ -226,7 +229,10 @@ def check_remote(repo: str, revision: str | None = None, endpoint: str | None = 
             n = int.from_bytes(f.read(8), "little")
             mtp = names_have_mtp(json.loads(f.read(n))) if 0 < n < 1 << 28 else None
     tokenizer = "tokenizer.json" in files or "tokenizer-compat/tokenizer.json" in files
-    return classify(raw, repo, repo, size, tokenizer, mtp, gpu_bytes=gpu_bytes, gpu_count=gpu_count)
+    card = getattr(info, "card_data", None)
+    bases = getattr(card, "base_model", None) if card is not None else None
+    base = bases if isinstance(bases, str) else (list(bases)[0] if bases else None)
+    return classify(raw, repo, repo, size, tokenizer, mtp, gpu_bytes=gpu_bytes, gpu_count=gpu_count, base=base)
 
 
 def _remote_gpu_bytes(fs, base: str, files: dict, shards: set[str]) -> int:
@@ -419,6 +425,10 @@ RECOMMENDED_DRAFTERS = (
      "repo": "incoai/Qwen3.6-35B-A3B-DFlash2", "variant": None, "size": 1.1e9,
      "needs": "its 1.1 GB of weights are split over the GPUs",
      "about": "drafts a block of tokens at a time; on 4 GPUs about as fast as the MTP layer of the model"},
+    {"key": "dflash2-qwen4-35b-a3b", "flavor": "DFlash2 drafter", "kind": "for Qwen4-35B-A3B",
+     "repo": "RadixArk/Qwen4-35B-A3B-Dflash2", "variant": None, "size": 0.79e9,
+     "needs": "its 0.8 GB of weights are split over the GPUs",
+     "about": "drafts a block of 8 tokens at a time; faster than the MTP layer of the model"},
 )
 
 

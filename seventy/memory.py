@@ -143,18 +143,51 @@ class DrafterShape:
         )
 
 
+EXP_BASES = ("qwen4", "flash-next")
+"""Name parts of the base models of drafters for Qwen4-Exp models (their features come from Qwen4ExpTextModel.tap)."""
+
+
+def drafter_base(path: str | Path) -> str | None:
+    """The first base_model of a drafter's model card (the front matter of its README.md), or None."""
+    try:
+        lines = (Path(path) / "README.md").read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    if not lines or lines[0].strip() != "---":
+        return None
+    for k, line in enumerate(lines[1:], 1):
+        if line.strip() == "---":
+            return None
+        if line.startswith("base_model:"):
+            value = line.split(":", 1)[1].strip()
+            if value:
+                return value.strip("'\"[]") or None
+            for item in lines[k + 1 :]:
+                if item.strip().startswith("- "):
+                    return item.strip()[2:].strip().strip("'\"") or None
+                if item.strip():
+                    return None
+    return None
+
+
+def drafter_for_exp(base: str | None) -> bool | None:
+    """Whether a drafter's base model is a Qwen4-Exp model (EXP_BASES), or None when its card names none."""
+    return None if base is None else any(part in base.lower() for part in EXP_BASES)
+
+
 def drafter_problems(cfg: ModelConfig, path: str | Path) -> list[str]:
     """Why a DFlash2 drafter (its config.json) does not fit a target model: drafters read the hidden states of
-    certain target layers (dflash_config.target_layer_ids), with the target's hidden size, of a Qwen3.5-architecture
-    model (a Qwen4-Exp model has hyper-connection streams and drafts with its MTP layer)."""
-    if cfg.text.exp is not None:
-        return ["DFlash2 drafters work with Qwen3.5-architecture models; this model drafts with its MTP layer "
-                "(--draft-model mtp)"]
+    certain target layers (dflash_config.target_layer_ids), with the target's hidden size (of a Qwen4-Exp model, one
+    value per position of its hidden size for each layer: Qwen4ExpTextModel.tap)."""
     try:
         raw = json.loads((Path(path) / "config.json").read_text())
     except (OSError, ValueError):
         return ["the drafter's config.json cannot be read"]
     t, out = cfg.text, []
+    base = drafter_base(path)
+    family = drafter_for_exp(base)
+    if family is not None and family != (t.exp is not None):
+        out.append(f"the drafter is for {base}, a model of another architecture")
     hidden = raw.get("hidden_size")
     if hidden is not None and int(hidden) != t.hidden_size:
         out.append(f"the drafter is for a model of hidden size {hidden}; this model's is {t.hidden_size}")

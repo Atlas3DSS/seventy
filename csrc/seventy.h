@@ -415,6 +415,7 @@ SEVENTY_API int seventy_drafter_qk(void *q_out, void *k_ring, void *v_ring, cons
                                    const float *kv, int64_t kv_row_stride, const float *q_norm, const float *k_norm,
                                    const int64_t *positions, const int64_t *slots, const float *inv_freq, int rows,
                                    int heads, int kv_heads, int head_dim, int ring, float eps, cudaStream_t stream);
+SEVENTY_API int seventy_drafter_attention_groups(int heads, int kv_heads, int block);
 SEVENTY_API int seventy_drafter_attention_splits(int seqs, int kv_heads, int block, int window);
 SEVENTY_API int64_t seventy_drafter_attention_workspace(int seqs, int kv_heads, int splits);
 SEVENTY_API int seventy_drafter_attention(void *out, const void *q, const void *k_ring, const void *v_ring,

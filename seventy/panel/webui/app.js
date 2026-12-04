@@ -531,6 +531,7 @@ async function loadStart() {
   $("f-preserve").checked = s.preserve_thinking !== false;
   if ("cuda_graphs" in s) $("f-graphs").checked = s.cuda_graphs;
   if ("gguf_int8" in s) $("f-int8").checked = !!s.gguf_int8;
+  if ("dense_q8" in s) $("f-q8").checked = !!s.dense_q8;
   mtpByHand = !!s.mtp_tokens;
   mtpDefault();
   if ("prefix_cache" in s) $("f-prefix").checked = s.prefix_cache;
@@ -656,6 +657,8 @@ function visionState() {
   const gguf = modelIsGguf();
   $("f-int8").disabled = !gguf;
   $("f-int8-box").classList.toggle("disabled", !gguf);
+  $("f-q8").disabled = gguf;
+  $("f-q8-box").classList.toggle("disabled", gguf);
   $("f-mtpx-box").hidden = $("f-draft").value !== "mtp" || !ggufMoe();
   const off = modelCanOffload();
   $("f-offload").disabled = !off;
@@ -679,7 +682,8 @@ function renderDrafters(want) {
   const m = modelList.find((x) => x.path === $("f-model").value);
   const mtp = !!(m && m.details && m.details.mtp);
   const target = (m && m.details) || {};
-  const fitsTarget = (d) => d.ok && target.dflash2 !== false &&
+  const fitsTarget = (d) => d.ok &&
+    (!d.details || d.details.exp == null || d.details.exp === (target.streams || 1) > 1) &&
     (!d.details || !d.details.hidden || d.details.hidden === target.hidden) &&
     (!d.details || !d.details.target_layers || !target.layers || Math.max(...d.details.target_layers) < target.layers);
   const drafters = modelList.filter((x) => x.kind === "drafter");
@@ -697,7 +701,7 @@ function draftNote() {
   $("f-mtp-box").hidden = v !== "mtp";
   $("f-mtpx-box").hidden = v !== "mtp" || !ggufMoe();
   const m = modelList.find((x) => x.path === $("f-model").value);
-  const both = !(m && m.details && m.details.dflash2 === false) ? " On 4 GPUs, MTP and DFlash2 are about equally fast." : "";
+  const both = !(m && m.details && (m.details.streams || 1) > 1) ? " On 4 GPUs, MTP and DFlash2 are about equally fast." : "";
   $("draft-note").textContent = v === "mtp"
     ? "The MTP layer of the model drafts the tokens. You do not download a drafter." + both
     : v ? "The DFlash2 drafter drafts the tokens." + both
@@ -710,6 +714,7 @@ function settingsFromForm() {
     model: $("f-model").value, draft_model: $("f-draft").value || null, mtp_tokens: num("f-mtp") || null,
     mtp_experts: ggufMoe() && $("f-draft").value === "mtp" ? $("f-mtpx").value : "model",
     gguf_int8: modelIsGguf() && $("f-int8").checked,
+    dense_q8: !modelIsGguf() && $("f-q8").checked,
     gpus: [...$("f-gpus").querySelectorAll("input:checked")].map((c) => +c.value),
     max_model_len: num("f-maxlen"), max_num_seqs: num("f-seqs") || 8, gpu_memory_utilization: Math.min(1, num("f-util") || 1),
     prefill_budget: num("f-prefill") || 8192, kv_cache_dtype: $("f-kv").value, thinking: $("f-think").value === "1",
@@ -823,6 +828,9 @@ const TIPS = {
   mtpexperts: ["MTP drafter's experts",
     "The MTP layer of a GGUF mixture-of-experts model has its own experts. 2-bit stores them in about a quarter of the memory of 8 bits: Flash-Next's MTP layer then takes 0.7 GB of GPU memory instead of 1.7 GB, which leaves more room for the model's own experts and the KV cache.",
     "The answers do not change: the model checks every guess. With 2-bit experts a few more guesses can be rejected. On one GPU, 2-bit is usually faster overall."],
+  q8: ["Dense weights in 8-bit blocks",
+    "The projections that a checkpoint keeps in BF16 or FP16 (attention, Gated DeltaNet, shared experts) become Q8_0 blocks when the model loads: one 16-bit scale per 32 values, as in a GGUF Q8_0 file. They take half the GPU memory, which goes to the KV cache, and decoding reads half the bytes.",
+    "Turn it on when the model barely fits, or for faster decoding of one or a few streams. The answers are slightly different (as with a GGUF Q8_0 file). It does nothing for GGUF models and for weights that are already 4-bit."],
   int8: ["GGUF products with 8-bit activations",
     "By default seventy multiplies GGUF weights with the exact activations (FP16, sums in FP32). With this on, the activations are rounded to 8 bits first, as llama.cpp does: faster on some shapes, with slightly different answers.",
     "Leave it off unless you have measured that it is faster for your model and you accept answers that are not exact."],
@@ -955,6 +963,7 @@ $("f-model").addEventListener("change", () => {
 $("f-name").addEventListener("input", () => { nameByHand = $("f-name").value !== defaultName(); });
 $("f-mtp").addEventListener("input", () => { mtpByHand = true; });
 $("f-int8").addEventListener("change", schedulePlan);
+$("f-q8").addEventListener("change", schedulePlan);
 $("f-mtpx").addEventListener("change", schedulePlan);
 $("f-graphs").addEventListener("change", schedulePlan);
 /* The prefix cache's own options are off while the prefix cache is. */

@@ -893,8 +893,9 @@ def drafter_attention(q: torch.Tensor, k_ring: torch.Tensor, v_ring: torch.Tenso
     kv_heads, ring = k_ring.shape[2], k_ring.shape[1]
     slots = slots.to(torch.int64).contiguous()
     starts = starts.to(torch.int64).contiguous()
-    splits = lib().seventy_drafter_attention_splits(seqs, kv_heads, block, window)
-    need = lib().seventy_drafter_attention_workspace(seqs, kv_heads, splits)
+    groups = lib().seventy_drafter_attention_groups(heads, kv_heads, block)
+    splits = lib().seventy_drafter_attention_splits(seqs, groups, block, window)
+    need = lib().seventy_drafter_attention_workspace(seqs, groups, splits)
     ws = torch.empty(need // 4 + 1, dtype=torch.float32, device=q.device)
     out = torch.empty(rows, heads * d, dtype=torch.float16, device=q.device)
     code = lib().seventy_drafter_attention(out.data_ptr(), q.data_ptr(), k_ring.data_ptr(), v_ring.data_ptr(),

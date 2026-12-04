@@ -36,6 +36,7 @@ class Settings:
     mtp_tokens: int | None = None
     mtp_experts: str = "model"
     gguf_int8: bool = False
+    dense_q8: bool = False
     max_model_len: int | None = None
     max_num_seqs: int = 8
     gpu_memory_utilization: float = 1.0
@@ -93,6 +94,8 @@ class Settings:
             cmd += ["--mtp-experts", self.mtp_experts]
         if self.gguf_int8:
             cmd += ["--gguf-int8"]
+        if self.dense_q8:
+            cmd += ["--dense-q8"]
         if self.served_model_name:
             cmd += ["--served-model-name", self.served_model_name]
         kwargs = dict(self.chat_template_kwargs or {})

@@ -153,7 +153,7 @@ class GatedDeltaNetLayer:
         )
         self.out_proj = Linear(ckpt, [Source(f"{p}.out_proj")], dtype, device, cols=(o0 * dv, o1 * dv),
                                keep_dense=keep_dense)
-        self.tiled_out = cfg.gdn_v_heads // cfg.gdn_k_heads if self.out_proj.gguf is not None else 0
+        self.tiled_out = cfg.gdn_v_heads // cfg.gdn_k_heads if self.out_proj.gguf_native else 0
         if self.tiled_out:
             self.out_proj.tiled = (self.tiled_out, (o1 - o0) // self.tiled_out, dv)
         conv = ckpt.tensor(f"{p}.conv1d.weight").squeeze(1)
@@ -336,8 +336,10 @@ class Qwen35TextModel:
             self.lm_head = to_device(_to_dtype(ckpt.linear_part(head[: -len(".weight")], rows=(v0, v1)), dtype), device)
         if self.lm_head is not None and self.device.type == "cuda" and dtype == torch.float16:
             from ..ops.kernels import DenseWeight
+            from .layers import DENSE_Q8
 
-            self.lm_head_packed = DenseWeight(self.lm_head)
+            q8 = Linear.dense_q8(self.lm_head) if DENSE_Q8 else None
+            self.lm_head_packed = q8 if q8 is not None else DenseWeight(self.lm_head)
             self.lm_head = None
             torch.cuda.empty_cache()
         self.inv_freq = inv_freq.to(device)

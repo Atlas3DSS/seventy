@@ -56,9 +56,12 @@ def test_drafter_conv(out_fp32):
         torch.testing.assert_close(out.float(), ref.float(), rtol=1e-3, atol=1e-3)
 
 
-def test_drafter_qk_and_attention():
+@pytest.mark.parametrize("heads", [8, 16])
+def test_drafter_qk_and_attention(heads):
+    """8 query heads per 2 KV heads (32 rows of a block per KV head), and 16 (64 rows: two query groups per KV
+    head, seventy_drafter_attention_groups) as RadixArk's Qwen4 drafter."""
     torch.manual_seed(2)
-    b, blk, heads, kv, d, ring, window = 3, 8, 8, 2, 128, 2064, 2048
+    b, blk, kv, d, ring, window = 3, 8, 2, 128, 2064, 2048
     slots_n = 5
     k_ring = (torch.randn(slots_n, ring, kv, d, device=DEV) * 0.5).half()
     v_ring = (torch.randn(slots_n, ring, kv, d, device=DEV) * 0.5).half()
@@ -101,7 +104,10 @@ def test_drafter_qk_and_attention():
     assert torch.equal(kr[0], k_ring[0]) and torch.equal(kr[3], k_ring[3])
     from seventy.ops._lib import lib
 
-    need = lib().seventy_drafter_attention_workspace(b, kv, lib().seventy_drafter_attention_splits(b, kv, blk, window))
+    groups = lib().seventy_drafter_attention_groups(heads, kv, blk)
+    assert groups == {8: 2, 16: 4}[heads]
+    need = lib().seventy_drafter_attention_workspace(b, groups, lib().seventy_drafter_attention_splits(b, groups, blk,
+                                                                                                      window))
     poison = torch.full((need // 4 + 1,), float("nan"), device=DEV)
     del poison
     out = kernels.drafter_attention(q16, kr, vr, slots, starts, blk, window, 1.0 / math.sqrt(d))

@@ -74,6 +74,7 @@ SIGNATURES = {
     "seventy_drafter_conv": (_I32, [_P, _I32, _P, _I32, _P, _P, _I64, _I32, _I32, _I32, _I32, _P]),
     "seventy_drafter_qk": (_I32, [_P, _P, _P, _P, _I64, _P, _I64, _P, _P, _P, _P, _P, _I32, _I32, _I32, _I32, _I32,
                                   _F32, _P]),
+    "seventy_drafter_attention_groups": (_I32, [_I32, _I32, _I32]),
     "seventy_drafter_attention_splits": (_I32, [_I32, _I32, _I32, _I32]),
     "seventy_drafter_attention_workspace": (_I64, [_I32, _I32, _I32]),
     "seventy_drafter_attention": (_I32, [_P, _P, _P, _P, _P, _P, _I32, _I32, _I32, _I32, _I32, _I32, _I32, _F32, _P,

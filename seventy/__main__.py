@@ -122,6 +122,8 @@ def cmd_engine(args: argparse.Namespace) -> int:
     os.environ.setdefault("NCCL_GRAPH_REGISTER", "0")
     if args.gguf_int8:
         os.environ["SEVENTY_GGUF_INT8"] = "1"
+    if args.dense_q8:
+        os.environ["SEVENTY_DENSE_Q8"] = "1"
     if args.mtp_experts != "model":
         os.environ["SEVENTY_MTP_EXPERTS"] = args.mtp_experts
     from . import memory
@@ -253,6 +255,9 @@ def main(argv: list[str] | None = None) -> int:
     eng.add_argument("--gguf-int8", action="store_true",
                      help="GGUF models: multiply the weights with activations rounded to 8 bits, as llama.cpp does "
                           "(faster on some shapes, slightly less exact); by default the products are exact")
+    eng.add_argument("--dense-q8", action="store_true",
+                     help="keep the dense BF16 and FP16 weights in 8-bit blocks (Q8_0, as GGUF Q8_0 files): half "
+                          "their memory and faster decoding, slightly less exact")
     eng.add_argument("--gpu-memory-utilization", type=float, default=1.0,
                      help="share of each GPU's memory that seventy may use (default 1.0: all of it; the engine keeps "
                           "the activation memory it measured at start free). Lower it only to leave memory to other "

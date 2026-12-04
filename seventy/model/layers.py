@@ -31,6 +31,10 @@ part; with SEVENTY_GGUF_INT8=1 (engine option --gguf-int8, and for types that ke
 product (csrc/gguf_mmvq.cu: the activations in Q8_1 blocks, GGUF_COLS rows per launch). Up to GGUF_STEP_ROWS rows (a
 verify step of several sequences) take the same kernels GGUF_ROWS rows at a time; more rows (prefill) dequantize the
 weight to FP16 for cuBLAS."""
+DENSE_Q8 = os.environ.get("SEVENTY_DENSE_Q8", "0") == "1"
+"""With SEVENTY_DENSE_Q8=1 (engine option --dense-q8), the dense FP16 and BF16 projections on the GPU become Q8_0
+blocks when they load (one FP16 scale per 32 values, as GGUF's Q8_0), in the tiles of the Q8_0 kernel: half the
+memory and half the bytes that decoding reads; lossy (about as exact as a GGUF Q8_0 checkpoint)."""
 FP8_LINEAR = os.environ.get("SEVENTY_FP8_LINEAR", "1") != "0"
 MXFP8_ROWS = os.environ.get("SEVENTY_MXFP8_ROWS", "1") != "0"
 
@@ -98,6 +102,7 @@ class Linear:
             raise ValueError(f"cannot fuse quantized and dense modules: {[s.module for s in sources]}")
         self.fp8 = self.fp8_tail = None
         self.gguf: list[tuple[torch.Tensor, str, int]] | None = None
+        self.gguf_native = False
         on_gpu = torch.device(device).type == "cuda" and dtype == torch.float16 and not keep_dense and not quantize
         if on_gpu and hasattr(ckpt, "gguf_part") and self._gguf(ckpt, sources, device, cols):
             self.out_features = sum(w.n if isinstance(w, kernels.DenseWeight) else w.shape[0] for w, _, _ in self.gguf)
@@ -118,6 +123,9 @@ class Linear:
             self.gemm = nvfp4.pack_for_gemm([nvfp4.quantize(to_device(_to_dtype(p, dtype), device)) for p in pieces])
         elif pieces:
             self.dense = to_device(_to_dtype(torch.cat(pieces), dtype), device)
+            if DENSE_Q8 and on_gpu and self._q8(self.dense):
+                self.dense = None
+                return
             if (getattr(ckpt, "pack_dense", False) and self.dense.is_cuda and dtype == torch.float16
                     and self.dense.shape[1] % 64 == 0):
                 self.packed = kernels.DenseWeight(self.dense)
@@ -130,6 +138,22 @@ class Linear:
             self.parts = []
         self.out_features = (self.dense.shape[0] if self.dense is not None else self.packed.n if self.packed is not None
                              else self.gemm.n if self.gemm is not None else sum(p.shape[0] for p in self.parts))
+
+    def _q8(self, w: torch.Tensor) -> bool:
+        """Keep the dense weight w (FP16 [n, k] on the GPU) as Q8_0 blocks in the tiles of the Q8_0 kernel (DENSE_Q8;
+        with GGUF_INT8 untiled, for the int8 kernel): per block of 32 values d = max |w| / 127 (FP16) and the values
+        round(w / d). False, and nothing kept, when the shape does not fit the kernel."""
+        n, k = w.shape
+        if not (w.is_cuda and n % 32 == 0 and k % 64 == 0 and (GGUF_INT8 or kernels.gguf_gemv_fits("Q8_0T", k))):
+            return False
+        blocks = w.float().view(n, k // 32, 32)
+        d = blocks.abs().amax(-1, keepdim=True) / 127.0
+        q = torch.where(d > 0, blocks / d, torch.zeros_like(blocks)).round().clamp(-127, 127).to(torch.int8)
+        raw = torch.cat((d.half().view(torch.uint8), q.view(torch.uint8)), dim=-1).reshape(n, k // 32 * 34)
+        self.gguf = [(raw, "Q8_0", k)] if GGUF_INT8 else [(kernels.gguf_tile(raw, k), "Q8_0T", k)]
+        self.gguf_exact = [not GGUF_INT8]
+        self.out_features = n
+        return True
 
     def _gguf(self, ckpt, sources: list[Source], device, cols) -> bool:
         """Keep the weight in its GGUF blocks (GGUFCheckpoint.gguf_part): one part per run of source row ranges of the
@@ -147,6 +171,7 @@ class Linear:
                 parts.append(part)
         if all(kind == "F16" for _, kind, _ in parts):
             return False
+        self.gguf_native = True
         merged: list[list] = []
         for data, kind, k in parts:
             if merged and merged[-1][1] == kind:
@@ -228,10 +253,21 @@ class Linear:
         lin.dtype, lin.parts, lin.dense, lin.packed, lin.gemm = torch.float16, [], None, None, None
         lin.cols, lin.row_map = None, []
         lin.fp8 = lin.fp8_tail = None
-        lin.gguf = [(w, kind, k)]
+        lin.gguf, lin.gguf_native = [(w, kind, k)], True
         lin.gguf_exact = [not GGUF_INT8 and w.is_cuda and kernels.gguf_gemv_fits(kind, k)]
         lin.out_features = w.shape[0]
         return lin
+
+    @classmethod
+    def dense_q8(cls, w: torch.Tensor) -> "Linear | None":
+        """A Linear of the dense weight w (FP16 [n, k] on the GPU) in Q8_0 blocks (_q8, for DENSE_Q8: the LM head of a
+        checkpoint that keeps it in BF16), or None when its shape does not fit the kernel."""
+        lin = cls.__new__(cls)
+        lin.dtype, lin.parts, lin.dense, lin.packed, lin.gemm = torch.float16, [], None, None, None
+        lin.cols, lin.row_map = None, []
+        lin.fp8 = lin.fp8_tail = None
+        lin.gguf, lin.gguf_native = None, False
+        return lin if lin._q8(w) else None
 
     @property
     def n(self) -> int:

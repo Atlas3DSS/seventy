@@ -18,6 +18,8 @@ YaRN).
 | Qwen3.8 Flash-Next Coder | `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF` (IQ1_M) | GGUF, 256 of the 512 experts of each layer |
 | Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B` | BF16; the n-gram table (41 GB) in host memory; on 3 or 4 GPUs of 32 GB |
 | Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B-FP8` | routed experts in block-scaled FP8 (128 x 128 blocks), the n-gram table FP8 in host memory (20.5 GB), the rest BF16; the GPUs keep the experts in FP16, so it needs the GPU memory of the BF16 checkpoint |
+| Qwen4-35B-A3B | `RadixArk/Qwen4-35B-A3B-NVFP4` | ModelOpt mixed precision: routed experts NVFP4, the n-gram table FP8 in host memory (20.5 GB), the rest BF16; 26.4 GB on the GPUs (one 32 GB GPU with `--dense-q8`, or 2 or more) |
+| Qwen4-35B-A3B | `RadixArk/Qwen4-35B-A3B-Dflash2` | DFlash2 drafter (BF16, 0.8 GB) for any Qwen4-35B-A3B checkpoint above |
 | Qwen4-35B-A3B | `unsloth/Qwen4-35B-A3B-GGUF` (UD-Q4_K_XL) | GGUF with the MTP layer in a separate file; 39.2 GB with the MTP and vision projector files, of which the n-gram table (11.5 GB) is in host memory; on 1 GPU |
 | Qwen3.6-35B-A3B | `nvidia/Qwen3.6-35B-A3B-NVFP4` | ModelOpt mixed precision: routed and shared experts and the output head NVFP4, attention and Gated DeltaNet FP8, the MTP layer BF16; 23.5 GB |
 | Qwen3.6-35B-A3B | `unsloth/Qwen3.6-35B-A3B-MTP-GGUF` (UD-Q4_K_M, UD-Q4_K_XL, MXFP4_MOE) | GGUF with the MTP layer in the file |
@@ -188,14 +190,26 @@ Without the panel, make the folder of the GGUF model (`./qwen4-gguf/UD-Q4_K_XL`,
 
 You can run each download again: `hf download` skips the files that it has.
 
-Speed on the test machine with the MTP drafter (3 drafts per step), 2,000 tokens of context, 256 tokens per
-request, thinking off, greedy decoding; tokens per second of all streams, the mean of two runs:
+The DFlash2 drafter `RadixArk/Qwen4-35B-A3B-Dflash2` drafts a block of 7 tokens. It reads the target layers 19,
+23, 27, 31 and 35 as the mixed input that the attention of the next layer reads (one hidden-size vector per token,
+not the four streams). Start it with `--draft-model RadixArk/Qwen4-35B-A3B-Dflash2`; the control panel selects it
+for Qwen4 models when it is on the machine.
 
-| Checkpoint | GPUs | 1 stream | 4 streams | 8 streams |
-|---|---|---:|---:|---:|
-| UD-Q4_K_XL GGUF | 1 (300 W) | 162 | 415 | 557 |
-| FP8 | 4 (250 W) | 155 | 369 | 498 |
-| BF16 | 4 (250 W) | 156 | 376 | 496 |
+Speed on the test machine, 2,000 tokens of context, 256 tokens per request (original code and prose), thinking off,
+greedy decoding; tokens per second of all streams, the mean of two runs:
+
+| Checkpoint | GPUs | Drafter | 1 stream | 4 streams | 8 streams |
+|---|---|---|---:|---:|---:|
+| UD-Q4_K_XL GGUF | 1 (300 W) | MTP (3 drafts) | 162 | 415 | 557 |
+| UD-Q4_K_XL GGUF | 1 (300 W) | DFlash2 | 199 | 427 | 590 |
+| NVFP4 | 1 (300 W) | DFlash2 | 151 | 386 | 573 |
+| NVFP4, `--dense-q8` | 1 (300 W) | DFlash2 | 172 | 384 | 546 |
+| NVFP4 | 4 (250 W) | DFlash2 | 185 | 396 | 604 |
+| FP8 | 4 (250 W) | MTP (3 drafts) | 155 | 369 | 498 |
+| BF16 | 4 (250 W) | MTP (3 drafts) | 156 | 376 | 496 |
+
+The drafter's acceptance depends on the text: with the NVFP4 checkpoint on 4 GPUs, 7.7 tokens per step when the
+reply copies the prompt, 6.3 for a short math problem and 5.8 for code.
 
 The prompt attention of Qwen4 is sparse (each query attends to 2,048 selected positions), so long prompts read at
 an almost constant speed: on one GPU (300 W) with the GGUF model, 8,000 tokens at about 4,800 tokens/s and 200,000
@@ -258,6 +272,7 @@ the experts take.
 ## Limits
 
 - Experts in host memory are copied to the GPU when a step needs them; seventy does not compute them on the CPU.
-- Flash-Next drafts with its MTP layer; seventy has no DFlash2 drafter for Flash-Next.
+- Flash-Next drafts with its MTP layer; seventy has no DFlash2 drafter for Flash-Next. Qwen4-35B-A3B has both
+  (`RadixArk/Qwen4-35B-A3B-Dflash2`).
 - seventy does not read AWQ or AutoRound INT4 checkpoints, or compressed-tensors checkpoints in the
   `mixed-precision` format (NVFP4 experts with FP8 attention).

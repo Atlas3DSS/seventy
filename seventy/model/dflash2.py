@@ -1,10 +1,11 @@
 """DFlash2 drafter (DFlash2DraftModel checkpoints): drafts a block of tokens in one pass, then a candidate selector
 traces one path through the top candidates of each position. It shares the target's embeddings and LM head.
 
-Context: for every token the target has processed, the target's residual stream after its target layers is
-concatenated, projected by fc and normalized; each drafter layer's key and value projections turn it into that
-layer's keys (normalized, rotated at the token's position) and values. They live in a ring of R positions per
-state slot (R covers the sliding window plus one block).
+Context: for every token the target has processed, the target's residual stream after its target layers (of a
+Qwen4-Exp target, the mixed input of the next layer's attention: Qwen4ExpTextModel.tap) is concatenated, projected by
+fc and normalized; each drafter layer's key and value projections turn it into that layer's keys (normalized, rotated
+at the token's position) and values. They live in a ring of R positions per state slot (R covers the sliding window
+plus one block).
 
 Block: [anchor, mask x (block - 1)] at positions P .. P + block - 1, where the anchor is the newest token (sampled
 by the target, not yet processed by it). Each layer: RMS norm, a two-tap dynamic grouped convolution, attention
@@ -133,6 +134,8 @@ class Drafter:
                  num_slots: int = 1):
         self.cfg = cfg = DrafterConfig.load(path)
         self.target, self.par, self.device, self.dtype = target, par, torch.device(device), dtype
+        if getattr(target.cfg, "exp", None) is not None:
+            target.tap = True
         self.fp8 = (self.device.type == "cuda" and dtype == torch.float16
                     and os.environ.get("SEVENTY_DRAFTER_FP8", "1") != "0")
         with Checkpoint(path) as ckpt:

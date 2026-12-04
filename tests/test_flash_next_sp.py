@@ -4,7 +4,9 @@ DeltaNet layers, the PLE layer, a QSA attention layer, the experts; with the KV 
 prefills 1500 tokens with the split, sequence B the same tokens without it. Each layer's streams must agree in every
 row to 0.05; the last row's logits, and those of four decode steps after it (the caches, the Gated DeltaNet and PLE
 states of both prefills), must pick the same token and agree to 0.5: the head and the QSA layer's choice of key
-blocks (a discrete top-k) make small stream differences larger in the logits."""
+blocks (a discrete top-k) make small stream differences larger in the logits. With the taps of a DFlash2 drafter
+(Qwen4ExpTextModel.tap), both paths give each layer's hidden_size values per row, the same to 3 % (the norm of
+the difference over the norm of the values)."""
 
 import pytest
 import torch
@@ -55,8 +57,17 @@ def run_rank(rank, port, path, queue):
     for i in range(4):
         a.append(run(0, [cont[i]], len(prompt) + i)[0])
         b.append(run(1, [cont[i]], len(prompt) + i)[0])
+    model.tap = True
+    qwen4_exp.SP_ROWS = 256
+    taps_a = run(0, prompt, 0, layers)[1]
+    qwen4_exp.SP_ROWS = 0
+    taps_b = run(1, prompt, 0, layers)[1]
+    widths = sorted({t[i].shape[-1] for t in (taps_a, taps_b) for i in layers} | {cfg.text.hidden_size})
+    taps = [round(((taps_a[i].float() - taps_b[i].float()).norm() / taps_b[i].float().norm()).item(), 5)
+            for i in layers]
     torch.cuda.synchronize()
-    queue.put((rank, (streams, [((x - y).abs().max().item(), int(x.argmax()), int(y.argmax())) for x, y in zip(a, b)])))
+    queue.put((rank, (streams, [((x - y).abs().max().item(), int(x.argmax()), int(y.argmax())) for x, y in zip(a, b)],
+                      widths, taps)))
     distributed.shutdown()
 
 
@@ -72,7 +83,8 @@ def test_sequence_parallel_prefill_matches_the_replicated_path(flash_next_path):
     results = dict(from_ranks(queue, procs, 900) for _ in range(4))
     for p in procs:
         p.join(timeout=60)
-    streams, logits = results[0]
+    streams, logits, widths, taps = results[0]
     assert streams < 0.05, results[0]
+    assert len(widths) == 1 and max(taps) < 0.03, results[0]
     for diff, top_a, top_b in logits:
         assert top_a == top_b and diff < 0.5, results[0]
