@@ -48,7 +48,7 @@ def close(got: torch.Tensor, want: torch.Tensor, rtol: float = 2e-5):
     torch.testing.assert_close(got.double().cpu(), want, rtol=rtol, atol=rtol * float(want.abs().max()))
 
 
-@pytest.mark.parametrize("cols", [1, 8])
+@pytest.mark.parametrize("cols", [1, 8, 20, 29])
 def test_dense_rows_match_fp64(cols):
     from seventy.ops import kernels
 

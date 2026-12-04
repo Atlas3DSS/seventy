@@ -2179,7 +2179,10 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
     if (cols >= 2 && cols <= kQ8tStagedRows && q8t_staged(out, out_ld, xh, k, n, cols, wb, splits, fp32, stream))
       return launch_status();
     const dim3 grid((n / 32 + kQ8tWarps / splits - 1) / (kQ8tWarps / splits));
-    const auto kernel = cols <= 8 ? gguf_q8t_kernel<1> : cols <= 16 ? gguf_q8t_kernel<2> : gguf_q8t_kernel<4>;
+    const auto kernel = cols <= 8    ? gguf_q8t_kernel<1>
+                        : cols <= 16 ? gguf_q8t_kernel<2>
+                        : cols <= 24 ? gguf_q8t_kernel<3>
+                                     : gguf_q8t_kernel<4>;
     kernel<<<grid, 32 * kQ8tWarps, splits > 1 ? kQ8tWarps * 1024 : 0, stream>>>(out, out_ld, xh, k, n, cols, wb,
                                                                                splits, fp32);
     return launch_status();
@@ -2273,6 +2276,8 @@ SEVENTY_API int seventy_gguf_gemv(void *out, int out_ld, const void *x, int row_
         SEVENTY_LAUNCH(1, false);
     } else if (c <= 16) {
       SEVENTY_LAUNCH(2, false);
+    } else if (c <= 24) {
+      SEVENTY_LAUNCH(3, false);
     } else {
       SEVENTY_LAUNCH(4, false);
     }
