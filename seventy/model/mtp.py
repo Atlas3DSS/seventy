@@ -77,12 +77,12 @@ def _nvfp4_head(w, rows: int = 1024):
     return nvfp4.pack_for_gemm(parts)
 
 
-DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "subset")
-"""The MTP draft head (a GGUF head, or an NVFP4 head that the drafter shares; SEVENTY_MTP_VOCAB): "subset" (default)
-computes the drafts over the 106,299 tokens of the draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset
-Strata ships: English, code and whole scripts such as the CJK ones; github.com/Niko1221/Strata, MIT License) on those
-rows of the LM head; "full" over the whole vocabulary. A token outside the subset is never drafted; the output does
-not change."""
+DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "full")
+"""The MTP draft head (SEVENTY_MTP_VOCAB): "full" (default) computes the drafts over the whole vocabulary; "subset"
+computes them over the 106,299 tokens of the draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset Strata
+ships: English, code and whole scripts such as the CJK ones; github.com/Niko1221/Strata, MIT License) on those rows
+of a GGUF head or of an NVFP4 head that the drafter shares. With "subset" a token outside the subset is never drafted,
+and with sampling fewer drafts are accepted; the output does not change."""
 
 
 def draft_vocab_head(target, head=None):
@@ -193,8 +193,8 @@ class MtpDrafter:
         return out
 
     def argmax(self, h: torch.Tensor) -> torch.Tensor:
-        """The greedy token of each row of MTP outputs h, from the draft head (the NVFP4 copy of the LM head, or the
-        draft vocabulary rows of a GGUF head)."""
+        """The greedy token of each row of MTP outputs h, from the draft head (the LM head, its NVFP4 copy, or with
+        DRAFT_VOCAB subset its draft vocabulary rows)."""
         if self.vocab_ids is not None:
             return self.target.head_top_conf(h, self.head, self.vocab_ids)[0]
         return self.target.head_top(h, 1, self.head)[0].long()

@@ -424,6 +424,7 @@ def test_header_of_the_first_bytes_and_the_repository_accounting(tmp_path):
     assert models.gguf_variants(files) == {"IQ3_XXS": files[:2], "Q8_0": ["M-Q8_0.gguf"]}
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("kind", ["ROW_E4M3", "ROW_BF16"])
 def test_gather_of_plain_rows(kind):
     """gguf_gather on rows of plain FP8 E4M3 or BF16 values (the n-gram tables of fine-grained FP8 and BF16
@@ -446,6 +447,7 @@ def test_gather_of_plain_rows(kind):
     torch.testing.assert_close(out.float().cpu(), want.half().float(), rtol=0, atol=0)
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("rows", [1, 5, 40])
 def test_dense_weights_as_q8_0_blocks(tmp_path, monkeypatch, rows):
     """With DENSE_Q8 (--dense-q8), a dense BF16 projection loads as Q8_0 blocks (d = max |w| / 127 per 32 values,
