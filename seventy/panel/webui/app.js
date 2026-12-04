@@ -505,6 +505,7 @@ slider("f-videos", { min: 0, max: 16, label: "Videos per request" });
 slider("f-pixels", { min: 262144, max: 16777216, step: 262144, empty: "max", autoText: "Model limit", label: "Largest image" });
 slider("f-maxtok", { min: 0, max: 65536, step: 256, empty: "min", autoText: "No limit", label: "Default reply limit" });
 slider("f-entries", { min: 1, max: 8, label: "Saved prompts per stream" });
+slider("f-hostcache", { min: 0, max: 128, empty: "min", autoText: "Off", label: "Prefix cache in host memory" });
 
 async function loadStart() {
   try {
@@ -538,7 +539,7 @@ async function loadStart() {
   if ("expert_offload" in s) $("f-offload").value = Math.round((s.expert_offload || 0) * 100);
   if (!s.yarn_factor || s.yarn_factor <= 1) $("f-yarn").value = "";
   $("f-entries").value = s.cache_entries ? Math.min(8, Math.max(1, Math.round(s.cache_entries / (s.max_num_seqs || 8)))) : 3;
-  $("f-hostcache").value = s.host_cache_gib ?? "";
+  hostCacheState(s.host_cache_gib);
   keyState();
   if ($("f-profile").value.trim()) checkProfile();
   nameByHand = !!s.served_model_name && s.served_model_name !== defaultName();
@@ -716,11 +717,21 @@ function settingsFromForm() {
     expert_offload: modelCanOffload() ? Math.min(95, Math.max(0, num("f-offload") || 0)) / 100 : 0,
     expert_profile: modelCanOffload() && profileChecked() ? profileOk.path : null,
     yarn_factor: num("f-yarn") > 1 ? num("f-yarn") : null, activation_reserve: num("f-reserve"),
-    cache_entries: entriesSetting(), host_cache_gib: num("f-hostcache"), max_tokens_default: num("f-maxtok") || null,
+    cache_entries: entriesSetting(), host_cache_gib: num("f-hostcache") || 0, max_tokens_default: num("f-maxtok") || null,
     chat_template_kwargs: templateKwargs(),
     loop_adapter: +$("f-loop").value > 1 && modelAdapter() ? modelAdapter().path : null,
     loop_passes: +$("f-loop").value > 1 && modelAdapter() ? +$("f-loop").value : 1,
   };
+}
+
+/* The prefix cache in host memory: the slider reaches the machine's RAM; a start without a saved value takes a
+   quarter of the free RAM, as the engine does by default; 0 shows as Off at the left end. */
+function hostCacheState(saved) {
+  const total = Math.max(1, Math.floor((inv && inv.ram_total || 0) / 2 ** 30));
+  sliders["f-hostcache"].range.max = total;
+  const gib = saved ?? Math.floor((inv && inv.ram_available || 0) / 2 ** 30 / 4);
+  $("f-hostcache").value = gib > 0 ? Math.min(total, gib) : "";
+  sliders["f-hostcache"].sync();
 }
 
 /* The prefix cache keeps 3 earlier prompts per stream by default (cache_entries 0); another count per stream is
@@ -825,7 +836,7 @@ const TIPS = {
     "Each entry takes one state slot of GPU memory (as a stream does). More entries help when many different long prompts come back often; fewer leave a bigger KV cache."],
   hostcache: ["Prefix cache in host memory",
     "Prompts that the prefix cache must take off the GPUs (when the KV cache is full, or when there are more conversations than saved prompts) move to the computer's RAM instead of being dropped, and so does a stream that has to wait for memory. When the conversation comes back, the GPU copies its prompt back in a fraction of a second instead of reading it again, which takes minutes for long prompts.",
-    "Empty: a quarter of the RAM that is free when the engine starts. 0 turns it off. The RAM is locked for the engine while it runs."],
+    "It starts at a quarter of the RAM that is free. The engine locks this RAM while it runs, so other programs cannot use it."],
   ctk: ["More chat template options",
     "Options for the model's chat template in every request, as a JSON object, when the model's template reads them. For example {\"reasoning_effort\": \"medium\"}: Qwen3.8 templates take xhigh (their default), medium or low. Thinking by default and the thinking of earlier turns are set above.",
     "A request's own chat_template_kwargs take the place of these. Leave the box clear if you are not sure."],
@@ -947,6 +958,7 @@ function prefixState() {
   for (const id of ["f-entries", "f-hostcache"]) {
     $(id).disabled = !$("f-prefix").checked;
     $(id).closest("label").classList.toggle("disabled", !$("f-prefix").checked);
+    if (sliders[id]) sliders[id].sync();
   }
 }
 $("f-prefix").addEventListener("change", () => { prefixState(); syncSliders(); schedulePlan(); });
