@@ -88,10 +88,11 @@ class StopFilter:
 
 def create_app(config: ServerConfig) -> FastAPI:
     model_path = Path(config.engine.model)
-    tokenizer = Tokenizer.from_file(str(qwen4_chat.tokenizer_path(model_path)))
+    tokenizer_file = qwen4_chat.tokenizer_path(model_path)
+    qwen4 = qwen4_chat.is_qwen4_folder(model_path)
+    tokenizer = qwen4_chat.decoding_tokenizer(tokenizer_file) if qwen4 else Tokenizer.from_file(str(tokenizer_file))
     prompt_tokens = PrefixTokenizer(tokenizer)
-    encoder = qwen4_chat.Encoder.from_file(qwen4_chat.tokenizer_path(model_path)) \
-        if qwen4_chat.is_qwen4_folder(model_path) else None
+    encoder = qwen4_chat.Encoder.from_file(tokenizer_file) if qwen4 else None
     template = ChatTemplate(model_path) if encoder is None else None
     defaults = _generation_defaults(model_path)
     client = EngineClient(config.engine)

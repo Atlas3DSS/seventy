@@ -35,6 +35,10 @@ THINKING = {
 ROLES = ("system", "user", "assistant", "tool")
 
 
+TEXT_TAGS = (THINK_O, THINK_C, TOOL_CALL_O, TOOL_CALL_C)
+"""Control tokens that a reply shows as text (the reply parser finds reasoning and tool calls by them)."""
+
+
 @dataclass
 class Segment:
     text: str
@@ -52,6 +56,18 @@ def tokenizer_path(path: str | Path) -> Path:
     path = Path(path)
     compat = path / "tokenizer-compat" / "tokenizer.json"
     return compat if not (path / "tokenizer.json").is_file() and compat.is_file() else path / "tokenizer.json"
+
+
+def decoding_tokenizer(tokenizer_file: str | Path):
+    """The tokenizer of a Qwen4 checkpoint for decoding replies: TEXT_TAGS are special tokens in Qwen4's tokenizer
+    (decoding without special tokens would drop them), here plain added tokens as in Qwen3.x tokenizers."""
+    from tokenizers import Tokenizer
+
+    raw = json.loads(Path(tokenizer_file).read_text())
+    for token in raw.get("added_tokens", []):
+        if token.get("content") in TEXT_TAGS:
+            token["special"] = False
+    return Tokenizer.from_str(json.dumps(raw))
 
 
 def effort(enable_thinking=None, reasoning_effort=None) -> str:

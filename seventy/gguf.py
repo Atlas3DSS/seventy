@@ -540,7 +540,11 @@ class GGUFCheckpoint:
     (value head r of key head g at r * key_heads + g instead of g * per_key + r: in_proj_qkv's value rows, in_proj_z,
     in_proj_a, in_proj_b, dt_bias, A_log, the conv1d's value channels, out_proj's input columns), the indexer projection
     split into q_proj and k_proj, the shared expert gate as a vector and the PLE convolution without its middle
-    dimension. The routed experts stay in their GGUF blocks (experts()); the PLE n-gram table too (ple_table())."""
+    dimension. The routed experts stay in their GGUF blocks (experts()); the PLE n-gram table too (ple_table()).
+    Newer converters write projections that read the same input as one tensor of their rows one after the other
+    (attn_qkv_gate: in_proj_qkv, then in_proj_z; ssm_beta_alpha: in_proj_b, then in_proj_a; hc_*_down_inject: the
+    hyper-connection's mix rows, then its injection rows): each part is a row view of that tensor (row_views), read
+    like a tensor of its own."""
 
     pack_dense = True
 
@@ -570,6 +574,8 @@ class GGUFCheckpoint:
         self.names_map: dict[str, tuple] = {}
         self.expert_map: dict[str, dict[str, Tensor]] = {}
         self.slices: dict[str, tuple[str, int, int, int]] = {}
+        self.row_views: dict[str, tuple[str, int, int]] = {}
+        rank = int(m.get(a + "hyper_connection.low_rank", 0) or 0)
         p = text_prefix
         inside = f"blk.{self.layers}."
         if nextn and any(r.startswith(inside) for r in self.raw):
@@ -597,6 +603,18 @@ class GGUFCheckpoint:
             elif suffix in ("indexer.q_proj.weight", "indexer.k_proj.weight"):
                 q, k = f"blk.{block}.indexer.q_proj.weight", f"blk.{block}.indexer.k_proj.weight"
                 self.names_map[base + "self_attn.indexer.index_qk_proj.weight"] = (q, k)
+            elif suffix == "attn_qkv_gate.weight":
+                qkv = 2 * self.key_heads * self.key_dim + self.value_heads * self.value_dim
+                self.row_views[base + "linear_attn.in_proj_qkv.weight"] = (raw, 0, qkv)
+                self.row_views[base + "linear_attn.in_proj_z.weight"] = (raw, qkv, self.raw[raw].shape[0])
+            elif suffix == "ssm_beta_alpha.weight":
+                v = self.value_heads
+                self.row_views[base + "linear_attn.in_proj_b.weight"] = (raw, 0, v)
+                self.row_views[base + "linear_attn.in_proj_a.weight"] = (raw, v, 2 * v)
+            elif suffix in ("hc_attn_down_inject.weight", "hc_ffn_down_inject.weight") and rank:
+                branch = "attn_hyper_connection" if suffix.startswith("hc_attn") else "mlp_hyper_connection"
+                self.row_views[f"{base}{branch}.input_mix_weight_down.weight"] = (raw, 0, rank)
+                self.row_views[f"{base}{branch}.block_inject_weight.weight"] = (raw, rank, self.raw[raw].shape[0])
         self.stacks: dict[str, tuple[str, str]] = {}
         vision = vision_file(path)
         if vision is not None:
@@ -609,6 +627,7 @@ class GGUFCheckpoint:
                 values = m.get(f"{a}ple.{key}" if key != "multipliers" else f"{a}ple.layer_multipliers")
                 self.meta_tensors[pe + name] = np.asarray(values, dtype=np.int64)
         known = {r for v in self.names_map.values() for r in v} | {r for r, *_ in self.slices.values()} | {
+            r for r, *_ in self.row_views.values()} | {
             r for v in self.stacks.values() for r in v} | {"per_layer_token_embd.weight"} | self._skipped
         experts = {id(t) for e in self.expert_map.values() for t in e.values()}
         unknown = sorted(r for r, t in self.raw.items() if r not in known and id(t) not in experts)
@@ -691,10 +710,11 @@ class GGUFCheckpoint:
                 raise ValueError(f"GGUF MTP tensor that seventy does not map: {name}")
 
     def __contains__(self, name: str) -> bool:
-        return name in self.names_map or name in self.meta_tensors or name in self.slices or name in self.stacks
+        return (name in self.names_map or name in self.meta_tensors or name in self.slices or name in self.stacks
+                or name in self.row_views)
 
     def names(self, prefix: str = "") -> list[str]:
-        return sorted(n for n in (*self.names_map, *self.meta_tensors, *self.slices, *self.stacks)
+        return sorted(n for n in (*self.names_map, *self.meta_tensors, *self.slices, *self.stacks, *self.row_views)
                       if n.startswith(prefix))
 
     @property
@@ -743,8 +763,11 @@ class GGUFCheckpoint:
             raw, axis, a, b = self.slices[name]
             x = self._dequantize(self.raw[raw])
             return np.ascontiguousarray(x[:, a:b] if axis == 1 else x[a:b])
-        raws = self.names_map[name]
-        x = np.concatenate([self._dequantize(self.raw[r]) for r in raws], axis=0)
+        if name in self.row_views:
+            raw, a, b = self.row_views[name]
+            x = self._dequantize(self.raw[raw])[a:b]
+        else:
+            x = np.concatenate([self._dequantize(self.raw[r]) for r in self.names_map[name]], axis=0)
         if name.endswith("A_log"):
             x = np.log(-x.astype(np.float64)).astype(np.float32)
         qk = 2 * self.key_heads * self.key_dim
@@ -782,6 +805,9 @@ class GGUFCheckpoint:
             full = list(self.raw[raw].shape)
             full[axis] = b - a
             return tuple(full)
+        if name in self.row_views:
+            raw, a, b = self.row_views[name]
+            return (b - a, *self.raw[raw].shape[1:])
         raws = self.names_map[name]
         shapes = [self.raw[r].shape for r in raws]
         return (sum(s[0] for s in shapes), *shapes[0][1:])
@@ -818,7 +844,8 @@ class GGUFCheckpoint:
 
     def gguf_type(self, module: str) -> str | None:
         """The GGUF type of a linear module's weight when it is one block-quantized GGUF tensor, else None."""
-        raws = self.names_map.get(f"{module}.weight")
+        name = f"{module}.weight"
+        raws = (self.row_views[name][0],) if name in self.row_views else self.names_map.get(name)
         if raws is None or len(raws) != 1:
             return None
         t = self.raw[raws[0]]
@@ -831,7 +858,8 @@ class GGUFCheckpoint:
         columns (value head r of key group g at r * groups + g): its columns must be whole key groups g0 .. g1, and the
         part holds, for each r, the columns of groups g0 .. g1 (the caller orders the projection's input so)."""
         name = f"{module}.weight"
-        raws = self.names_map.get(name)
+        view = self.row_views.get(name)
+        raws = (view[0],) if view is not None else self.names_map.get(name)
         if raws is None or len(raws) != 1:
             return None
         t = self.raw[raws[0]]
@@ -839,6 +867,9 @@ class GGUFCheckpoint:
             return None
         values, size = BLOCKS[t.type]
         k, n = t.dims
+        base = 0
+        if view is not None:
+            base, n = view[1], view[2] - view[1]
         c0, c1 = cols or (0, k)
         r0, r1 = rows or (0, n)
         if name.endswith("out_proj.weight") and ".linear_attn." in name:
@@ -849,13 +880,13 @@ class GGUFCheckpoint:
             spans = [((r * groups + g0) * dv, (r * groups + g1) * dv) for r in range(per)]
             if any(a % values or b % values for a, b in spans):
                 return None
-            data = t.data[r0:r1]
+            data = t.data[base + r0 : base + r1]
             return (np.ascontiguousarray(np.concatenate([data[:, a // values * size : b // values * size]
                                                          for a, b in spans], axis=1)), t.type, c1 - c0)
         if c0 % values or c1 % values:
             return None
         order = self._row_order(name, n)
-        data = t.data[order[r0:r1]] if order is not None else t.data[r0:r1]
+        data = t.data[base + order[r0:r1]] if order is not None else t.data[base + r0 : base + r1]
         return np.ascontiguousarray(data[:, c0 // values * size : c1 // values * size]), t.type, c1 - c0
 
     def kind(self, module: str) -> str:

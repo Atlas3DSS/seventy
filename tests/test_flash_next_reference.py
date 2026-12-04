@@ -1,10 +1,10 @@
-"""The Qwen4-Exp text model (Qwen3.8 Flash-Next: hyper-connections, PLE n-gram embeddings, the QSA indexer, a
-mixture of 512 experts) against the transformers implementation, both in FP32 on the CPU, with the first
-SEVENTY_TEST_FLASH_NEXT_LAYERS layers (default 4: three Gated DeltaNet layers, the PLE layer among them, and one
-attention layer) of a real checkpoint (flash_next_path). transformers' n-gram table would take about 205 GB in FP32;
-its rows come from seventy's table (NGramTable) instead, which test_ngram_table_rows checks against the checkpoint.
-A short prompt runs dense attention; a prompt of more than indexer_budget tokens runs the sparse selection. Needs
-the `reference` extra and about 70 GiB of free host memory; with less, the tests skip."""
+"""The Qwen4-Exp text model (Qwen3.8 Flash-Next, and Qwen4 MoE models such as Qwen4-35B-A3B: hyper-connections,
+PLE n-gram embeddings, the QSA indexer, a mixture of experts) against the transformers implementation, both in FP32
+on the CPU, with the first SEVENTY_TEST_FLASH_NEXT_LAYERS layers (default 4: three Gated DeltaNet layers, the PLE
+layer among them, and one attention layer) of a real checkpoint (flash_next_path). transformers' n-gram table would
+take about 205 GB in FP32; its rows come from seventy's table (NGramTable) instead, which test_ngram_table_rows checks
+against the checkpoint. A short prompt runs dense attention; a prompt of more than indexer_budget tokens runs the
+sparse selection. Needs the `reference` extra and about 70 GiB of free host memory; with less, the tests skip."""
 
 import json
 import os
@@ -61,6 +61,7 @@ def hf_reference(path, layers, tables):
     raw["layer_types"] = raw["layer_types"][:layers]
     raw.pop("dtype", None)
     raw.pop("mtp", None)
+    raw.pop("model_type", None)
     cfg = Qwen4ExpTextConfig(**raw)
     cfg._attn_implementation = "eager"
     cfg._experts_implementation = "eager"
@@ -143,10 +144,13 @@ def test_ngram_table_rows(flash_next_path):
         shard = 3
         start = table.starts[shard]
         name = f"{p}.shard_{shard}.weight"
-        want_w = nvfp4.Nvfp4Weight(ckpt.rows(name, 5, 9), ckpt.rows(name + "_scale", 5, 9).view(torch.uint8),
-                                   table.global_scale)
         got = table.rows(torch.tensor([start + 5, start + 6, start + 7, start + 8]))
-        torch.testing.assert_close(got, nvfp4.dequantize(want_w, torch.float32))
+        if table.nvfp4:
+            want_w = nvfp4.Nvfp4Weight(ckpt.rows(name, 5, 9), ckpt.rows(name + "_scale", 5, 9).view(torch.uint8),
+                                       table.global_scale)
+            torch.testing.assert_close(got, nvfp4.dequantize(want_w, torch.float32))
+        else:
+            torch.testing.assert_close(got, ckpt.rows(name, 5, 9).float() * table.scale)
 
 
 def test_short_prompt_matches_transformers(models):
