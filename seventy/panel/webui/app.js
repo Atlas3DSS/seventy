@@ -615,12 +615,13 @@ let nameByHand = false;
 /* The model name in the API when none is set: the name part of the model ID, else the folder name (seventy.hub). */
 function defaultName() { const m = currentModel(); return m ? m.name.split("/").pop() : ""; }
 
-/* The loop adapter (Models page) that fits the model: its layers and hidden size, safetensors weights, no experts;
-   installed or not. */
+/* The loop adapter (Models page) that fits the model: its layers, hidden size, experts and hyper-connection
+   streams; installed or not. */
 function modelAdapter() {
   const m = currentModel(), d = (m && m.details) || {};
   return adapters.find((a) => a.fits && a.fits.layers === d.layers && a.fits.hidden === d.hidden
-    && (a.fits.experts === undefined || a.fits.experts === (d.experts || 0)));
+    && (a.fits.experts === undefined || a.fits.experts === (d.experts || 0))
+    && (a.fits.streams || 1) === (d.streams || 1));
 }
 function loopState() {
   const a = modelAdapter(), ok = !!(a && a.installed);
@@ -678,7 +679,8 @@ function renderDrafters(want) {
   const m = modelList.find((x) => x.path === $("f-model").value);
   const mtp = !!(m && m.details && m.details.mtp);
   const target = (m && m.details) || {};
-  const fitsTarget = (d) => d.ok && (!d.details || !d.details.hidden || d.details.hidden === target.hidden) &&
+  const fitsTarget = (d) => d.ok && target.dflash2 !== false &&
+    (!d.details || !d.details.hidden || d.details.hidden === target.hidden) &&
     (!d.details || !d.details.target_layers || !target.layers || Math.max(...d.details.target_layers) < target.layers);
   const drafters = modelList.filter((x) => x.kind === "drafter");
   $("f-draft").replaceChildren(el("option", { value: "" }, "None"),
@@ -694,9 +696,11 @@ function draftNote() {
   const v = $("f-draft").value;
   $("f-mtp-box").hidden = v !== "mtp";
   $("f-mtpx-box").hidden = v !== "mtp" || !ggufMoe();
+  const m = modelList.find((x) => x.path === $("f-model").value);
+  const both = !(m && m.details && m.details.dflash2 === false) ? " On 4 GPUs, MTP and DFlash2 are about equally fast." : "";
   $("draft-note").textContent = v === "mtp"
-    ? "The MTP layer of the model drafts the tokens. You do not download a drafter. On 4 GPUs, MTP and DFlash2 are about equally fast."
-    : v ? "The DFlash2 drafter drafts the tokens. On 4 GPUs, MTP and DFlash2 are about equally fast."
+    ? "The MTP layer of the model drafts the tokens. You do not download a drafter." + both
+    : v ? "The DFlash2 drafter drafts the tokens." + both
       : "Without a drafter, each step makes one token for each stream.";
 }
 

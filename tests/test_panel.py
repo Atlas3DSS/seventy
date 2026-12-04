@@ -517,17 +517,20 @@ def test_expert_offload_is_refused_for_a_dense_model(model_path):
     assert any("host memory" in e for e in p["errors"])
 
 
-def test_a_drafter_for_another_model_is_refused(model_path, flash_next_path, drafter_path):
-    """The 27B's DFlash2 drafter (hidden size 5120, target layers up to 61) fits the 27B and not Flash-Next (hidden
-    size 2560, 48 layers): the plan refuses it."""
+def test_a_drafter_for_another_model_is_refused(model_path, flash_next_path, drafter_path, tmp_path):
+    """The 27B's DFlash2 drafter fits the 27B; a drafter of another hidden size that reads a layer past the 27B's
+    64 does not; Flash-Next (a Qwen4-Exp model) takes no DFlash2 drafter at all: the plan refuses it."""
     from seventy.config import load_config
 
     assert memory.drafter_problems(load_config(model_path), drafter_path) == []
-    bad = memory.drafter_problems(load_config(flash_next_path), drafter_path)
-    assert any("hidden size 5120" in b for b in bad) and any("48 layers" in b for b in bad)
+    (tmp_path / "config.json").write_text(json.dumps({"hidden_size": 2560,
+                                                      "dflash_config": {"target_layer_ids": [1, 70]}}))
+    bad = memory.drafter_problems(load_config(model_path), tmp_path)
+    assert any("hidden size 2560" in b for b in bad) and any("reads layer 70" in b for b in bad)
+    assert "MTP layer" in memory.drafter_problems(load_config(flash_next_path), drafter_path)[0]
     p = planner.plan(Settings(model=str(flash_next_path), gpus=[0, 1, 2, 3], draft_model=str(drafter_path)),
                      fake_inventory())
-    assert any("hidden size" in e for e in p["errors"])
+    assert any("Qwen3.5-architecture" in e for e in p["errors"])
 
 
 def test_probes_run_in_the_background_and_feed_the_plan(model_path, tmp_path, monkeypatch):

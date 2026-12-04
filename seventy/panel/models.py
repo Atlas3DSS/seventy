@@ -93,6 +93,8 @@ def classify(raw: dict, where: str, name: str, size: int, tokenizer: bool, mtp: 
         "max_context": t.max_context, "kv_heads": t.num_kv_heads, "mtp": mtp, "moe": t.is_moe,
         "experts": t.num_experts if t.is_moe else 0,
         "mtp_tokens": mtp_tokens_default(cfg.architecture),
+        "dflash2": cfg.text.exp is None,
+        "streams": cfg.text.exp.hc_count if cfg.text.exp is not None else 1,
         "gpu_counts": [n for n in GPU_COUNTS if not split_problems(cfg, n)],
         "fits": fits(cfg, size, gpu_bytes, gpu_count) if gpu_bytes and size else None,
     })
@@ -432,7 +434,8 @@ RECOMMENDED_ADAPTERS = (
      "needs": "about 0.2 GB on each GPU; each extra pass adds KV cache and state",
      "about": "recurrent depth: the core layers 16 to 31 run 2 to 4 times for each token (Looped-Qwen3.8-Flash-Next, "
               "the merged adapter): slower tokens, fewer of them for hard tasks",
-     "fits": {"layers": 48, "hidden": 2560, "experts": 512}, "passes": 2, "max_passes": 9, "base": "Flash-Next"},
+     "fits": {"layers": 48, "hidden": 2560, "experts": 512, "streams": 4}, "passes": 2, "max_passes": 9,
+     "base": "Flash-Next"},
     {"key": "loop-35b-a3b", "flavor": "Loop adapter", "kind": "for Qwen3.6-35B-A3B",
      "repo": "SV212/Qwen3.6-35B-A3B-Looped", "variant": None, "size": 0.76e9,
      "needs": "about 0.3 GB on each GPU; each extra pass adds KV cache and state",

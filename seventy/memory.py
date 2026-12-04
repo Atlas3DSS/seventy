@@ -145,7 +145,11 @@ class DrafterShape:
 
 def drafter_problems(cfg: ModelConfig, path: str | Path) -> list[str]:
     """Why a DFlash2 drafter (its config.json) does not fit a target model: drafters read the hidden states of
-    certain target layers (dflash_config.target_layer_ids), with the target's hidden size."""
+    certain target layers (dflash_config.target_layer_ids), with the target's hidden size, of a Qwen3.5-architecture
+    model (a Qwen4-Exp model has hyper-connection streams and drafts with its MTP layer)."""
+    if cfg.text.exp is not None:
+        return ["DFlash2 drafters work with Qwen3.5-architecture models; this model drafts with its MTP layer "
+                "(--draft-model mtp)"]
     try:
         raw = json.loads((Path(path) / "config.json").read_text())
     except (OSError, ValueError):
