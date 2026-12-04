@@ -326,10 +326,9 @@ def activation_estimate(cfg: ModelConfig, tp: int, prefill_budget: int = 8192, m
     LOGIT_ROWS at a time), the hidden states of the
     step (12 bytes a value; Qwen4-Exp models also their hc_count residual streams in FP32, 3 copies) and, with
     DFlash2, the captured features of 5 layers (with a loop adapter, loop_activation_bytes); the vision tower holds
-    about 0.19
-    GiB per megapixel at a width of 1152 (16.8 MP: 3.1 GiB on one GPU), and its attention splits over the GPUs, its
-    other parts do not; the CUDA graphs take up to a quarter GiB; and a tenth (at least 512 MiB) is kept for the
-    allocator."""
+    about 0.062 GiB per megapixel at a width of 1152 (16.8 MP: 1.0 GiB on one GPU), and its q, k, v and attention
+    output (about 55 %) split over the GPUs, its residual stream does not; the CUDA graphs take up to a quarter GiB;
+    and a tenth (at least 512 MiB) is kept for the allocator."""
     t = cfg.text
     from .model.qwen3_5 import LOGIT_ROWS
 
@@ -342,8 +341,8 @@ def activation_estimate(cfg: ModelConfig, tp: int, prefill_budget: int = 8192, m
     image = 0
     if vision and cfg.vision is not None:
         pixels = max_image_pixels or 16777216
-        per_mp = 0.19 * 2**30 * cfg.vision.hidden_size / 1152
-        image = int(per_mp * pixels / 1e6 * (0.5 + 0.5 / tp))
+        per_mp = 0.062 * 2**30 * cfg.vision.hidden_size / 1152
+        image = int(per_mp * pixels / 1e6 * (0.45 + 0.55 / tp))
         image = max(image, prompt + pixels // 1024 * 2 * t.hidden_size)
     activations = max(prompt, image)
     return activations + (256 << 20 if graphs else 0) + max(512 << 20, activations // 10)

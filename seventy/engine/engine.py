@@ -384,15 +384,16 @@ class Engine:
 
     def _vision_peak(self) -> tuple[int, int]:
         """(peak bytes of the vision tower for the largest image the server takes, bytes of its embeddings), from
-        two measured sizes (32 and 64 merged patches a side, about 1 and 4 megapixels: below that, fixed costs bend
-        the line; above, the peak grows with the pixels). A limit below 1 megapixel keeps the 1-megapixel peak."""
+        two measured sizes (48 and 64 merged patches a side, about 2.4 and 4.2 megapixels: below that, the fixed
+        memory of the tower's row chunks bends the line; above, the peak grows with the pixels). A limit below 2.4
+        megapixels keeps the 2.4-megapixel peak."""
         from .. import multimodal
 
         settings = multimodal.ImageSettings.from_model(self.config.model)
         largest = max(self.config.max_image_pixels or settings.max_pixels, settings.factor ** 2)
         side = settings.factor
         points = []
-        for n in (32, 64):
+        for n in (48, 64):
             pixels = np.zeros((n * side, n * side, 3), dtype=np.uint8)
             self._peak_reset()
             self.runner.encode("profile", pixels)

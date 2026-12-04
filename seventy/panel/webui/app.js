@@ -863,7 +863,7 @@ const TIPS = {
     "0 refuses requests with videos."],
   pixels: ["Largest image",
     "Larger images are made smaller to this number of pixels before the model sees them (1,000,000 pixels is about 1000 × 1000). Fewer pixels give fewer tokens and faster answers, but less detail.",
-    "The engine keeps memory free to read the largest image: about 0.19 GiB per million pixels on one GPU (about 3 GiB at the model limit of 16.8 million). A smaller limit, for example 4,000,000, gives that memory to the KV cache. Empty uses the model's own limit."],
+    "The engine keeps memory free to read the largest image: about 0.06 GiB per million pixels on one GPU (about 1 GiB at the model limit of 16.8 million). A smaller limit, for example 4,000,000, gives that memory to the KV cache when the largest image needs more than a prompt step. Empty uses the model's own limit."],
   name: ["Served model name",
     "The name that programs put in the \"model\" field of their API requests. It starts as the name of the selected model; change it if your programs ask for another name.",
     "Set a short name if your apps expect one, for example qwen3.8-27b."],

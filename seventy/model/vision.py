@@ -16,6 +16,10 @@ Numerics: FP16 weights and GEMM inputs. The residual stream is FP32: it reaches 
 where FP16 has a spacing of 4. The GEMMs that add to it give FP32 output. Attention uses PyTorch's memory-efficient
 SDPA kernel, which runs on sm_70 without materializing the score matrix.
 
+Memory: only the FP32 residual stream, q, k, v and the attention output cover the whole image. The row-wise work (patch
+embedding, norms, projections, MLP, merger) runs on CHUNK rows at a time; attention takes all heads at once (head groups
+would be slower for small images).
+
 Tensor parallel: heads and MLP columns are split over the ranks (qkv, fc1 and the merger's first Linear by output
 rows; proj, fc2 and the merger's second Linear by input columns). Partial sums are all-reduced in FP32, then the
 bias is added once, so every rank ends with the same embeddings.
@@ -33,6 +37,7 @@ from ..parallel import SINGLE, Parallel
 from ..upload import to_device
 
 _EPS = 1e-6
+CHUNK = 4096
 
 
 def _f16(t: torch.Tensor, device) -> torch.Tensor:
@@ -128,9 +133,10 @@ class VisionTower:
         t, h, w = grid
         return t * h * w // (self.cfg.spatial_merge_size ** 2)
 
-    def _positions(self, h: int, w: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Resampled position table [h * w, dim] (FP32) and rotary cos, sin [h * w, head_dim], block-major."""
-        dev, side, m = self.device, self.side, self.cfg.spatial_merge_size
+    def _row_taps(self, h: int, w: int) -> tuple:
+        """The position table resampled over the h patch rows ([h, side, dim], FP32) and the column taps for w: the
+        two halves of the bilinear resample (corners aligned); _positions finishes it for a band of rows."""
+        dev, side = self.device, self.side
 
         def taps(size: int):
             idx = torch.arange(size, dtype=torch.float32, device=dev)
@@ -141,17 +147,26 @@ class VisionTower:
             return lo.clamp(0, side - 1), (lo + 1).clamp(0, side - 1), 1.0 - frac, frac
 
         r0, r1, rw0, rw1 = taps(h)
-        c0, c1, cw0, cw1 = taps(w)
         t = self.pos_table
-        rows = rw0[:, None, None] * t[r0] + rw1[:, None, None] * t[r1]
-        grid = cw0[None, :, None] * rows[:, c0] + cw1[None, :, None] * rows[:, c1]
-        pos = block_major(grid, h, w, m)
+        return rw0[:, None, None] * t[r0] + rw1[:, None, None] * t[r1], taps(w)
+
+    def _positions(self, rows: torch.Tensor, cols: tuple, a: int, b: int, w: int) -> torch.Tensor:
+        """Resampled position table [(b - a) * w, dim] (FP32) of the patch rows a .. b (multiples of the merge size),
+        block-major: the rows a * w .. b * w of the whole image's block-major table."""
+        c0, c1, cw0, cw1 = cols
+        band = rows[a:b]
+        grid = cw0[None, :, None] * band[:, c0] + cw1[None, :, None] * band[:, c1]
+        return block_major(grid, b - a, w, self.cfg.spatial_merge_size)
+
+    def _rotary(self, h: int, w: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Rotary cos, sin [h * w, head_dim] (FP32), block-major."""
+        dev, m = self.device, self.cfg.spatial_merge_size
         hp = torch.arange(h, device=dev)[:, None].expand(h, w)
         wp = torch.arange(w, device=dev)[None, :].expand(h, w)
         hw = block_major(torch.stack([hp, wp], dim=-1), h, w, m).float()
         ang = torch.cat([hw[:, :1] * self.inv_freq, hw[:, 1:] * self.inv_freq], dim=-1)
         ang = torch.cat([ang, ang], dim=-1)
-        return pos, ang.cos(), ang.sin()
+        return ang.cos(), ang.sin()
 
     def _reduce(self, x: torch.Tensor) -> torch.Tensor:
         if self.par.size > 1:
@@ -166,24 +181,37 @@ class VisionTower:
         return (xf * cos[:, None] + rot * sin[:, None]).half()
 
     def _block(self, blk: VisionBlock, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        n = x.shape[0]
-        h = F.layer_norm(x, (blk.dim,), blk.norm1[0], blk.norm1[1], _EPS).half()
-        qkv = F.linear(h, blk.qkv_w, blk.qkv_b).view(n, 3, blk.heads, blk.head_dim)
-        q = self._rotate(qkv[:, 0], cos, sin).transpose(0, 1)[None]
-        k = self._rotate(qkv[:, 1], cos, sin).transpose(0, 1)[None]
-        v = qkv[:, 2].transpose(0, 1)[None]
+        """One transformer block on x (FP32 [n, dim], updated in place). The row-wise parts run on CHUNK rows at a
+        time, so beyond x only q, k, v and the attention output cover all rows."""
+        n, hd = x.shape[0], blk.head_dim
+        q, k, v = (torch.empty(1, blk.heads, n, hd, dtype=torch.float16, device=x.device) for _ in range(3))
+        for a in range(0, n, CHUNK):
+            b = min(n, a + CHUNK)
+            h = F.layer_norm(x[a:b], (blk.dim,), blk.norm1[0], blk.norm1[1], _EPS).half()
+            qkv = F.linear(h, blk.qkv_w, blk.qkv_b).view(b - a, 3, blk.heads, hd)
+            q[0, :, a:b] = self._rotate(qkv[:, 0], cos[a:b], sin[a:b]).transpose(0, 1)
+            k[0, :, a:b] = self._rotate(qkv[:, 1], cos[a:b], sin[a:b]).transpose(0, 1)
+            v[0, :, a:b] = qkv[:, 2].transpose(0, 1)
         with sdpa_kernel([SDPBackend.EFFICIENT_ATTENTION]):
             o = F.scaled_dot_product_attention(q, k, v)
-        o = o[0].transpose(0, 1).reshape(n, blk.heads * blk.head_dim)
-        x = x + self._reduce(torch.mm(o, blk.proj_w.T, out_dtype=torch.float32)) + blk.proj_b
-        h = F.layer_norm(x, (blk.dim,), blk.norm2[0], blk.norm2[1], _EPS).half()
-        h = F.gelu(F.linear(h, blk.fc1_w, blk.fc1_b), approximate="tanh")
-        return x + self._reduce(torch.mm(h, blk.fc2_w.T, out_dtype=torch.float32)) + blk.fc2_b
+        del q, k, v
+        for a in range(0, n, CHUNK):
+            b = min(n, a + CHUNK)
+            xa = x[a:b]
+            oa = o[0, :, a:b].transpose(0, 1).reshape(b - a, blk.heads * hd)
+            xa += self._reduce(torch.mm(oa, blk.proj_w.T, out_dtype=torch.float32))
+            xa += blk.proj_b
+            h = F.layer_norm(xa, (blk.dim,), blk.norm2[0], blk.norm2[1], _EPS).half()
+            h = F.gelu(F.linear(h, blk.fc1_w, blk.fc1_b), approximate="tanh")
+            xa += self._reduce(torch.mm(h, blk.fc2_w.T, out_dtype=torch.float32))
+            xa += blk.fc2_b
+        return x
 
     @torch.inference_mode()
     def encode(self, image: torch.Tensor) -> torch.Tensor:
         """uint8 [H, W, 3] image or [2, H, W, 3] video frame pair (already resized) to FP16 embeddings
-        [tokens, out_hidden_size] in LLM order."""
+        [tokens, out_hidden_size] in LLM order. The patch embedding and the merger run on bands of about CHUNK
+        patches (whole merge blocks), so only the FP32 residual stream x grows with the whole image."""
         c = self.cfg
         p, m = c.patch_size, c.spatial_merge_size
         if image.dtype != torch.uint8 or image.dim() not in (3, 4) or image.shape[-1] != 3:
@@ -192,14 +220,26 @@ class VisionTower:
             raise ValueError(f"image sides must be multiples of {p * m}")
         image = image.to(self.device, non_blocking=True)
         h, w = image.shape[-3] // p, image.shape[-2] // p
-        patches = patchify(image, p, m, c.temporal_patch_size).half()
-        x = torch.mm(patches, self.patch_w.T, out_dtype=torch.float32) + self.patch_b
-        pos, cos, sin = self._positions(h, w)
-        x = x + pos
+        x = torch.empty(h * w, c.hidden_size, dtype=torch.float32, device=self.device)
+        rows, cols = self._row_taps(h, w)
+        band = max(m, CHUNK // w // m * m)
+        for a in range(0, h, band):
+            b = min(h, a + band)
+            patches = patchify(image[..., a * p : b * p, :, :], p, m, c.temporal_patch_size).half()
+            xa = x[a * w : b * w]
+            xa.copy_(torch.mm(patches, self.patch_w.T, out_dtype=torch.float32) + self.patch_b)
+            xa += self._positions(rows, cols, a, b, w)
+        del rows
+        cos, sin = self._rotary(h, w)
         for blk in self.blocks:
             x = self._block(blk, x, cos, sin)
-        y = F.layer_norm(x, (c.hidden_size,), self.merge_norm[0], self.merge_norm[1], _EPS).half()
-        y = y.view(-1, c.hidden_size * m * m)
-        y = F.gelu(F.linear(y, self.merge_fc1_w, self.merge_fc1_b))
-        y = self._reduce(torch.mm(y, self.merge_fc2_w.T, out_dtype=torch.float32)) + self.merge_fc2_b
-        return y.half()
+        del cos, sin
+        out = torch.empty(h * w // (m * m), c.out_hidden_size, dtype=torch.float16, device=self.device)
+        for a in range(0, h * w, CHUNK):
+            b = min(h * w, a + CHUNK)
+            y = F.layer_norm(x[a:b], (c.hidden_size,), self.merge_norm[0], self.merge_norm[1], _EPS).half()
+            y = y.view(-1, c.hidden_size * m * m)
+            y = F.gelu(F.linear(y, self.merge_fc1_w, self.merge_fc1_b))
+            y = self._reduce(torch.mm(y, self.merge_fc2_w.T, out_dtype=torch.float32)) + self.merge_fc2_b
+            out[a // (m * m) : b // (m * m)] = y
+        return out
