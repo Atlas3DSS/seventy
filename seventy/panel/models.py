@@ -223,8 +223,11 @@ def check_remote(repo: str, revision: str | None = None, endpoint: str | None = 
 
 
 GGUF_BASE_FILES = ("config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json", "vocab.json",
-                   "merges.txt", "chat_template.jinja", "preprocessor_config.json", "video_preprocessor_config.json")
-"""The files of the Hugging Face base model that a GGUF folder takes (configuration and tokenizer)."""
+                   "merges.txt", "chat_template.jinja", "preprocessor_config.json", "video_preprocessor_config.json",
+                   "encoding_qwen4.py", "tokenizer-compat/tokenizer.json", "tokenizer-compat/tokenizer_config.json",
+                   "tokenizer-compat/chat_template.jinja")
+"""The files of the Hugging Face base model that a GGUF folder takes (configuration and tokenizer; Qwen4 models
+keep the Hugging Face tokenizer in tokenizer-compat, and encoding_qwen4.py marks their chat encoding)."""
 
 
 def gguf_variants(files) -> dict[str, list[str]]:
@@ -564,6 +567,7 @@ class Downloads:
             folder.mkdir(parents=True, exist_ok=True)
             for name, target in links.items():
                 link = folder / name
+                link.parent.mkdir(parents=True, exist_ok=True)
                 if link.is_symlink() or link.exists():
                     link.unlink()
                 link.symlink_to(target.resolve())
