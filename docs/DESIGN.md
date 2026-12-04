@@ -150,6 +150,9 @@ The planner and the engine use one memory model. Per GPU:
   adds one more attention layer (its own keys and values) and has no per-request state.
 - The engine measures the real peak of each piece at startup and stores it, so the panel can show what fits
   before it starts the engine.
+- Host memory: the host tier of the prefix cache (`--host-cache-gib`, by default a quarter of the free RAM) is
+  page-locked when the engine starts. Each rank keeps its own share of the KV blocks and states, in the layout of
+  its GPU cache, so moving an entry is one copy per kind of data on each GPU.
 
 ## Correctness
 
