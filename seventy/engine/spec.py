@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import torch
 
-from .sampling import RowState, _apply_penalties, _filter
+from .sampling import KMAX, RowState, _apply_penalties, _filter
 
 
 def _plain(r: RowState) -> bool:
@@ -68,9 +68,6 @@ def accept(logits: torch.Tensor, drafts: list[int], q: torch.Tensor | None, cand
         out.append(int(torch.multinomial((residual / total if total > 0 else p).cpu(), 1, generator=gen)))
         return i, out
     return k, out
-
-
-KMAX = 64
 
 
 def merge_top(vals: list[torch.Tensor], ids: list[torch.Tensor],

@@ -6,6 +6,10 @@ from dataclasses import dataclass, field
 
 import torch
 
+KMAX = 64
+"""Most top_k for which a sampled row takes the sampler on the device (sample_top) and the device acceptance of
+speculative steps: the filters then act on the top KMAX logits only, which is exact."""
+
 
 @dataclass
 class SamplingParams:
@@ -111,34 +115,77 @@ def logprobs_of(logits: torch.Tensor, tokens: torch.Tensor, n: int, rows: int = 
     return out
 
 
+def on_device(row: RowState) -> bool:
+    """Whether sample_top can give a row's next token: no penalties, at least min_tokens out, and greedy or a top_k
+    of 1 .. KMAX."""
+    p = row.params
+    if p.repetition_penalty != 1.0 or p.presence_penalty or p.frequency_penalty or len(row.output) < p.min_tokens:
+        return False
+    return p.temperature == 0 or 1 <= p.top_k <= KMAX
+
+
+def sample_top(logits: torch.Tensor, settings: torch.Tensor) -> torch.Tensor:
+    """The next token of each row of FP32 logits [B, V], on their device, for all rows at once. settings: FP32
+    [5, B] of temperature, top_k, top_p, min_p and a uniform random number u per row. A greedy row (temperature 0)
+    takes the argmax. A sampled row takes the top KMAX logits divided by the temperature, keeps the top_k of them,
+    then the smallest set whose probability reaches top_p and the tokens of at least min_p times the top
+    probability (as _filter), and returns the token where the cumulative probability passes u."""
+    temp, top_k, top_p, min_p, u = settings
+    k = min(KMAX, logits.shape[-1])
+    vals, idx = torch.topk(logits, k, dim=-1)
+    ranks = torch.arange(k, device=logits.device)
+    safe = torch.where(temp > 0, temp, torch.ones_like(temp))
+    vals = (vals / safe[:, None]).masked_fill(ranks >= top_k[:, None], float("-inf"))
+    probs = torch.softmax(vals, dim=-1)
+    keep = (torch.cumsum(probs, -1) - probs) <= top_p[:, None]
+    keep &= probs >= min_p[:, None] * probs[:, :1]
+    keep[:, 0] = True
+    probs = probs * keep
+    cdf = torch.cumsum(probs / probs.sum(-1, keepdim=True), -1)
+    pick = (cdf < u[:, None]).sum(-1).clamp(max=k - 1)
+    return torch.where(temp > 0, idx.gather(1, pick[:, None])[:, 0], logits.argmax(-1))
+
+
 def sample(logits: torch.Tensor, rows: list[RowState], eos_ids: tuple[int, ...] = ()) -> tuple[list[int], list]:
-    """The next token of each row, and its logprobs (None for rows that did not ask for them)."""
-    tokens = []
-    greedy = all(r.params.temperature == 0 and r.params.repetition_penalty == 1.0 and not r.params.presence_penalty
-                 and not r.params.frequency_penalty and len(r.output) >= r.params.min_tokens for r in rows)
-    if greedy:
-        chosen = logits.argmax(-1)
-        tokens = chosen.tolist()
-    else:
-        for i, row in enumerate(rows):
-            p = row.params
-            x = logits[i].clone()
-            x = _apply_penalties(x, row)
-            if len(row.output) < p.min_tokens:
-                for t in (*eos_ids, *p.stop_token_ids):
-                    x[t] = float("-inf")
-            if p.temperature == 0:
-                tokens.append(int(x.argmax()))
-                continue
-            x = _filter(x / p.temperature, p)
-            probs = torch.softmax(x, dim=-1).cpu()
-            tokens.append(int(torch.multinomial(probs, 1, generator=row.generator)))
-        chosen = torch.tensor(tokens, device=logits.device)
+    """The next token of each row, and its logprobs (None for rows that did not ask for them). The rows that
+    on_device accepts take sample_top together (greedy ones only: the argmax), with one random number each from their
+    generator; the others take the host path (penalties, min_tokens, any top_k) one at a time."""
+    tokens = [0] * len(rows)
+    fast = [i for i, r in enumerate(rows) if on_device(r)]
+    if fast:
+        sel = logits if len(fast) == len(rows) else logits[torch.tensor(fast, device=logits.device)]
+        params = [rows[i].params for i in fast]
+        if all(p.temperature == 0 for p in params):
+            got = sel.argmax(-1).tolist()
+        else:
+            settings = torch.tensor([[p.temperature for p in params], [p.top_k for p in params],
+                                     [p.top_p for p in params], [p.min_p for p in params],
+                                     [float(torch.rand((), generator=rows[i].generator)) if p.temperature > 0
+                                      else 0.0 for i, p in zip(fast, params)]], dtype=torch.float32)
+            got = sample_top(sel, settings.to(logits.device, non_blocking=True)).tolist()
+        for i, t in zip(fast, got):
+            tokens[i] = t
+    done = set(fast)
+    for i, row in enumerate(rows):
+        if i in done:
+            continue
+        p = row.params
+        x = logits[i].clone()
+        x = _apply_penalties(x, row)
+        if len(row.output) < p.min_tokens:
+            for t in (*eos_ids, *p.stop_token_ids):
+                x[t] = float("-inf")
+        if p.temperature == 0:
+            tokens[i] = int(x.argmax())
+            continue
+        x = _filter(x / p.temperature, p)
+        probs = torch.softmax(x, dim=-1).cpu()
+        tokens[i] = int(torch.multinomial(probs, 1, generator=row.generator))
     lps = [None] * len(rows)
     want = [i for i, r in enumerate(rows) if r.params.logprobs is not None]
     if want:
         n = max(rows[i].params.logprobs for i in want)
-        got = logprobs_of(logits[want], chosen[want], n)
+        got = logprobs_of(logits[want], torch.tensor([tokens[i] for i in want], device=logits.device), n)
         for i, lp in zip(want, got):
             lp.top = lp.top[: rows[i].params.logprobs]
             lps[i] = lp
