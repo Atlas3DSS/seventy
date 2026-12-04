@@ -57,6 +57,13 @@
   SEVENTY_TEST_MODEL=/path/to/checkpoint .venv/bin/pytest -m model
   ```
 
+- The tests of the Qwen4 chat encoding read the tokenizer of a Qwen4 checkpoint (`Qwen/Qwen4-35B-A3B` or
+  `Qwen/Qwen4-35B-A3B-FP8` in the Hugging Face cache, or the folder in `SEVENTY_TEST_QWEN4_MODEL`):
+
+  ```
+  SEVENTY_TEST_QWEN4_MODEL=/path/to/Qwen4-35B-A3B .venv/bin/pytest tests/test_qwen4_chat.py
+  ```
+
 ## Test an installed wheel
 
 Use these steps to test a release wheel on a machine, for example on a new machine before or after a release.
