@@ -29,6 +29,24 @@ def spec_buckets(limit: int, mode: str | None = None) -> tuple[int, ...]:
     return tuple(range(1, limit + 1))
 
 
+EVERY_SIZE = 16
+"""Decode steps without a drafter get a graph for every batch size up to this many sequences."""
+
+
+def decode_buckets(slots: int, mode: str | None = None) -> tuple[int, ...]:
+    """Batch sizes that get a graph of a decode step without a drafter, for up to slots sequences: every size up to
+    EVERY_SIZE, then the powers of two (mode "all", the default), or only the powers of two (mode "pow2";
+    SEVENTY_DECODE_BUCKETS sets the mode); slots itself too when it is at most 64. A batch replays the smallest graph
+    that holds it. With powers of two only, Qwen4-35B-A3B on one GPU took the step time of 4 sequences for 3 and of 8
+    for 5 to 7."""
+    slots = max(1, slots)
+    if (mode or os.environ.get("SEVENTY_DECODE_BUCKETS", "all")) == "pow2":
+        out = tuple(b for b in BUCKETS if b <= slots)
+    else:
+        out = tuple(range(1, min(slots, EVERY_SIZE) + 1)) + tuple(b for b in BUCKETS if EVERY_SIZE < b <= slots)
+    return out + ((slots,) if slots not in out and slots <= 64 else ())
+
+
 class DecodeGraphs:
     def __init__(self, model, cache: ModelCache, device: torch.device, max_blocks_per_seq: int,
                  buckets: tuple[int, ...] = BUCKETS):

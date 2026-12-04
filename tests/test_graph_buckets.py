@@ -1,14 +1,15 @@
-"""The shapes of the speculative CUDA graphs: the batch sizes that get a graph (every size up to the limit by
-default, the powers of two and the limit with SEVENTY_SPEC_BUCKETS=pow2), the rows each graph verifies for each
-sequence (the whole drafter block up to a budget of rows per step, then fewer), and the packed inputs of a graph
-that verifies fewer rows than the drafter drafts."""
+"""The shapes of the CUDA graphs: the batch sizes that get a decode graph without a drafter (every size up to 16,
+then the powers of two; powers of two only with SEVENTY_DECODE_BUCKETS=pow2) and a speculative graph (every size up
+to the limit by default, the powers of two and the limit with SEVENTY_SPEC_BUCKETS=pow2), the rows each graph
+verifies for each sequence (the whole drafter block up to a budget of rows per step, then fewer), and the packed
+inputs of a graph that verifies fewer rows than the drafter drafts."""
 
 import types
 
 import pytest
 import torch
 
-from seventy.engine.graphs import spec_buckets
+from seventy.engine.graphs import decode_buckets, spec_buckets
 from seventy.engine.spec_graphs import MIN_ROWS, ROW_BUDGET, SpecGraphs, verify_rows
 
 
@@ -23,6 +24,22 @@ def test_powers_of_two_on_request(monkeypatch):
     assert spec_buckets(12, "pow2") == (1, 2, 4, 8, 12)
     monkeypatch.setenv("SEVENTY_SPEC_BUCKETS", "pow2")
     assert spec_buckets(6) == (1, 2, 4, 6)
+
+
+def test_every_small_batch_size_gets_a_decode_graph(monkeypatch):
+    monkeypatch.delenv("SEVENTY_DECODE_BUCKETS", raising=False)
+    assert decode_buckets(8) == (1, 2, 3, 4, 5, 6, 7, 8)
+    assert decode_buckets(1) == (1,)
+    assert decode_buckets(0) == (1,)
+    assert decode_buckets(40) == tuple(range(1, 17)) + (32, 40)
+    assert decode_buckets(128) == tuple(range(1, 17)) + (32, 64)
+
+
+def test_decode_graphs_in_powers_of_two_on_request(monkeypatch):
+    assert decode_buckets(8, "pow2") == (1, 2, 4, 8)
+    assert decode_buckets(12, "pow2") == (1, 2, 4, 8, 12)
+    monkeypatch.setenv("SEVENTY_DECODE_BUCKETS", "pow2")
+    assert decode_buckets(6) == (1, 2, 4, 6)
 
 
 def test_verify_rows_keep_about_the_row_budget_per_step(monkeypatch):

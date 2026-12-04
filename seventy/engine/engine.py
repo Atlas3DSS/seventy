@@ -298,12 +298,9 @@ class Engine:
             margin = self.drafter.table_margin(config.block_size) if self.runner.mtp else 0
             self.runner.capture_spec(need + margin, spec_buckets(limit))
         if graphs and self.drafter is None:
-            from .graphs import BUCKETS
+            from .graphs import decode_buckets
 
-            buckets = tuple(b for b in BUCKETS if b <= max(1, slots))
-            if slots not in buckets and slots <= 64:
-                buckets += (slots,)
-            self.runner.capture(need, buckets)
+            self.runner.capture(need, decode_buckets(slots))
         torch.cuda.synchronize(self.device)
         graph_bytes = max(0, torch.cuda.memory_reserved(self.device) - before_graphs)
         self.scheduler = Scheduler(num_blocks, config.block_size, total_slots, config.max_model_len,

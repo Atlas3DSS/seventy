@@ -210,6 +210,7 @@ engine or for the tests. Without the variable, the default path runs.
 | `SEVENTY_DRAFTER_WALK` | `torch` | Drafter selector walk in PyTorch |
 | `SEVENTY_SPEC_ACCEPT` | `torch` | Speculative acceptance in PyTorch |
 | `SEVENTY_SPEC_BUCKETS` | `pow2` | Graphs of speculative steps only for 1, 2, 4 and 8 sequences (a batch of 5 to 7 sequences replays the graph of 8) |
+| `SEVENTY_DECODE_BUCKETS` | `pow2` | Graphs of decode steps without a drafter only for 1, 2, 4 and 8 sequences (a batch of 3 replays the graph of 4, 5 to 7 sequences the graph of 8) |
 | `SEVENTY_MOE_ROWS` | `2` | Pairs per slot of the grouped MoE GEMM (2, 4 or 8) |
 | `SEVENTY_MOE_COLS` | `2` | Output columns per warp of the grouped MoE GEMM (2, 4 or 8) |
 | `SEVENTY_FP8_LINEAR` | `1` | `0` loads FP8 and MXFP8 modules as FP16 instead of keeping them for the FP8 GEMM |
