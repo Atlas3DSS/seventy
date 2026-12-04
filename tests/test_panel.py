@@ -58,6 +58,15 @@ def test_settings_command_passes_the_mtp_tokens_only_to_the_mtp_drafter():
     assert "--draft-model" not in Settings(model="/m", gpus=[0]).command()
 
 
+def test_settings_command_passes_the_host_cache_only_when_set():
+    assert "--host-cache-gib" not in Settings(model="/m", gpus=[0]).command()
+    cmd = Settings(model="/m", gpus=[0], host_cache_gib=12.5).command()
+    assert cmd[cmd.index("--host-cache-gib") + 1] == "12.5"
+    cmd = Settings(model="/m", gpus=[0], host_cache_gib=0).command()
+    assert cmd[cmd.index("--host-cache-gib") + 1] == "0"
+    assert "--host-cache-gib" not in Settings(model="/m", gpus=[0], host_cache_gib=8, prefix_cache=False).command()
+
+
 def test_settings_command_leaves_the_mtp_tokens_to_the_model_and_passes_the_gguf_options():
     """Without mtp_tokens the engine takes the model's own count; mtp_experts goes only with the MTP drafter."""
     cmd = Settings(model="/m", gpus=[0], draft_model="mtp", mtp_experts="q2_0", gguf_int8=True).command()

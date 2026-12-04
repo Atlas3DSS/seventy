@@ -125,6 +125,22 @@ def test_a_full_host_tier_drops_its_oldest_entries():
     assert again.status is Status.FINISHED
 
 
+def test_host_tier_size_splits_the_memory_over_ranks_slots_and_blocks(monkeypatch):
+    from seventy import memory
+
+    gib = 2**30
+    assert memory.host_tier(0, True, 1, 1 << 20, 64 << 20, 10**6) == (0, 0)
+    assert memory.host_tier(8, False, 1, 1 << 20, 64 << 20, 10**6) == (0, 0)
+    blocks, slots = memory.host_tier(8, True, 2, 1 << 20, 64 << 20, 10**6)
+    assert slots == int(4 * gib * memory.HOST_SLOT_SHARE) // (64 << 20)
+    assert blocks == (4 * gib - slots * (64 << 20)) // (1 << 20)
+    assert memory.host_tier(8, True, 2, 1 << 20, 64 << 20, 100) == (100, slots)
+    monkeypatch.setattr(memory, "available_host_bytes", lambda: 40 * gib)
+    assert memory.host_tier(None, True, 1, 1 << 20, 64 << 20, 10**6) == memory.host_tier(10, True, 1, 1 << 20,
+                                                                                         64 << 20, 10**6)
+    assert memory.host_tier(0.1, True, 1, 1 << 20, 64 << 20, 10**6) == (0, 0)
+
+
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_model_cache_moves_blocks_and_slots_to_the_host_and_back(device):
     if device == "cuda" and not torch.cuda.is_available():
