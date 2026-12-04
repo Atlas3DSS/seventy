@@ -148,7 +148,7 @@ def worker_main(rank: int, size: int, port: int, backend: str, device_name: str,
                 conn.send(("ok", None))
                 continue
             if msg[0] == "init":
-                _, num_blocks, block_size, slots, kv_name = msg
+                _, num_blocks, block_size, slots, kv_name, host = msg
                 cache = ModelCache(cfg.text, num_blocks, block_size, slots, dtype, device, par=Parallel(rank, size),
                                    kv_dtype=getattr(torch, kv_name),
                                    extra_attention_layers=(cfg.text.num_layers,) if mtp else (),
@@ -156,6 +156,8 @@ def worker_main(rank: int, size: int, port: int, backend: str, device_name: str,
                 if drafter is not None:
                     drafter.allocate(slots)
                     cache.slot_peers.append(drafter)
+                if host[0]:
+                    cache.allocate_host(*host)
                 runner = ModelRunner(model, cache, device, (), drafter)
                 conn.send(("ok", None))
                 continue

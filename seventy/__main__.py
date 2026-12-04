@@ -178,8 +178,9 @@ def cmd_engine(args: argparse.Namespace) -> int:
         activation_reserve_gib=args.activation_reserve,
         kv_dtype=args.kv_cache_dtype, tensor_parallel=tp, cuda_graphs=not args.no_cuda_graphs,
         draft_model=draft_model, mtp_tokens=args.mtp_tokens, prefix_cache=not args.no_prefix_cache,
-        cache_entries=args.cache_entries, yarn_factor=args.yarn_factor, expert_offload=args.expert_offload,
-        expert_profile=args.expert_profile, vision=not args.no_vision, max_image_pixels=args.max_image_pixels,
+        cache_entries=args.cache_entries, host_cache_gib=args.host_cache_gib, yarn_factor=args.yarn_factor,
+        expert_offload=args.expert_offload, expert_profile=args.expert_profile, vision=not args.no_vision,
+        max_image_pixels=args.max_image_pixels,
         loop_adapter=loop_adapter, loop_passes=passes,
     )
     server = ServerConfig(
@@ -268,6 +269,10 @@ def main(argv: list[str] | None = None) -> int:
                           "its GPU memory goes to the KV cache")
     eng.add_argument("--cache-entries", type=int, default=0,
                      help="prefix-cache entries (state slots) besides the running streams (default: three per stream)")
+    eng.add_argument("--host-cache-gib", type=float, default=None,
+                     help="host memory (GiB, all GPUs together) for prefix-cache entries that leave the GPUs, so "
+                          "that they come back instead of being computed again (default: a quarter of the "
+                          "available memory; 0: off)")
     eng.add_argument("--default-chat-template-kwargs", help='JSON, for example {"enable_thinking": false}')
     eng.add_argument("--max-tokens-default", type=int)
     eng.add_argument("--max-image-pixels", type=int,

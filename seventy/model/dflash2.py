@@ -203,6 +203,10 @@ class Drafter:
         """Free the context rings (before the KV cache is made again at another size)."""
         self.k_ring = self.v_ring = None
 
+    def slot_tensors(self) -> list[tuple[torch.Tensor, int]]:
+        """(tensor, dimension of the slot index) of the per-slot context rings (ModelCache.slot_tensors)."""
+        return [(self.k_ring, 1), (self.v_ring, 1)]
+
     def _rope(self, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         ang = positions.float()[:, None] * self.inv_freq
         return torch.cos(ang), torch.sin(ang)

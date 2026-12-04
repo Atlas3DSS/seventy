@@ -16,6 +16,12 @@ Prompt snapshots: for prompts of SNAPSHOT_MIN tokens or more, prefill stops one 
 the state at that point becomes an entry too, so the same prompt sent again computes only its last token (and a
 request that diverges inside its output still reuses its prompt).
 
+Host tier (optional, HostTier): an entry that eviction takes from the GPU, unless it is spare, moves to host blocks
+and a host slot (page-locked RAM, ModelCache.allocate_host) instead of being dropped; a sequence that is preempted
+becomes an entry first, so it moves there too. A request whose longest match is a host entry gets GPU blocks and its
+slot filled from the host and computes only the rest. The host tier evicts spare entries first, then the least
+recently used.
+
 Eviction takes spare entries first, then the least recently used. An entry is spare when a newer entry extends it (a
 conversation's earlier turn; a snapshot only when a newer snapshot extends it: a final entry never supersedes the
 snapshot of its own prompt, which the next turn needs when it diverges inside the output), or when it diverged: a
@@ -179,41 +185,119 @@ logits over the whole vocabulary (about 1 MB per row for the Qwen3.8 vocabulary)
 
 @dataclass
 class CacheEntry:
+    """A prefix-cache entry: the KV blocks and state slot after `tokens`, on the GPU (blocks, slot) or in the host
+    tier (host_blocks, host_slot; blocks empty and slot None)."""
+
     tokens: list[int]
     blocks: list[int]
-    slot: int
+    slot: int | None
     used: int
     snapshot: bool = False
     superseded: bool = False
     diverged: bool = False
+    host_blocks: list[int] = field(default_factory=list)
+    host_slot: int | None = None
+
+    @property
+    def on_host(self) -> bool:
+        return self.host_slot is not None
 
     @property
     def spare(self) -> bool:
         return self.superseded or self.diverged
 
 
+class HostTier:
+    """Host blocks and slots for prefix-cache entries off the GPU, and those entries. The spill copies collect in
+    `spills` until the scheduler puts them at the start of a plan's copies (before anything reuses the GPU blocks
+    and slots they read); entries in `busy` are being fetched by the plan in the making and stay."""
+
+    def __init__(self, num_blocks: int, num_slots: int, block_size: int):
+        self.blocks = BlockAllocator(num_blocks)
+        self.slots = SlotAllocator(num_slots)
+        self.block_size = block_size
+        self.entries: list[CacheEntry] = []
+        self.spills: list[tuple] = []
+        self.busy: set[int] = set()
+        self.stored = 0
+        self.hits = 0
+        self.hit_tokens = 0
+
+    def _evict(self) -> bool:
+        candidates = [e for e in self.entries if id(e) not in self.busy]
+        if not candidates:
+            return False
+        e = min(candidates, key=lambda x: (not x.spare, x.used))
+        self.entries.remove(e)
+        self.blocks.give(e.host_blocks)
+        self.slots.give(e.host_slot)
+        return True
+
+    def store(self, e: CacheEntry) -> bool:
+        """Move a GPU entry here (spill copies of its blocks and slot); False when it does not fit."""
+        n = len(e.blocks)
+        if n > self.blocks.total or not self.slots.total:
+            return False
+        got = self.blocks.take(n)
+        while got is None and self._evict():
+            got = self.blocks.take(n)
+        if got is None:
+            return False
+        slot = self.slots.take()
+        while slot is None and self._evict():
+            slot = self.slots.take()
+        if slot is None:
+            self.blocks.give(got)
+            return False
+        self.spills.append(("spill", list(e.blocks), got))
+        self.spills.append(("spill_slot", e.slot, slot))
+        self.entries.append(CacheEntry(e.tokens, [], None, e.used, e.snapshot, e.superseded, e.diverged, got, slot))
+        self.stored += 1
+        return True
+
+    def clear(self) -> None:
+        """Drop every host entry."""
+        for e in self.entries:
+            self.blocks.give(e.host_blocks)
+            self.slots.give(e.host_slot)
+        self.entries = []
+
+    def take_spills(self) -> list[tuple]:
+        """The spill copies since the last call; the entries fetched meanwhile can be evicted again."""
+        out = self.spills
+        self.spills = []
+        self.busy.clear()
+        return out
+
+
 class PrefixCache:
-    def __init__(self, blocks: BlockAllocator, slots: SlotAllocator, max_entries: int):
+    def __init__(self, blocks: BlockAllocator, slots: SlotAllocator, max_entries: int,
+                 host: HostTier | None = None):
         self.blocks = blocks
         self.slots = slots
         self.max_entries = max_entries
+        self.host = host
         self.entries: list[CacheEntry] = []
         self.clock = itertools.count()
         self.pinned: CacheEntry | None = None
         self.hits = 0
         self.hit_tokens = 0
 
+    def _all(self) -> list[CacheEntry]:
+        return self.entries + self.host.entries if self.host is not None else self.entries
+
     def lookup(self, tokens: list[int]) -> CacheEntry | None:
-        """The entry with the longest token prefix of `tokens` (leaving at least one token to compute)."""
+        """The entry with the longest token prefix of `tokens` (leaving at least one token to compute), on the GPU
+        or in the host tier; the GPU entry when both have the same tokens."""
         best = None
-        for e in self.entries:
+        for e in self._all():
             n = len(e.tokens)
             if n < len(tokens) and (best is None or n > len(best.tokens)) and tokens[:n] == e.tokens:
                 best = e
         if best is not None:
             best.used = next(self.clock)
             n = len(best.tokens)
-            for e in self.entries:
+            for e in self._all():
                 if len(e.tokens) > n and not e.diverged and e.tokens[:n] == best.tokens:
                     e.diverged = True
         return best
@@ -236,14 +320,20 @@ class PrefixCache:
                 self.blocks.give(blocks)
                 self.slots.give(slot)
                 return
-        for e in self.entries:
+        for e in self._all():
             if (not e.snapshot or snapshot) and len(e.tokens) < n and tokens[: len(e.tokens)] == e.tokens:
                 e.superseded = True
+        if self.host is not None:
+            for e in self.host.entries:
+                if len(e.tokens) == n and e.tokens == tokens:
+                    e.superseded = True
         while len(self.entries) >= self.max_entries:
             self.evict()
         self.entries.append(CacheEntry(tokens, blocks, slot, next(self.clock), snapshot))
 
     def evict(self) -> bool:
+        """Free the GPU blocks and slot of one entry (spare first, then the least recently used); an entry that is
+        not spare moves to the host tier if there is one."""
         if not self.entries:
             return False
         candidates = [x for x in self.entries if x is not self.pinned]
@@ -251,6 +341,8 @@ class PrefixCache:
             return False
         e = min(candidates, key=lambda x: (not x.spare, x.used))
         self.entries.remove(e)
+        if self.host is not None and not e.spare:
+            self.host.store(e)
         self.blocks.give(e.blocks)
         self.slots.give(e.slot)
         return True
@@ -288,14 +380,16 @@ class Plan:
 
 class Scheduler:
     def __init__(self, num_blocks: int, block_size: int, num_slots: int, max_model_len: int,
-                 prefill_budget: int = 4096, max_running: int | None = None, cache_entries: int = 0):
+                 prefill_budget: int = 4096, max_running: int | None = None, cache_entries: int = 0,
+                 host_blocks: int = 0, host_slots: int = 0):
         self.blocks = BlockAllocator(num_blocks)
         self.slots = SlotAllocator(num_slots)
         self.block_size = block_size
         self.max_model_len = max_model_len
         self.prefill_budget = prefill_budget
         self.max_running = max_running or num_slots
-        self.cache = PrefixCache(self.blocks, self.slots, cache_entries)
+        host = HostTier(host_blocks, host_slots, block_size) if cache_entries and host_blocks and host_slots else None
+        self.cache = PrefixCache(self.blocks, self.slots, cache_entries, host)
         self.preempted = 0
         self.waiting: deque[Request] = deque()
         self.running: list[Request] = []
@@ -354,9 +448,12 @@ class Scheduler:
         r.blocks += got
         return True
 
-    def _reuse(self, r: Request, entry: CacheEntry | None) -> list[tuple[str, int, int]]:
+    def _reuse(self, r: Request, entry: CacheEntry | None) -> list[tuple]:
         """Start a fresh request from a matching prefix-cache entry (found before its slot was taken, and pinned
         meanwhile). Returns the copies to make."""
+        host = self.cache.host
+        if entry is not None and host is not None and any(e is entry for e in host.entries):
+            return self._fetch(r, entry)
         if entry is None or entry not in self.cache.entries:
             return []
         n = len(entry.tokens)
@@ -378,8 +475,34 @@ class Scheduler:
         self.cache.hit_tokens += n
         return copies
 
+    def _fetch(self, r: Request, entry: CacheEntry) -> list[tuple]:
+        """Start a fresh request from a host-tier entry: new GPU blocks and its slot, filled from the host."""
+        got = self._take_blocks(len(entry.host_blocks))
+        if got is None:
+            return []
+        r.blocks = got
+        r.computed = len(entry.tokens)
+        host = self.cache.host
+        host.hits += 1
+        host.hit_tokens += r.computed
+        self.cache.hits += 1
+        self.cache.hit_tokens += r.computed
+        return [("fetch", list(entry.host_blocks), list(got)), ("fetch_slot", entry.host_slot, r.slot)]
+
+    def _keep_as_entry(self, r: Request) -> bool:
+        """Make a preempted request's computed tokens a prefix-cache entry (when there is a host tier to move it
+        to), so that it goes on from there instead of from its prompt."""
+        if self.cache.host is None or not r.cacheable or r.slot is None or r.computed < SNAPSHOT_MIN:
+            return False
+        keep = -(-r.computed // self.block_size)
+        self.blocks.give(r.blocks[keep:])
+        self.cache.add(r.key_tokens[: r.computed], r.blocks[:keep], r.slot)
+        r.blocks, r.slot = [], None
+        return True
+
     def _preempt(self, r: Request) -> None:
-        self._release(r)
+        if not self._keep_as_entry(r):
+            self._release(r)
         r.draft, r.draft_q, r.draft_cand = [], None, None
         self.running.remove(r)
         r.computed = 0
@@ -418,6 +541,8 @@ class Scheduler:
             r = self.waiting[0]
             entry = self.cache.lookup(r.key_tokens) if r.computed == 0 and self.cache.max_entries else None
             self.cache.pinned = entry
+            if entry is not None and entry.on_host:
+                self.cache.host.busy.add(id(entry))
             slot = self._take_slot()
             if slot is None:
                 self.cache.pinned = None
@@ -434,6 +559,8 @@ class Scheduler:
             r.status = Status.RUNNING
             self.running.append(r)
             budget = self._plan_prefill(plan, r, budget)
+        if self.cache.host is not None:
+            plan.copies = self.cache.host.take_spills() + plan.copies
         return plan
 
     def _snapshot_point(self, r: Request) -> int | None:

@@ -250,11 +250,20 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
     table = memory.host_table_bytes(s.model)
     if measured or not (probes and probes.get(s.model, tp)):
         _, host_experts = memory.offload_split(s.model, cfg, tp, offload)
-    out.update({"host_table": table, "host_experts": host_experts, "ram_available": inv.ram_available})
+    host_cache = 0
+    if s.prefix_cache and s.host_cache_gib is None and inv.ram_available:
+        host_cache = int(max(0, inv.ram_available - table - host_experts) * memory.HOST_CACHE_SHARE)
+    elif s.prefix_cache and s.host_cache_gib:
+        host_cache = int(s.host_cache_gib * 2**30)
+    out.update({"host_table": table, "host_experts": host_experts, "host_cache": host_cache,
+                "ram_available": inv.ram_available})
     if inv.ram_available and table + host_experts > inv.ram_available - (4 << 30):
         errors.append(f"host memory: the n-gram tables and the experts in host memory need "
                       f"{(table + host_experts) / 2**30:.1f} GiB, but {inv.ram_available / 2**30:.1f} GiB is free; "
                       f"keep fewer experts in host memory")
+    elif inv.ram_available and table + host_experts + host_cache > inv.ram_available - (4 << 30):
+        errors.append(f"host memory: the prefix cache in host memory ({host_cache / 2**30:.1f} GiB) and the rest "
+                      f"need more than the {inv.ram_available / 2**30:.1f} GiB that is free; give it less")
     if not out["ok"]:
         more = ", more experts in host memory" if memory.can_offload(cfg, s.model) else ""
         errors.append(f"the GPUs have no room left for a KV cache with these settings; use fewer streams, fewer "

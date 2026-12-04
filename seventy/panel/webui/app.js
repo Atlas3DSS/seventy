@@ -533,10 +533,12 @@ async function loadStart() {
   mtpByHand = !!s.mtp_tokens;
   mtpDefault();
   if ("prefix_cache" in s) $("f-prefix").checked = s.prefix_cache;
+  prefixState();
   if ("vision" in s) wantVision = s.vision !== false;
   if ("expert_offload" in s) $("f-offload").value = Math.round((s.expert_offload || 0) * 100);
   if (!s.yarn_factor || s.yarn_factor <= 1) $("f-yarn").value = "";
   $("f-entries").value = s.cache_entries ? Math.min(8, Math.max(1, Math.round(s.cache_entries / (s.max_num_seqs || 8)))) : 3;
+  $("f-hostcache").value = s.host_cache_gib ?? "";
   keyState();
   if ($("f-profile").value.trim()) checkProfile();
   nameByHand = !!s.served_model_name && s.served_model_name !== defaultName();
@@ -714,7 +716,7 @@ function settingsFromForm() {
     expert_offload: modelCanOffload() ? Math.min(95, Math.max(0, num("f-offload") || 0)) / 100 : 0,
     expert_profile: modelCanOffload() && profileChecked() ? profileOk.path : null,
     yarn_factor: num("f-yarn") > 1 ? num("f-yarn") : null, activation_reserve: num("f-reserve"),
-    cache_entries: entriesSetting(), max_tokens_default: num("f-maxtok") || null,
+    cache_entries: entriesSetting(), host_cache_gib: num("f-hostcache"), max_tokens_default: num("f-maxtok") || null,
     chat_template_kwargs: templateKwargs(),
     loop_adapter: +$("f-loop").value > 1 && modelAdapter() ? modelAdapter().path : null,
     loop_passes: +$("f-loop").value > 1 && modelAdapter() ? +$("f-loop").value : 1,
@@ -821,6 +823,9 @@ const TIPS = {
   entries: ["Prefix cache entries",
     "How many earlier prompts (with their replies) the prefix cache keeps for each stream, besides the prompts that run now. A new request that starts with one of them reads it from the cache instead of computing it again.",
     "Each entry takes one state slot of GPU memory (as a stream does). More entries help when many different long prompts come back often; fewer leave a bigger KV cache."],
+  hostcache: ["Prefix cache in host memory",
+    "Prompts that the prefix cache must take off the GPUs (when the KV cache is full, or when there are more conversations than saved prompts) move to the computer's RAM instead of being dropped, and so does a stream that has to wait for memory. When the conversation comes back, the GPU copies its prompt back in a fraction of a second instead of reading it again, which takes minutes for long prompts.",
+    "Empty: a quarter of the RAM that is free when the engine starts. 0 turns it off. The RAM is locked for the engine while it runs."],
   ctk: ["More chat template options",
     "Options for the model's chat template in every request, as a JSON object, when the model's template reads them. For example {\"reasoning_effort\": \"medium\"}: Qwen3.8 templates take xhigh (their default), medium or low. Thinking by default and the thinking of earlier turns are set above.",
     "A request's own chat_template_kwargs take the place of these. Leave the box clear if you are not sure."],
@@ -924,7 +929,7 @@ document.addEventListener("keydown", (e) => {
 });
 addEventListener("scroll", placeTip, true);
 addEventListener("resize", placeTip);
-for (const id of Object.values(field).concat(["f-think", "f-preserve", "f-graphs", "f-prefix", "f-offload", "f-ctk", "f-entries"])) $(id).addEventListener("input", schedulePlan);
+for (const id of Object.values(field).concat(["f-think", "f-preserve", "f-graphs", "f-prefix", "f-offload", "f-ctk", "f-entries", "f-hostcache"])) $(id).addEventListener("input", schedulePlan);
 $("f-model").addEventListener("change", () => {
   $("f-maxlen").value = "";
   if (!nameByHand) $("f-name").value = defaultName();
@@ -937,7 +942,14 @@ $("f-mtp").addEventListener("input", () => { mtpByHand = true; });
 $("f-int8").addEventListener("change", schedulePlan);
 $("f-mtpx").addEventListener("change", schedulePlan);
 $("f-graphs").addEventListener("change", schedulePlan);
-$("f-prefix").addEventListener("change", () => { $("f-entries").disabled = !$("f-prefix").checked; $("f-entries").closest("label").classList.toggle("disabled", !$("f-prefix").checked); syncSliders(); schedulePlan(); });
+/* The prefix cache's own options are off while the prefix cache is. */
+function prefixState() {
+  for (const id of ["f-entries", "f-hostcache"]) {
+    $(id).disabled = !$("f-prefix").checked;
+    $(id).closest("label").classList.toggle("disabled", !$("f-prefix").checked);
+  }
+}
+$("f-prefix").addEventListener("change", () => { prefixState(); syncSliders(); schedulePlan(); });
 $("f-draft").addEventListener("change", draftNote);
 $("btn-key").addEventListener("click", async () => { const r = await api("/api/api_key", { method: "POST" }); $("f-key").value = r.api_key; $("f-key").type = "text"; keyState(); });
 $("btn-showkey").addEventListener("click", () => { $("f-key").type = $("f-key").type === "password" ? "text" : "password"; });
@@ -990,9 +1002,10 @@ async function runPlan() {
       (p.graphs ? ` · CUDA graphs use ${fmt.gib(p.graphs)} of the activation reserve` : "") +
       (p.reserve_measured ? "" : " · the engine measures the activation reserve when it starts")),
     el("div", { class: "muted", style: "font-size:13px" }, `Memory of one GPU (${fmt.gib(total)})`), bar, legend,
-    (p.host_table || p.host_experts) ? el("div", { class: "note" },
-      `Host RAM: ${fmt.gib(p.host_table + p.host_experts)}` +
-      [p.host_table ? `n-gram tables ${fmt.gib(p.host_table)}` : "", p.host_experts ? `experts ${fmt.gib(p.host_experts)}` : ""].filter(Boolean).map((t, i) => (i ? ", " : " (") + t).join("") + ")" +
+    (p.host_table || p.host_experts || p.host_cache) ? el("div", { class: "note" },
+      `Host RAM: ${fmt.gib(p.host_table + p.host_experts + (p.host_cache || 0))}` +
+      [p.host_table ? `n-gram tables ${fmt.gib(p.host_table)}` : "", p.host_experts ? `experts ${fmt.gib(p.host_experts)}` : "",
+       p.host_cache ? `prefix cache up to ${fmt.gib(p.host_cache)}` : ""].filter(Boolean).map((t, i) => (i ? ", " : " (") + t).join("") + ")" +
       (p.ram_available ? ` of ${fmt.gib(p.ram_available)} free` : "")) : "",
     issues);
 }

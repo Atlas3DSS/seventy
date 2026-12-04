@@ -58,6 +58,7 @@ class Settings:
     yarn_factor: float | None = None
     activation_reserve: float | None = None
     cache_entries: int = 0
+    host_cache_gib: float | None = None
     max_tokens_default: int | None = None
     chat_template_kwargs: dict | None = None
     loop_adapter: str | None = None
@@ -108,6 +109,8 @@ class Settings:
             cmd += ["--activation-reserve", f"{self.activation_reserve:g}"]
         if self.cache_entries:
             cmd += ["--cache-entries", str(self.cache_entries)]
+        if self.prefix_cache and self.host_cache_gib is not None:
+            cmd += ["--host-cache-gib", f"{self.host_cache_gib:g}"]
         if self.max_tokens_default:
             cmd += ["--max-tokens-default", str(self.max_tokens_default)]
         if self.max_image_pixels:

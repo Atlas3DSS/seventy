@@ -423,6 +423,12 @@ def create_app(config: ServerConfig) -> FastAPI:
         m("prefix_cache_hits_total", "counter", s.get("cache_hits", 0), "Requests that reused a prefix-cache entry.")
         m("prefix_cache_hit_tokens_total", "counter", s.get("cache_hit_tokens", 0),
           "Prompt tokens reused from the prefix cache (not computed).")
+        m("host_cache_stored_total", "counter", s.get("host_stored", 0),
+          "Prefix-cache entries moved to host memory instead of being dropped.")
+        m("host_cache_hits_total", "counter", s.get("host_hits", 0),
+          "Requests that reused a prefix-cache entry from host memory (also in prefix_cache_hits_total).")
+        m("host_cache_hit_tokens_total", "counter", s.get("host_hit_tokens", 0),
+          "Prompt tokens copied back from host memory (also in prefix_cache_hit_tokens_total).")
         m("spec_verify_steps_total", "counter", s.get("verify_steps", 0), "Speculative verify rows (one per sequence).")
         m("spec_draft_tokens_total", "counter", s.get("drafted_tokens", 0), "Draft tokens proposed for verification.")
         m("spec_accepted_tokens_total", "counter", s.get("accepted_tokens", 0), "Draft tokens accepted.")

@@ -158,6 +158,10 @@ class MtpDrafter:
     def release_slots(self) -> None:
         """No state per slot (see allocate)."""
 
+    def slot_tensors(self) -> list[tuple[torch.Tensor, int]]:
+        """No state per slot (see allocate)."""
+        return []
+
     def copy_slot(self, src: int, dst: int) -> None:
         """No state per slot (see allocate)."""
 

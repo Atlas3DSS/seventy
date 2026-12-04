@@ -44,6 +44,7 @@ class EngineConfig:
     cuda_graphs: bool = True
     prefix_cache: bool = True
     cache_entries: int = 0
+    host_cache_gib: float | None = None
     draft_model: str | None = None
     mtp_tokens: int | None = None
     yarn_factor: float | None = None
@@ -248,8 +249,14 @@ class Engine:
             raise RuntimeError(memory.kv_shortage(budget_min, state, slots, entries))
         num_blocks = min(num_blocks, need * total_slots)
         _stage("cache", f"{num_blocks * config.block_size} KV tokens on each GPU")
-        graphs = self._build(num_blocks, total_slots, entries, config.cuda_graphs)
-        self.memory = {"gpu_total": tightest_total,
+        per_slot = memory.state_bytes_per_slot(self.model_config, tp, extra_layers=int(mtp)) + ring
+        host = memory.host_tier(config.host_cache_gib, config.prefix_cache, tp, per_block, per_slot,
+                                need * total_slots)
+        if host[0]:
+            _stage("cache", f"{host[0] * config.block_size} KV tokens and {host[1]} states in host memory "
+                            f"({(host[0] * per_block + host[1] * per_slot) * tp / 2**30:.1f} GiB, all GPUs)")
+        graphs = self._build(num_blocks, total_slots, entries, config.cuda_graphs, host)
+        self.memory = {"gpu_total": tightest_total, "host_cache": (host[0] * per_block + host[1] * per_slot) * tp,
                        "weights": weights, "drafter": drafter_bytes, "kv": num_blocks * per_block, "state": state,
                        "graphs": graphs, "budget_min": budget_min, "reserve": reserve, **measured}
         if self.workers:
@@ -257,14 +264,15 @@ class Engine:
 
             threading.Thread(target=self._watch_workers, daemon=True, name="worker-watch").start()
 
-    def _build(self, num_blocks: int, total_slots: int, entries: int, graphs: bool) -> int:
+    def _build(self, num_blocks: int, total_slots: int, entries: int, graphs: bool,
+               host: tuple[int, int] = (0, 0)) -> int:
         """The KV cache, state slots, runner, CUDA graphs and scheduler on every rank, for num_blocks blocks and
         total_slots slots (entries of them prefix-cache entries). The graphs have the buckets of the configured
         streams (max_num_seqs), also on a small cache. Returns the memory the graphs took on this GPU."""
         config, tp = self.config, self.config.tensor_parallel
         kv_name = "int8" if self._kv_dtype == torch.int8 else "float16"
         for conn in self._peers:
-            conn.send_bytes(pickle.dumps(("init", num_blocks, config.block_size, total_slots, kv_name)))
+            conn.send_bytes(pickle.dumps(("init", num_blocks, config.block_size, total_slots, kv_name, host)))
         mtp = config.draft_model == "mtp"
         self.cache = ModelCache(self.model_config.text, num_blocks, config.block_size, total_slots, torch.float16,
                                 self.device, par=Parallel(0, tp), kv_dtype=self._kv_dtype,
@@ -273,6 +281,8 @@ class Engine:
         if self.drafter is not None:
             self.drafter.allocate(total_slots)
             self.cache.slot_peers.append(self.drafter)
+        if host[0]:
+            self.cache.allocate_host(*host)
         for conn, proc in zip(self._peers, self.workers):
             _expect(conn, "ok", proc)
         self.runner = ModelRunner(self.model, self.cache, self.device, self._peers, self.drafter)
@@ -298,12 +308,13 @@ class Engine:
         graph_bytes = max(0, torch.cuda.memory_reserved(self.device) - before_graphs)
         self.scheduler = Scheduler(num_blocks, config.block_size, total_slots, config.max_model_len,
                                    prefill_budget=config.prefill_budget, max_running=min(slots, total_slots),
-                                   cache_entries=entries)
+                                   cache_entries=entries, host_blocks=host[0], host_slots=host[1])
         self.eos = tuple(self.model_config.text.eos_token_ids)
         self._ids = itertools.count()
         self.requests: dict[str, Request] = {}
         self.stats = {"steps": 0, "prompt_tokens": 0, "generated_tokens": 0, "preemptions": 0, "cache_hits": 0,
-                      "cache_hit_tokens": 0, "verify_steps": 0, "drafted_tokens": 0, "accepted_tokens": 0,
+                      "cache_hit_tokens": 0, "host_stored": 0, "host_hits": 0, "host_hit_tokens": 0,
+                      "verify_steps": 0, "drafted_tokens": 0, "accepted_tokens": 0,
                       "images": 0, "accepted_at": [0] * (self.drafter.cfg.block - 1 if self.drafter else 0)}
         return graph_bytes
 
@@ -546,6 +557,10 @@ class Engine:
         self.stats["steps"] += 1
         self.stats["cache_hits"] = self.scheduler.cache.hits
         self.stats["cache_hit_tokens"] = self.scheduler.cache.hit_tokens
+        host = self.scheduler.cache.host
+        if host is not None:
+            self.stats["host_stored"], self.stats["host_hits"] = host.stored, host.hits
+            self.stats["host_hit_tokens"] = host.hit_tokens
         self.stats["preemptions"] = self.scheduler.preempted
         result = []
         for rid, out in outputs.items():

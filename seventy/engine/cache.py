@@ -7,6 +7,10 @@ raw indexer keys of each attention layer (csrc/qsa.cu, qsa_pool). On the CPU the
 
 Each kind of memory is one stacked tensor over its layers, so copying a state slot or a KV block (for the prefix
 cache) is one copy for all layers. The per-layer dictionaries are views into the stacks.
+
+Host tier (allocate_host): page-locked host copies of KV blocks and state slots, for prefix-cache entries that leave
+the GPU (scheduler.HostTier). A host block or slot holds the same data as a GPU block or slot, all layers together,
+with the block or slot index first, so that consecutive host blocks are one contiguous copy.
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ from ..parallel import SINGLE, Parallel
 from ..split import kv_groups
 
 IDX_RING = 32
+HOST_COPY_BYTES = 64 << 20
+"""Most bytes of KV blocks one gather or scatter on the GPU moves for a host copy (the size of its staging tensor)."""
 
 
 class ModelCache:
@@ -90,6 +96,8 @@ class ModelCache:
         self.conv = {layer: self.conv_all[i] for i, layer in enumerate(linear)}
         self.state = {layer: self.state_all[i] for i, layer in enumerate(linear)}
         self.slot_peers: list = []
+        self.host_block_data: list[torch.Tensor] = []
+        self.host_slot_data: list[torch.Tensor] = []
         self.idx_all = self.pooled_all = self.positions = self.ple_tokens = self.ple_conv = self.idx_ring_all = None
         self.idx_k: dict[int, torch.Tensor] = {}
         self.idx_ring: dict[int, torch.Tensor] = {}
@@ -139,12 +147,114 @@ class ModelCache:
             self.pooled_all[:, dst].copy_(self.pooled_all[:, src])
             self.positions[dst].copy_(self.positions[src])
 
-    def apply(self, copies: list[tuple[str, int, int]]) -> None:
+    def block_tensors(self) -> list[tuple[torch.Tensor, int]]:
+        """(tensor, dimension of the block index) of every tensor with data per KV block."""
+        out = [(self.k_all, 1), (self.v_all, 1)]
+        if self.k_scale_all is not None:
+            out += [(self.k_scale_all, 1), (self.v_scale_all, 1)]
+        if self.idx_all is not None:
+            out.append((self.idx_all, 1))
+        if self.pooled_all is not None:
+            out += [(self.pooled_all, 1), (self.positions, 0)]
+        return out
+
+    def slot_tensors(self) -> list[tuple[torch.Tensor, int]]:
+        """(tensor, dimension of the slot index) of every tensor with data per state slot, the drafter's included."""
+        out = [(self.conv_all, 1), (self.state_all, 1)]
+        if self.ple_tokens is not None:
+            out += [(self.ple_tokens, 0), (self.ple_conv, 1)]
+        if self.idx_ring_all is not None:
+            out.append((self.idx_ring_all, 1))
+        for peer in self.slot_peers:
+            out += peer.slot_tensors()
+        return out
+
+    @staticmethod
+    def _bytes_per(tensors: list[tuple[torch.Tensor, int]]) -> int:
+        return sum(t.numel() // t.shape[d] * t.element_size() for t, d in tensors)
+
+    def bytes_per_block(self) -> int:
+        """Bytes of one KV block, all layers (one host block)."""
+        return self._bytes_per(self.block_tensors())
+
+    def bytes_per_slot(self) -> int:
+        """Bytes of one state slot, all layers and the drafter's ring (one host slot)."""
+        return self._bytes_per(self.slot_tensors())
+
+    def allocate_host(self, blocks: int, slots: int) -> None:
+        """Host blocks and slots for the host tier of the prefix cache, page-locked on CUDA (seventy.pinned)."""
+        from .. import pinned
+
+        cuda = self.k_all.device.type == "cuda"
+
+        def host(t: torch.Tensor, d: int, n: int) -> torch.Tensor:
+            shape = (n,) + tuple(t.select(d, 0).shape)
+            return pinned.empty(shape, t.dtype) if cuda and n else torch.empty(shape, dtype=t.dtype)
+
+        self.host_block_data = [host(t, d, blocks) for t, d in self.block_tensors()]
+        self.host_slot_data = [host(t, d, slots) for t, d in self.slot_tensors()]
+
+    def _runs(self, gpu: list[int], host: list[int]):
+        """(start in the lists, end) of runs of consecutive host indices."""
+        start = 0
+        for i in range(1, len(host) + 1):
+            if i == len(host) or host[i] != host[i - 1] + 1:
+                yield start, i
+                start = i
+
+    def _chunks(self, n: int):
+        per = max(1, HOST_COPY_BYTES // max(1, self.bytes_per_block()))
+        for a in range(0, n, per):
+            yield a, min(n, a + per)
+
+    def spill_blocks(self, gpu: list[int], host: list[int]) -> None:
+        """Copy GPU blocks to host blocks (asynchronous on the current stream)."""
+        dev = self.k_all.device
+        for a, b in self._chunks(len(gpu)):
+            idx = torch.tensor(gpu[a:b], dtype=torch.long, device=dev)
+            for (t, d), h in zip(self.block_tensors(), self.host_block_data):
+                staged = t.index_select(d, idx).movedim(d, 0).contiguous()
+                for i, j in self._runs(gpu[a:b], host[a:b]):
+                    h[host[a + i] : host[a + i] + j - i].copy_(staged[i:j], non_blocking=True)
+
+    def fetch_blocks(self, host: list[int], gpu: list[int]) -> None:
+        """Copy host blocks to GPU blocks (asynchronous on the current stream)."""
+        dev = self.k_all.device
+        for a, b in self._chunks(len(gpu)):
+            idx = torch.tensor(gpu[a:b], dtype=torch.long, device=dev)
+            for (t, d), h in zip(self.block_tensors(), self.host_block_data):
+                staged = torch.empty((b - a,) + tuple(t.select(d, 0).shape), dtype=t.dtype, device=dev)
+                for i, j in self._runs(gpu[a:b], host[a:b]):
+                    staged[i:j].copy_(h[host[a + i] : host[a + i] + j - i], non_blocking=True)
+                t.index_copy_(d, idx, staged.movedim(0, d))
+
+    def spill_slot(self, slot: int, host: int) -> None:
+        for (t, d), h in zip(self.slot_tensors(), self.host_slot_data):
+            h[host].copy_(t.select(d, slot).contiguous(), non_blocking=True)
+
+    def fetch_slot(self, host: int, slot: int) -> None:
+        for (t, d), h in zip(self.slot_tensors(), self.host_slot_data):
+            t.select(d, slot).copy_(h[host].to(t.device, non_blocking=True))
+
+    def apply(self, copies: list[tuple]) -> None:
+        """Make the copies of a plan, in order: ("slot" | "block", src, dst) on the GPU; ("spill", GPU blocks, host
+        blocks), ("fetch", host blocks, GPU blocks), ("spill_slot", slot, host slot) and ("fetch_slot", host slot,
+        slot) between the GPU and the host tier."""
         for kind, src, dst in copies:
             if kind == "slot":
                 self.copy_slot(src, dst)
-            else:
+            elif kind == "block":
                 self.copy_block(src, dst)
+            elif kind == "spill":
+                self.spill_blocks(src, dst)
+            elif kind == "fetch":
+                self.fetch_blocks(src, dst)
+            elif kind == "spill_slot":
+                self.spill_slot(src, dst)
+            elif kind == "fetch_slot":
+                self.fetch_slot(src, dst)
+            else:
+                raise ValueError(f"unknown cache copy {kind!r}")
 
     def nbytes(self) -> int:
         tensors = [self.k_all, self.v_all, self.conv_all, self.state_all]

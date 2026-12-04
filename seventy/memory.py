@@ -60,6 +60,40 @@ def kv_bytes_per_block(cfg: ModelConfig, block_size: int, kv_dtype: str, tp: int
     return kv
 
 
+HOST_CACHE_SHARE = 0.25
+"""Share of the available host memory (MemAvailable) the host tier of the prefix cache takes by default."""
+HOST_SLOT_SHARE = 0.2
+"""Share of the host tier for state slots (one per entry); the rest is KV blocks."""
+
+
+def available_host_bytes() -> int:
+    """MemAvailable of /proc/meminfo (0 when it cannot be read)."""
+    try:
+        fields = dict(row.split(":", 1) for row in Path("/proc/meminfo").read_text().splitlines() if ":" in row)
+        return int(fields["MemAvailable"].split()[0]) * 1024
+    except (OSError, KeyError, ValueError):
+        return 0
+
+
+def host_tier(host_cache_gib: float | None, prefix_cache: bool, tp: int, per_block: int, per_slot: int,
+              max_blocks: int) -> tuple[int, int]:
+    """(host blocks, host slots) of each rank for the host tier of the prefix cache: host_cache_gib GiB of host
+    memory for all ranks together, or by default HOST_CACHE_SHARE of the available memory; at most max_blocks
+    blocks. (0, 0) without a prefix cache, with 0 GiB, or when less than two slots fit."""
+    if not prefix_cache or host_cache_gib == 0:
+        return 0, 0
+    if host_cache_gib is not None:
+        total = int(host_cache_gib * 2**30)
+    else:
+        total = int(available_host_bytes() * HOST_CACHE_SHARE)
+    per_rank = total // max(1, tp)
+    slots = int(per_rank * HOST_SLOT_SHARE) // max(1, per_slot)
+    if slots < 2:
+        return 0, 0
+    blocks = min(max_blocks, (per_rank - slots * per_slot) // max(1, per_block))
+    return (blocks, slots) if blocks > 0 else (0, 0)
+
+
 def prefix_entries(max_num_seqs: int, prefix_cache: bool, cache_entries: int = 0) -> int:
     """State slots the prefix cache keeps besides the running streams (cache_entries 0: three per stream)."""
     return (cache_entries or 3 * max_num_seqs) if prefix_cache else 0
