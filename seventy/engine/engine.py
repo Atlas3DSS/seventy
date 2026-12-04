@@ -20,7 +20,7 @@ import torch
 import torch.multiprocessing as mp
 
 from .. import memory, upload
-from ..config import load_config
+from ..config import load_config, mtp_tokens_default
 from ..parallel import Parallel
 from . import distributed
 from .cache import ModelCache
@@ -151,16 +151,12 @@ def _check_weights_fit(config: EngineConfig, devices: list[int], cfg) -> None:
                            f"smallest GPU has {total / 2**30:.1f} GiB; use more GPUs (--gpus)")
 
 
-MTP_TOKENS = 4
-"""Drafts per step of the MTP drafter when --mtp-tokens is not given."""
-
-
 class Engine:
-    @staticmethod
-    def _draft_spec(config: EngineConfig) -> str | None:
-        """What the ranks build the drafter from: "mtp:K" for the model's MTP layer, else the drafter folder."""
+    def _draft_spec(self, config: EngineConfig) -> str | None:
+        """What the ranks build the drafter from: "mtp:K" for the model's MTP layer (K: --mtp-tokens, or
+        mtp_tokens_default for the model), else the drafter folder."""
         if config.draft_model == "mtp":
-            return f"mtp:{config.mtp_tokens or MTP_TOKENS}"
+            return f"mtp:{config.mtp_tokens or mtp_tokens_default(self.model_config.architecture)}"
         return config.draft_model
 
     def __init__(self, config: EngineConfig):

@@ -485,10 +485,25 @@ def gguf_gpu_bytes(tensors) -> tuple[int, int]:
     return gpu, host
 
 
+def fp8_growth(path: str | Path) -> int:
+    """Bytes that the GPUs hold beyond the files for the block-scaled FP8 weights of a checkpoint (the weights with a
+    weight_scale_inv tensor): the engine keeps these weights in FP16, at two bytes a value, and not their scales."""
+    sizes: dict[str, int] = {}
+    for f in _shard_files(Path(path)):
+        try:
+            st = f.stat()
+            sizes.update(_shard_sizes(str(f), st.st_size, st.st_mtime_ns))
+        except (OSError, ValueError):
+            continue
+    suffix = "_scale_inv"
+    return sum(sizes.get(name[: -len(suffix)], 0) - b for name, b in sizes.items() if name.endswith(suffix))
+
+
 def checkpoint_bytes(path: str | Path) -> int:
     """Total size of a checkpoint's safetensors files (the files of its index, which may be in a subfolder), less
-    the tensors that stay in host memory (host_table_bytes). A GGUF folder: what gguf_gpu_bytes counts on the GPUs
-    for its model files (not a separate MTP file)."""
+    the tensors that stay in host memory (host_table_bytes), plus the growth of block-scaled FP8 weights to FP16
+    (fp8_growth). A GGUF folder: what gguf_gpu_bytes counts on the GPUs for its model files (not a separate MTP
+    file)."""
     files = _shard_files(Path(path))
     if not files and any(Path(path).glob("*.gguf")):
         from .gguf import header, model_files, vision_file
@@ -499,7 +514,7 @@ def checkpoint_bytes(path: str | Path) -> int:
         tensors += [(f"model.visual.{n}", dims, kind) for n, dims, kind, _ in header(vision).tensors] if vision else []
         return gguf_gpu_bytes(tensors)[0]
     total = sum(f.stat().st_size for f in files if f.is_file())
-    return total - host_table_bytes(path) if total else total
+    return total - host_table_bytes(path) + fp8_growth(path) if total else total
 
 
 def tied_head_bytes(cfg: ModelConfig, tp: int = 1) -> int:

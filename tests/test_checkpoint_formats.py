@@ -60,3 +60,24 @@ def test_modelopt_fp8_and_mxfp8_modules(tmp_path):
         torch.testing.assert_close(nvfp4.dequantize(got, torch.float32),
                                    nvfp4.dequantize(q, torch.float32)[16:48, 32:128], rtol=1e-6, atol=1e-6)
         assert ckpt.out_rows("c") == 64 and ckpt.is_nvfp4("c") and not ckpt.is_nvfp4("a")
+
+
+def test_block_scaled_fp8_module_and_its_gpu_bytes(tmp_path):
+    """A fine-grained FP8 weight (Hugging Face FP8, 128 x 128 blocks with weight_scale_inv, as Qwen4-35B-A3B-FP8):
+    each block times its scale, also for slices across block edges; memory.checkpoint_bytes counts the weight at two
+    bytes a value (the engine keeps it in FP16) and not its scales."""
+    from seventy import memory
+
+    g = torch.Generator().manual_seed(2)
+    w = torch.randn(256, 384, generator=g) * 0.02
+    scale = torch.rand(2, 3, generator=g) * 0.01 + 1e-3
+    expand = scale.repeat_interleave(128, 0).repeat_interleave(128, 1)
+    fp8 = (w / expand).to(torch.float8_e4m3fn)
+    save_file({"e.weight": fp8, "e.weight_scale_inv": scale, "f.weight": w.to(torch.bfloat16)},
+              str(tmp_path / "model.safetensors"))
+    with Checkpoint(tmp_path) as ckpt:
+        assert [ckpt.kind(m) for m in "ef"] == ["fp8-block", "dense"]
+        want = fp8.float() * expand
+        torch.testing.assert_close(ckpt.linear_part("e"), want)
+        torch.testing.assert_close(ckpt.linear_part("e", rows=(100, 200), cols=(120, 300)), want[100:200, 120:300])
+    assert memory.fp8_growth(tmp_path) == 256 * 384 - 2 * 3 * 4

@@ -1,14 +1,14 @@
-"""MTP drafter of Qwen4-Exp models (Qwen3.8 Flash-Next): the checkpoint's MTP layer (mtp.*), drafting k tokens one
-after the other (greedy), with the target's embeddings and LM head.
+"""MTP drafter of Qwen4-Exp models (Qwen3.8 Flash-Next, Qwen4 MoE): the checkpoint's MTP layer (mtp.*), drafting k
+tokens one after the other (greedy), with the target's embeddings and LM head.
 
-The layer works on hyper-connection streams. One pass over rows at positions p: e = fc_embedding(rms_norm(embed(token
-at p + 1), pre_fc_norm_embedding)); the streams [rows, hc x hidden] at p get an RMS norm per stream
-(pre_fc_norm_hidden, one weight of hc x hidden; SEVENTY_MTP_HIDDEN_NORM=full takes one norm over all streams) and
-fc_hidden per stream, and e adds to every stream. Then one Qwen4-Exp layer (hyper-connections around a QSA attention
-layer with its own KV cache, indexer and pooled keys at layer index num_layers, and a mixture of experts; no PLE).
-The streams after the layer are the next pass's input; their final mix (hyper_connection_mixer, without injection)
-feeds the LM head and predicts the token at p + 2. The streams of the first pass are the target's streams after its
-last layer, before its final mix (capture STREAMS).
+The layer works on hyper-connection streams. One pass over rows at positions p: e = fc_embedding(rms_norm(embed(token at
+p + 1), pre_fc_norm_embedding)); the streams [rows, hc x hidden] at p get one RMS norm over all streams
+(pre_fc_norm_hidden, one weight of hc x hidden, as the reference MTP of these models) and fc_hidden per stream, and e
+adds to every stream. Then one Qwen4-Exp layer (hyper-connections around a QSA attention layer with its own KV cache,
+indexer and pooled keys at layer index num_layers, and a mixture of experts; no PLE). The streams after the layer are
+the next pass's input; their final mix (hyper_connection_mixer, without injection) feeds the LM head and predicts the
+token at p + 2. The streams of the first pass are the target's streams after its last layer, before its final mix
+(capture STREAMS).
 
 The engine uses the passes as for MtpDrafter (seventy/model/mtp.py): after a verify, a catch-up pass over all its
 rows, then one-row passes; after a prefill, one pass over the prompt rows. The drafts take the argmax of an NVFP4
@@ -40,7 +40,6 @@ class ExpMtpDrafter(MtpDrafter):
         self.cfg = MtpConfig(block=tokens + 1, layer=t.num_layers, target_layers=(STREAMS,))
         self.eps = t.rms_norm_eps
         self.hc, self.hidden = t.exp.hc_count, t.hidden_size
-        self.full_norm = os.environ.get("SEVENTY_MTP_HIDDEN_NORM", "grouped") == "full"
         eos = t.eos_token_ids[0] if t.eos_token_ids else 0
         with Checkpoint(path) as ckpt:
             if "mtp.fc_hidden.weight" not in ckpt:
@@ -82,7 +81,7 @@ class ExpMtpDrafter(MtpDrafter):
 
             en = kernels.hc_norm(target.embed_tokens(tokens).float(), self.pre_e, 1, self.eps)
             e = self.fc_e(en)
-            hn = kernels.hc_norm(hidden.float(), self.pre_h, 1 if self.full_norm else self.hc, self.eps)
+            hn = kernels.hc_norm(hidden.float(), self.pre_h, 1, self.eps)
             h = self.fc_h(hn.view(t * self.hc, self.hidden)).view(t, -1).float()
             if self._ones.shape[0] < t:
                 raise ValueError(f"the MTP pass takes at most {self._ones.shape[0]} rows on the GPU, not {t}")
@@ -90,8 +89,7 @@ class ExpMtpDrafter(MtpDrafter):
         else:
             e = grouped_rms_norm(target.embed_tokens(tokens).float(), self.pre_e, self.hidden, self.eps)
             e = self.fc_e(e.to(self.dtype)).float()
-            group = self.hc * self.hidden if self.full_norm else self.hidden
-            hn = grouped_rms_norm(hidden.float(), self.pre_h, group, self.eps).to(self.dtype)
+            hn = grouped_rms_norm(hidden.float(), self.pre_h, self.hc * self.hidden, self.eps).to(self.dtype)
             hf = self.fc_h(hn.view(t * self.hc, self.hidden)).float().view(t, self.hc, self.hidden)
             h = (hf + e[:, None, :]).reshape(t, -1)
         if h.is_cuda:

@@ -217,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     eng.add_argument("--draft-model", help="drafter for speculative decoding: a DFlash2 folder or model ID, or mtp "
                      "(the model's own MTP layer)")
     eng.add_argument("--mtp-tokens", type=int, default=None,
-                     help="tokens that the MTP drafter drafts per step (default 4)")
+                     help="tokens that the MTP drafter drafts per step (default 3 for Qwen4 MoE models, else 4)")
     eng.add_argument("--mtp-experts", choices=("model", "q2_0"), default="model",
                      help="GGUF models: q2_0 stores the MTP drafter's experts in 2 bits (about a quarter of the memory "
                           "of 8 bits). The output does not change; fewer drafts may be accepted")

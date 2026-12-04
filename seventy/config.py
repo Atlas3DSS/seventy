@@ -18,6 +18,11 @@ MULTIMODAL_ARCHITECTURES = ("Qwen3_5ForConditionalGeneration", "Qwen3_5MoeForCon
 EXP_MODEL_TYPES = ("qwen4_exp_text", "qwen4_exp", "qwen4_moe_text", "qwen4_moe")
 """Model types of the Qwen4-Exp architecture (Qwen3.8 Flash-Next); Qwen4 MoE (Qwen4-35B-A3B) is the same architecture
 under another name."""
+MTP_TOKENS = 4
+"""Drafts per step of the MTP drafter when --mtp-tokens is not given (mtp_tokens_default)."""
+MTP_TOKENS_THREE = ("Qwen4MoeForConditionalGeneration", "Qwen4MoeForCausalLM")
+"""Architectures whose MTP drafter drafts 3 tokens per step by default: the fourth draft is accepted too seldom to
+pay for its verify row."""
 TEXT_MODEL_TYPES = ("qwen3_5_text", "qwen3_5", "qwen3_5_moe_text", "qwen3_5_moe") + EXP_MODEL_TYPES
 MODELOPT_ALGOS = ("NVFP4", "W4A16_NVFP4", "FP8", "MXFP8")
 """ModelOpt formats seventy reads: NVFP4 weights (the activation part of NVFP4 W4A4 is not used; activations stay
@@ -340,6 +345,11 @@ def loop_spec(adapter: str | Path, passes: int, layer_types: tuple[str, ...]) ->
         raise ValueError(f"the loop adapter's core layers {start} .. {end - 1} do not fit a model of "
                          f"{len(layer_types)} layers")
     return LoopSpec(core_start=start, core_end=end, passes=passes, adapter=str(file))
+
+
+def mtp_tokens_default(architecture: str) -> int:
+    """Drafts per step of the MTP drafter of a model architecture when --mtp-tokens is not given."""
+    return 3 if architecture in MTP_TOKENS_THREE else MTP_TOKENS
 
 
 def load_config(path: str | Path, yarn_factor: float | None = None,

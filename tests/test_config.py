@@ -179,3 +179,13 @@ def test_gguf_folder_ignores_the_quantization_config(tmp_path):
     assert load_config(tmp_path).quant.method == "bf16"
     (tmp_path / "model.safetensors").write_bytes(b"")
     assert load_config(tmp_path).quant.method == "nvfp4"
+
+
+def test_mtp_tokens_default_per_architecture():
+    """Qwen4 MoE models draft 3 tokens per step with their MTP layer by default; the others 4."""
+    from seventy.config import mtp_tokens_default
+
+    assert mtp_tokens_default("Qwen4MoeForConditionalGeneration") == 3
+    assert mtp_tokens_default("Qwen4MoeForCausalLM") == 3
+    assert mtp_tokens_default("Qwen4ExpForConditionalGeneration") == 4
+    assert mtp_tokens_default("Qwen3_5MoeForConditionalGeneration") == 4
