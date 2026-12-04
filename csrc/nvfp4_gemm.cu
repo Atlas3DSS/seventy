@@ -12,10 +12,10 @@
  * 8 accumulators c[j] at row (i & 1) + 2 * ((j >> 1) & 1) + 4 * (i >> 2), column (j & 1) + 2 * ((i >> 1) & 1)
  * + 4 * (j >> 2).
  *
- * Two kernels. nvfp4_gemm_wk (see its comment) gives each block one 32-column tile and splits k over the block's
- * warps; it runs for all sizes except wide and long ones above 40 rows (more than 200 column tiles and more than
- * 72 steps of 64 in k, such as the MLP gate_up projection), where nvfp4_gemm_kernel is as fast or faster (measured
- * on V100). Below 8 steps of k nvfp4_gemm_kernel runs too; it is described here. SEVENTY_GEMM_WK=0 selects
+ * Three kernels. nvfp4_gemm_wk (see its comment) gives each block one 32-column tile and splits k over the block's
+ * warps; nvfp4_gemm_wkc (see its comment) gives each block 2 or 4 tiles whose warps share the staged activations;
+ * launch_wk picks one of them for the batch size and the width of the weight. They run from 8 steps of k up to 64
+ * rows; below 8 steps of k nvfp4_gemm_kernel runs; it is described here. SEVENTY_GEMM_WK=0 selects
  * nvfp4_gemm_kernel for all sizes.
  *
  * Work split: a warp owns a tile of 32 output columns (quad-pair p: columns 8 p .. 8 p + 7) and all batch rows
@@ -329,6 +329,138 @@ __global__ void __launch_bounds__(kW * 32, (MT >= 4 ? 8 / kW : 16 / kW)) nvfp4_g
     }
 }
 
+/*
+ * nvfp4_gemm_wkc: nvfp4_gemm_wk with kC adjacent 32-column tiles per block. The block's kW warps form kW / kC
+ * k-groups of kC warps; the warps of a k-group take the same k range and different tiles, and stage that range's
+ * activations together (each warp loads 1 / kC of the rows) into a double-buffered stage of the k-group, with one
+ * barrier of the k-group per step. Each warp then computes its own tile from the shared stage, so each block reads
+ * the activations once for kC tiles. The k-groups add their partial tiles in shared memory at the end.
+ */
+template <int MT, int kW, int kC>
+__global__ void __launch_bounds__(kW * 32) nvfp4_gemm_wkc_kernel(half *out, const half *x, const uint4 *wpk,
+                                                                 const uint32_t *wsc, const float *alpha, int m,
+                                                                 int n, int k, int n_tiles) {
+  constexpr int kG = kW / kC;
+  constexpr int kRows = MT * 8;
+  constexpr int kLoads = (kRows * 8 / 32 + kC - 1) / kC;
+  constexpr int kStage = kRows * kRowStride;
+  extern __shared__ uint4 wk_smem[];
+  float *red = reinterpret_cast<float *>(wk_smem);
+  const int lane = threadIdx.x & 31;
+  const int warp = threadIdx.x >> 5;
+  const int cg = warp % kC, kg = warp / kC;
+  const int tile = blockIdx.x * kC + cg;
+  const bool active = tile < n_tiles;
+  const int safe_tile = active ? tile : 0;
+  const int ksteps = k / kStepK;
+  const int s0 = kg * ksteps / kG;
+  const int s1 = (kg + 1) * ksteps / kG;
+  const int steps = s1 - s0;
+  const int quad = (lane >> 2) & 3;
+  const int idx = (lane & 3) + ((lane >> 4) << 2);
+  const uint4 *wp = wpk + (static_cast<int64_t>(safe_tile) * (k / 32) + 2 * s0) * 32 + lane;
+  const uint32_t *sp = wsc + (static_cast<int64_t>(safe_tile) * ksteps + s0) * 32 + lane;
+  const uint4 *xbase = reinterpret_cast<const uint4 *>(x) + s0 * 8 + (lane & 7);
+  int xrow[kLoads], dst[kLoads];
+  bool on[kLoads];
+#pragma unroll
+  for (int l = 0; l < kLoads; ++l) {
+    const int row = 4 * cg + (lane >> 3) + 4 * kC * l;
+    on[l] = row < kRows;
+    xrow[l] = min(row, m - 1) * (k / 8);
+    dst[l] = row * kRowStride + (lane & 7);
+  }
+  uint4 *const buf = wk_smem + kg * 2 * kStage;
+  auto group_sync = [&]() {
+    if constexpr (kC > 1) {
+      asm volatile("bar.sync %0, %1;" ::"r"(1 + kg), "r"(32 * kC) : "memory");
+    } else {
+      __syncwarp();
+    }
+  };
+
+  float acc[MT][8];
+#pragma unroll
+  for (int t = 0; t < MT; ++t)
+#pragma unroll
+    for (int j = 0; j < 8; ++j) acc[t][j] = 0.0f;
+
+  uint4 ar[kLoads];
+  uint4 w0 = make_uint4(0, 0, 0, 0), w1 = w0;
+  uint32_t sw = 0;
+  if (steps > 0) {
+#pragma unroll
+    for (int l = 0; l < kLoads; ++l)
+      if (on[l]) buf[dst[l]] = __ldg(xbase + xrow[l]);
+    w0 = __ldg(wp);
+    w1 = __ldg(wp + 32);
+    sw = __ldg(sp);
+  }
+  group_sync();
+  for (int i = 0; i < steps; ++i) {
+    const bool more = i + 1 < steps;
+    uint4 nw0 = w0, nw1 = w1;
+    uint32_t nsw = sw;
+    if (more) {
+#pragma unroll
+      for (int l = 0; l < kLoads; ++l)
+        if (on[l]) ar[l] = __ldg(xbase + xrow[l] + (i + 1) * 8);
+      nw0 = __ldg(wp + static_cast<int64_t>(2 * (i + 1)) * 32);
+      nw1 = __ldg(wp + static_cast<int64_t>(2 * (i + 1) + 1) * 32);
+      nsw = __ldg(sp + static_cast<int64_t>(i + 1) * 32);
+    }
+    if (active) step_mma<MT>(acc, buf + (i & 1) * kStage, w0, w1, sw, idx);
+    if (more) {
+      uint4 *const next = buf + ((i + 1) & 1) * kStage;
+#pragma unroll
+      for (int l = 0; l < kLoads; ++l)
+        if (on[l]) next[dst[l]] = ar[l];
+    }
+    group_sync();
+    w0 = nw0;
+    w1 = nw1;
+    sw = nsw;
+  }
+
+  __syncthreads();
+  if (kg > 0) {
+#pragma unroll
+    for (int t = 0; t < MT; ++t)
+#pragma unroll
+      for (int j = 0; j < 8; ++j) red[(((kg - 1) * kC + cg) * kRows * 8 + t * 64 + j * 8) * 4 + lane] = acc[t][j];
+  }
+  __syncthreads();
+  if (kg > 0 || !active) return;
+#pragma unroll
+  for (int t = 0; t < MT; ++t)
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+      float v = acc[t][j];
+#pragma unroll
+      for (int g = 0; g < kG - 1; ++g) v += red[((g * kC + cg) * kRows * 8 + t * 64 + j * 8) * 4 + lane];
+      const int row = t * 8 + (idx & 1) + 2 * ((j >> 1) & 1) + 4 * (idx >> 2);
+      const int col = tile * 32 + quad * 8 + (j & 1) + 2 * ((idx >> 1) & 1) + 4 * (j >> 2);
+      if (row < m && col < n) out[static_cast<int64_t>(row) * n + col] = __float2half_rn(v * alpha[col]);
+    }
+}
+
+template <int MT, int W, int C>
+void launch_wkc_w(half *out, const half *x, const uint4 *wpk, const uint32_t *wsc, const float *alpha, int m, int n,
+                  int k, int n_tiles, cudaStream_t stream) {
+  constexpr int kStageBytes = (W / C) * 2 * MT * 8 * kRowStride * static_cast<int>(sizeof(uint4));
+  constexpr int kRedBytes = (W - C) * MT * 8 * 32 * static_cast<int>(sizeof(float));
+  constexpr int kBytes = kStageBytes > kRedBytes ? kStageBytes : kRedBytes;
+  if constexpr (kBytes > 48 * 1024) {
+    static bool configured = false;
+    if (!configured) {
+      cudaFuncSetAttribute(nvfp4_gemm_wkc_kernel<MT, W, C>, cudaFuncAttributeMaxDynamicSharedMemorySize, kBytes);
+      configured = true;
+    }
+  }
+  nvfp4_gemm_wkc_kernel<MT, W, C><<<(n_tiles + C - 1) / C, W * 32, kBytes, stream>>>(out, x, wpk, wsc, alpha, m, n, k,
+                                                                                    n_tiles);
+}
+
 template <int MT, int W>
 void launch_wk_w(half *out, const half *x, const uint4 *wpk, const uint32_t *wsc, const float *alpha, int m, int n,
                  int k, int n_tiles, cudaStream_t stream) {
@@ -345,9 +477,30 @@ void launch_wk_w(half *out, const half *x, const uint4 *wpk, const uint32_t *wsc
   nvfp4_gemm_wk_kernel<MT, W><<<n_tiles, W * 32, kBytes, stream>>>(out, x, wpk, wsc, alpha, m, n, k);
 }
 
+/*
+ * The kernel for a batch of MT m-tiles (measured on V100 with the Qwen3.8-27B shapes at TP4, see the comment at the
+ * top): weights of at least 200 column tiles (wide) take nvfp4_gemm_wkc with 4 tiles per block from 17 rows, and
+ * from 9 rows when they have fewer than 400 tiles (16 warps up to 40 rows, 8 above); the others from 33 rows take nvfp4_gemm_wkc with 2 tiles per block (4 warps for 41 to 48
+ * rows, 8 otherwise); the rest nvfp4_gemm_wk.
+ */
 template <int MT>
 void launch_wk(half *out, const half *x, const uint4 *wpk, const uint32_t *wsc, const float *alpha, int m, int n,
                int k, int n_tiles, cudaStream_t stream) {
+  if constexpr (MT >= 2) {
+    if (n_tiles >= 200 && (MT >= 3 || n_tiles < 400)) {
+      if constexpr (MT >= 6) launch_wkc_w<MT, 8, 4>(out, x, wpk, wsc, alpha, m, n, k, n_tiles, stream);
+      else launch_wkc_w<MT, 16, 4>(out, x, wpk, wsc, alpha, m, n, k, n_tiles, stream);
+      return;
+    }
+  }
+  if constexpr (MT == 6) {
+    launch_wkc_w<MT, 4, 2>(out, x, wpk, wsc, alpha, m, n, k, n_tiles, stream);
+    return;
+  }
+  if constexpr (MT >= 5) {
+    launch_wkc_w<MT, 8, 2>(out, x, wpk, wsc, alpha, m, n, k, n_tiles, stream);
+    return;
+  }
   if constexpr (MT >= 3) {
     if (n_tiles >= 200) launch_wk_w<MT, 2>(out, x, wpk, wsc, alpha, m, n, k, n_tiles, stream);
     else launch_wk_w<MT, 4>(out, x, wpk, wsc, alpha, m, n, k, n_tiles, stream);
@@ -750,7 +903,7 @@ SEVENTY_API int seventy_nvfp4_gemm(void *out, const void *x, const void *wpk, co
   const auto *wp = static_cast<const uint4 *>(wpk);
   const auto *sp = static_cast<const uint32_t *>(wsc);
   static const bool wk_off = getenv("SEVENTY_GEMM_WK") != nullptr && strcmp(getenv("SEVENTY_GEMM_WK"), "0") == 0;
-  const bool use_wk = m <= 40 || ksteps <= 72 || n_tiles < 200;
+  const bool use_wk = m <= 64;
   if (!wk_off && use_wk && ksteps >= 8) {
     if (m > 56)
       launch_wk<8>(o, xh, wp, sp, alpha, m, n, k, n_tiles, stream);
