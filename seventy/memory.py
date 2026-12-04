@@ -64,6 +64,9 @@ HOST_CACHE_SHARE = 0.25
 """Share of the available host memory (MemAvailable) the host tier of the prefix cache takes by default."""
 HOST_SLOT_SHARE = 0.2
 """Share of the host tier for state slots (one per entry); the rest is KV blocks."""
+ENTRY_SHARE = 0.1
+"""With the host tier, the largest share of each GPU's memory for the KV cache and the states that the default
+prefix-cache entries take (down to one entry per stream); the other entries wait in host memory."""
 
 
 def available_host_bytes() -> int:
@@ -94,9 +97,21 @@ def host_tier(host_cache_gib: float | None, prefix_cache: bool, tp: int, per_blo
     return (blocks, slots) if blocks > 0 else (0, 0)
 
 
-def prefix_entries(max_num_seqs: int, prefix_cache: bool, cache_entries: int = 0) -> int:
-    """State slots the prefix cache keeps besides the running streams (cache_entries 0: three per stream)."""
-    return (cache_entries or 3 * max_num_seqs) if prefix_cache else 0
+def prefix_entries(max_num_seqs: int, prefix_cache: bool, cache_entries: int = 0, room: int = 0, per_slot: int = 0,
+                   host: bool = False) -> int:
+    """State slots the prefix cache keeps on the GPUs besides the running streams: cache_entries, or by default three
+    per stream. With the host tier (host), the default is smaller, down to one per stream, when those states would
+    take more than ENTRY_SHARE of room (each GPU's bytes for the KV cache and all states; per_slot bytes each): the
+    other entries wait in host memory, and one that comes back costs a copy of a few milliseconds, while the KV cache
+    gets the memory for longer contexts. Without room or per_slot: three per stream."""
+    if not prefix_cache:
+        return 0
+    if cache_entries:
+        return cache_entries
+    n = 3 * max_num_seqs
+    if host and room > 0 and per_slot > 0:
+        n = max(max_num_seqs, min(n, int(room * ENTRY_SHARE) // per_slot))
+    return n
 
 
 def state_bytes_per_slot(cfg: ModelConfig, tp: int = 1, extra_layers: int = 0) -> int:

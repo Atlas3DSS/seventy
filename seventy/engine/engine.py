@@ -231,21 +231,25 @@ class Engine:
             budgets.append(tuple(_expect(conn, "budget", proc)))
         budget_min, tightest_total = min(budgets)
         slots = config.max_num_seqs
-        entries = memory.prefix_entries(config.max_num_seqs, config.prefix_cache, config.cache_entries)
-        total_slots = slots + entries
         mtp = config.draft_model == "mtp"
         split = memory.kv_split(self.model_config, tp, config.block_size)
         per_block = memory.kv_bytes_per_block(self.model_config, config.block_size, config.kv_dtype, tp,
                                               extra_layers=int(mtp), split=split)
         ring = self.drafter.ring_bytes_per_slot() if self.drafter is not None else 0
-        state = (total_slots + 1) * (memory.state_bytes_per_slot(self.model_config, tp, extra_layers=int(mtp)) + ring)
+        per_slot = memory.state_bytes_per_slot(self.model_config, tp, extra_layers=int(mtp)) + ring
+        has_host = memory.host_tier(config.host_cache_gib, config.prefix_cache, tp, per_block, per_slot, 1)[1] > 0
+        entries = memory.prefix_entries(config.max_num_seqs, config.prefix_cache, config.cache_entries, budget_min,
+                                        per_slot, has_host)
+        total_slots = slots + entries
+        state = (total_slots + 1) * per_slot
         num_blocks = (budget_min - state) // per_block
         need = -(-config.max_model_len // config.block_size)
         if num_blocks < min(need, 64):
             raise RuntimeError(memory.kv_shortage(budget_min, state, slots, entries))
         num_blocks = min(num_blocks, need * total_slots)
         _stage("cache", f"{num_blocks * config.block_size} KV tokens on each GPU")
-        per_slot = memory.state_bytes_per_slot(self.model_config, tp, extra_layers=int(mtp)) + ring
+        if entries:
+            _stage("cache", f"{entries} saved prompt states on each GPU")
         host = memory.host_tier(config.host_cache_gib, config.prefix_cache, tp, per_block, per_slot,
                                 need * total_slots)
         if host[0]:

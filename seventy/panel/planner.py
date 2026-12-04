@@ -226,7 +226,10 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
         weights += memory.loop_adapter_bytes(cfg)
         overhead = OVERHEAD_GUESS.get(tp, OVERHEAD_GUESS_TP)
         graphs = None
-    slots = s.max_num_seqs + memory.prefix_entries(s.max_num_seqs, s.prefix_cache, s.cache_entries)
+    per_slot = memory.state_bytes_per_slot(cfg, tp) + (memory.drafter_bytes_per_slot(drafter, tp) if drafter else 0)
+    room = int(gpu_bytes * s.gpu_memory_utilization) - weights - overhead - reserve
+    slots = s.max_num_seqs + memory.prefix_entries(s.max_num_seqs, s.prefix_cache, s.cache_entries, room, per_slot,
+                                                   s.host_cache_gib != 0)
     p = memory.plan(cfg, gpu_bytes, weights + overhead, tp, slots, 16, s.kv_cache_dtype, s.gpu_memory_utilization,
                     reserve, drafter, max_len, int(mtp))
     out.update({

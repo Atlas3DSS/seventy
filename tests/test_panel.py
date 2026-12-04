@@ -168,6 +168,18 @@ def test_prefix_cache_entries_are_counted_as_in_the_engine():
     assert memory.prefix_entries(8, False, 5) == 0
 
 
+def test_default_cache_entries_shrink_when_memory_is_tight():
+    """With the host tier, the default entries take at most a tenth of the room for the KV cache and the states, and
+    never fewer than one per stream; a number set by hand and a setup without the host tier keep theirs."""
+    gib, slot = 2**30, 72 << 20
+    assert memory.prefix_entries(8, True, 0, 5 * gib, slot, True) == 8
+    assert memory.prefix_entries(8, True, 0, 12 * gib, slot, True) == 17
+    assert memory.prefix_entries(8, True, 0, 40 * gib, slot, True) == 24
+    assert memory.prefix_entries(8, True, 0, 5 * gib, slot, False) == 24
+    assert memory.prefix_entries(8, True, 12, 5 * gib, slot, True) == 12
+    assert memory.prefix_entries(8, False, 0, 5 * gib, slot, True) == 0
+
+
 @pytest.mark.model
 def test_plan_counts_the_state_slots_the_engine_allocates(model_path):
     cfg = load_config(model_path)
