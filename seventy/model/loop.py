@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+import torch.nn.functional as F
 
 from ..config import LoopSpec
 from .layers import Linear
@@ -211,6 +212,44 @@ class GateEntry:
         return torch.lerp(anchor.float(), m.float(), self.gate).to(anchor.dtype)
 
 
+class SelectiveGate:
+    """A LoopUS selective gate g(a, b) in (0, 1) per value of the streams (FP32): the per-stream RMS norms of a and b
+    (eps 1e-6, groups of hidden values) side by side, a bottleneck with SiLU, and a sigmoid."""
+
+    def __init__(self, t: dict, prefix: str, group: int, device):
+        f = lambda name: t[f"{prefix}.{name}"].float().to(device)
+        self.na, self.nb, self.group = f("norm_a.weight"), f("norm_b.weight"), group
+        self.w1, self.b1, self.w2, self.b2 = f("fc1.weight"), f("fc1.bias"), f("fc2.weight"), f("fc2.bias")
+
+    def _norm(self, v: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+        g = v.view(v.shape[0], -1, self.group)
+        return (g * torch.rsqrt(g.pow(2).mean(-1, keepdim=True) + 1e-6)).view(v.shape) * w
+
+    def __call__(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        x = torch.cat((self._norm(a, self.na), self._norm(b, self.nb)), dim=-1)
+        return torch.sigmoid(F.linear(F.silu(F.linear(x, self.w1, self.b1)), self.w2, self.b2))
+
+
+class GatedEntry:
+    """The entry of a LoopUS pass p >= 1: a + g_in(a, m) (m - a) + step embedding p."""
+
+    def __init__(self, gate: SelectiveGate, step: torch.Tensor):
+        self.gate, self.step = gate, step
+
+    def __call__(self, anchor: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
+        return anchor + self.gate(anchor, m) * (m - anchor) + self.step
+
+
+class GatedExit:
+    """The exit of a LoopUS pass p >= 1: the previous pass's output m moves towards the pass's u by g_out(m, u)."""
+
+    def __init__(self, gate: SelectiveGate):
+        self.gate = gate
+
+    def __call__(self, m: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
+        return m + self.gate(m, u) * (u - m)
+
+
 class Entry:
     """entry_p (module doc), with its pass's gates folded in (shared: the matrices and norm weights of all passes,
     loaded once)."""
@@ -355,8 +394,15 @@ class LoopAdapter:
         file = Path(spec.adapter)
         meta = loop_meta(file)
         lc = meta.get("loop_config", meta)
-        t = load_file(str(file), device="cpu")
         T, self.spec = spec.passes, spec
+        self.entry0, self.exits = None, None
+        if meta.get("loopus"):
+            if width is not None and meta["width"] != width:
+                raise ValueError(f"the loop adapter works on a stream of {meta['width']} values, this model's has "
+                                 f"{width}: the adapter is for another model")
+            self._loopus(file, lc, layers, device, dtype)
+            return
+        t = load_file(str(file), device="cpu")
         if meta.get("peft"):
             self._peft(t, lc, file, layers, device, dtype)
             return
@@ -388,6 +434,43 @@ class LoopAdapter:
         for j in range(min(coda, len(layers) - spec.core_end)):
             layer = spec.core_end + j
             self.terms[(None, layer)] = self._terms(t, f"coda.{j}", layers[layer], alpha, None, device, dtype)
+
+    def _loopus(self, file: Path, lc: dict, layers: list, device, dtype) -> None:
+        """A LoopUS adapter (yhfgyyf/loop-Qwen4-35B-A3B-FP8, Apache-2.0; its PyTorch reference is
+        loopus_qwen4/loopus_model.py of github.com/yhfgyyf/looped-Qwen3.8-Qwen4, Apache-2.0): pass 0 runs the core on
+        the anchor plus step embedding 0 (entry0), pass p >= 1 on a + g_in(a, m) (m - a) + step embedding p
+        (GatedEntry) and ends with m + g_out(m, u) (u - m) (GatedExit), with no mixers and no LoopCD; one set of LoRA
+        terms of the core layers (scale alpha / rank) acts in every pass (with share_lora_k1, pass 0 too), and the
+        prelude and coda are the model's own layers. The weights come from a torch file read with weights_only."""
+        import re
+
+        spec, T = self.spec, self.spec.passes
+        t = torch.load(file, map_location="cpu", weights_only=True)["state_dict"]
+        self.math, self.omega = LoopMath(), 0.0
+        steps = t["step_embed.weight"].float().to(device)
+        group = int(lc["hidden"])
+        g_in = SelectiveGate(t, "in_gate", group, device)
+        g_out = SelectiveGate(t, "out_gate", group, device)
+        shared = bool(lc.get("share_lora_k1", True))
+        step0 = steps[0]
+        self.entry0 = (lambda anchor: anchor + step0) if shared else None
+        self.entries = [GatedEntry(g_in, steps[min(p, steps.shape[0] - 1)]) for p in range(1, T)]
+        self.exits = [GatedExit(g_out) for _ in range(1, T)]
+        self.mixers = [None] * (T - 1)
+        self.terms = {}
+        pattern = re.compile(r"(?:.*\.)?layers\.(\d+)\.(.+)\.lora_([AB])$")
+        per_layer: dict = {}
+        for key, v in t.items():
+            m = pattern.match(key)
+            if m is not None:
+                per_layer.setdefault(int(m.group(1)), {})[f"x.{m.group(2)}.lora_{m.group(3).lower()}"] = v
+        alpha = float(lc.get("lora_alpha", 32.0))
+        for base, entry in sorted(per_layer.items()):
+            if not spec.core_start <= base < spec.core_end:
+                continue
+            groups = self._terms(entry, "x", layers[base], alpha, None, device, dtype)
+            for p in range(0 if shared else 1, T):
+                self.terms[(p, base)] = groups
 
     def _peft(self, t: dict, lc: dict, file: Path, layers: list, device, dtype) -> None:
         """A PEFT loop adapter (config.loop_meta "peft"): the entry of each pass is its gate (GateEntry), there are no

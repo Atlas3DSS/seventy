@@ -350,3 +350,32 @@ def test_the_router_size_of_an_adapter_is_read_from_its_header(tmp_path):
     g = tmp_path / "plain.safetensors"
     save_file({"workspace_entry.entry_b": torch.zeros(6, 2)}, str(g))
     assert loop_adapter_experts(g) is None
+
+
+def test_loopus_gates_entry_and_exit():
+    """LoopUS (seventy.model.loop.SelectiveGate, GatedEntry, GatedExit) against the formulas of its reference: per
+    stream RMS norms (eps 1e-6) of a and b, side by side, fc1, SiLU, fc2, sigmoid; entry a + g (m - a) + step, exit
+    m + g (u - m)."""
+    from seventy.model.loop import GatedEntry, GatedExit, SelectiveGate
+
+    g = torch.Generator().manual_seed(3)
+    hc, hidden, bott, rows = 4, 32, 16, 5
+    w = hc * hidden
+    t = {f"x.{k}": v for k, v in {
+        "norm_a.weight": torch.rand(w, generator=g) + 0.5, "norm_b.weight": torch.rand(w, generator=g) + 0.5,
+        "fc1.weight": torch.randn(bott, 2 * w, generator=g) * 0.1, "fc1.bias": torch.randn(bott, generator=g),
+        "fc2.weight": torch.randn(w, bott, generator=g) * 0.1, "fc2.bias": torch.randn(w, generator=g)}.items()}
+    gate = SelectiveGate(t, "x", hidden, "cpu")
+    a, b = torch.randn(rows, w, generator=g) * 3, torch.randn(rows, w, generator=g)
+
+    def norm(v, wt):
+        s = v.view(rows, hc, hidden).double()
+        return (s / torch.sqrt(s.pow(2).mean(-1, keepdim=True) + 1e-6)).reshape(rows, w) * wt.double()
+
+    x = torch.cat((norm(a, t["x.norm_a.weight"]), norm(b, t["x.norm_b.weight"])), dim=-1)
+    h = torch.nn.functional.silu(x @ t["x.fc1.weight"].double().T + t["x.fc1.bias"].double())
+    want = torch.sigmoid(h @ t["x.fc2.weight"].double().T + t["x.fc2.bias"].double())
+    torch.testing.assert_close(gate(a, b).double(), want, rtol=1e-5, atol=1e-6)
+    step = torch.randn(w, generator=g)
+    torch.testing.assert_close(GatedEntry(gate, step)(a, b), a + gate(a, b) * (b - a) + step)
+    torch.testing.assert_close(GatedExit(gate)(a, b), a + gate(a, b) * (b - a))

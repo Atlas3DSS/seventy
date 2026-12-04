@@ -277,12 +277,17 @@ seventy reads these adapters (seventy downloads only the adapter file and the fi
 | [sliderforthewin/Looped-Qwen3.8-27B](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-27B) | MIT | Qwen3.8-27B | 24 to 39 | 1 to 4 (3) | `v3.1/ckpt_200.safetensors` and its JSON file |
 | [sliderforthewin/Looped-Qwen3.8-Flash-Next](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-Flash-Next) | MIT | Qwen3.8 Flash-Next | 16 to 31 | 1 to 9 (2) | `ckpt_final.safetensors` and its JSON file |
 | [SV212/Qwen3.6-35B-A3B-Looped](https://huggingface.co/SV212/Qwen3.6-35B-A3B-Looped) | Apache-2.0 | Qwen3.6-35B-A3B | 12 to 27 | 1 to 3 (3) | `adapter_model.safetensors`, `adapter_config.json`, `train_meta.json`, `router_weights.safetensors` |
+| [yhfgyyf/loop-Qwen4-35B-A3B-FP8](https://huggingface.co/yhfgyyf/loop-Qwen4-35B-A3B-FP8) (LoopUS) | Apache-2.0 | Qwen4-35B-A3B | 12 to 27 | 1 to 4 (3) | `loopus_adapter.pt`, `adapter_config.json` |
 
 One pass is the model as it is. The adapters work with the NVFP4, BF16 and GGUF checkpoints of their model. A GGUF
 Flash-Next with half of the experts (as the Coder files) does not fit the Flash-Next adapter, whose router terms are
 for 512 experts. The 35B-A3B adapter is of another kind (a PEFT LoRA): each extra pass starts from the core layers' input mixed
 with the last pass's output by a learned gate, its low-rank terms act on every layer in every pass, and its routers
-replace the model's.
+replace the model's. The Qwen4 adapter (LoopUS) is a third kind: its low-rank terms act on the core layers in every
+pass, the first too (so one pass is the model with its fine-tuned core, not the model as it is), each extra pass
+starts from the core layers' input mixed with the last pass's output by a gate that the two inputs set, and its
+output moves the last pass's output towards its own by a second such gate. On one GPU with the UD-Q4_K_XL GGUF and 3
+passes, tokens come at about half the speed of the model as it is.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -296,6 +301,17 @@ To start the 27B model on four GPUs with 3 passes:
   --model QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4 \
   --loop-adapter sliderforthewin/Looped-Qwen3.8-27B \
   --gpus 0,1,2,3
+```
+
+To start Qwen4-35B-A3B (GGUF files, see [docs/MOE.md](MOE.md)) on one GPU with the LoopUS adapter and 3 passes:
+
+```bash
+~/seventy-env/bin/seventy engine \
+  --model ./qwen4-gguf/UD-Q4_K_XL \
+  --loop-adapter yhfgyyf/loop-Qwen4-35B-A3B-FP8 \
+  --max-num-seqs 2 \
+  --no-vision \
+  --gpus 0
 ```
 
 To start Qwen3.6-35B-A3B on one GPU with 3 passes and its MTP layer as the drafter:

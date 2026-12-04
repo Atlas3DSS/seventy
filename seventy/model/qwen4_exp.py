@@ -890,8 +890,9 @@ class Qwen4ExpTextModel(Qwen35TextModel):
 
     def _looped(self, h: torch.Tensor, run: tuple, capture: tuple[int, ...], captured: dict) -> torch.Tensor:
         """The layers of a looped model (seventy/model/loop.py) on the streams h: the prelude, the core layers in every
-        pass (each pass after the first from its entry, through its mixers, with its own caches and low-rank terms),
-        LoopCD and the coda (with its low-rank terms). Core layers capture their last pass. The layers add their
+        pass (pass 0 from the adapter's entry0 when it has one; each pass after the first from its entry, through its
+        mixers, with its own caches and low-rank terms, then through its exit when the adapter has exits), LoopCD and
+        the coda (with its low-rank terms). Core layers capture their last pass. The layers add their
         outputs to h in place, so the anchor is a copy; each pass's output stays as it is (the next pass starts from
         a new tensor, its entry's)."""
         lp, ad = self.cfg.loop, self.loop
@@ -905,6 +906,8 @@ class Qwen4ExpTextModel(Qwen35TextModel):
                 if i in capture:
                     captured[i] = h.clone()
             anchor = h.clone()
+            if ad.entry0 is not None:
+                h = ad.entry0(anchor)
             for i in core:
                 ACTIVE_LORA.clear()
                 ACTIVE_LORA.update(ad.terms.get((0, i), {}))
@@ -924,7 +927,7 @@ class Qwen4ExpTextModel(Qwen35TextModel):
                     h = self._exp_layer(i, lp.visit_index(p, i), h, *run)
                     if p == last and i in capture:
                         captured[i] = h.clone()
-                m = h
+                m = ad.exits[p - 1](m, h) if ad.exits else h
             h = loop_cd(m, ref, ad.omega) if ad.omega else m
             for i in range(lp.core_end, len(self.layers)):
                 ACTIVE_LORA.clear()
