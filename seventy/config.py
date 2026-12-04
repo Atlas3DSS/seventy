@@ -162,7 +162,9 @@ class ExpConfig:
       convolution add to the streams.
     - Qwen Sparse Attention: an indexer (indexer_heads query heads, one key head of indexer_head_dim) scores blocks
       of indexer_compress keys, and each query attends to the indexer_budget tokens of its best blocks plus the
-      tokens of the unfinished last block."""
+      tokens of the unfinished last block.
+    - mtp_full_norm: the MTP layer takes one RMS norm over all streams of its input (Qwen4 MoE models, as the MTP
+      of 1Cat-vLLM), else one per stream (Flash-Next): each is the choice whose drafts are accepted more often."""
 
     hc_count: int
     hc_lowrank: int
@@ -179,6 +181,7 @@ class ExpConfig:
     indexer_head_dim: int
     indexer_budget: int
     indexer_compress: int
+    mtp_full_norm: bool = False
 
 
 @dataclass(frozen=True)
@@ -606,6 +609,7 @@ def _parse_exp(raw: dict, reasons: list[str]) -> ExpConfig:
         indexer_head_dim=int(raw.get("indexer_head_dim") or 0),
         indexer_budget=int(raw.get("indexer_budget") or 0),
         indexer_compress=int(raw.get("indexer_compress_ratio") or 0),
+        mtp_full_norm=str(raw.get("model_type", "")).startswith("qwen4_moe"),
     )
 
 

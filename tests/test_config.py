@@ -189,3 +189,9 @@ def test_mtp_tokens_default_per_architecture():
     assert mtp_tokens_default("Qwen4MoeForCausalLM") == 3
     assert mtp_tokens_default("Qwen4ExpForConditionalGeneration") == 4
     assert mtp_tokens_default("Qwen3_5MoeForConditionalGeneration") == 4
+
+
+def test_mtp_input_norm_per_architecture(qwen4_path, flash_next_path):
+    """The MTP layer of Qwen4 MoE models takes one norm over all its input streams; Flash-Next one per stream."""
+    assert load_config(qwen4_path).text.exp.mtp_full_norm
+    assert not load_config(flash_next_path).text.exp.mtp_full_norm

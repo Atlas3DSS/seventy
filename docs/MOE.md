@@ -52,7 +52,9 @@ The empero-ai checkpoints are Qwen3.6-35B-A3B distilled from Qwen3.8, so their r
   only its own entries. The pooled indexer keys stay on every GPU. `SEVENTY_KV_SPLIT=0` turns the split off.
 - The MTP drafter (`--draft-model mtp`) for all three models (`seventy/model/mtp.py`, and `seventy/model/mtp_exp.py`
   for the MTP layer of Flash-Next and Qwen4, which works on hyper-connection streams). Qwen4 drafts 3 tokens per
-  step by default: its fourth draft is accepted too seldom to pay for its verify row.
+  step by default: its fourth draft is accepted too seldom to pay for its verify row. The norm of the MTP input
+  streams is one over all streams for Qwen4 and one per stream for Flash-Next, the choice whose drafts are accepted
+  more often for each model.
 - The Qwen4-Exp text model of Flash-Next and Qwen4 (`seventy/model/qwen4_exp.py`): hyper-connections
   (`csrc/hyper.cu`), the n-gram embeddings (PLE: `csrc/ple.cu`, hashing, the table rows read from pinned host memory
   in their NVFP4, GGUF, FP8 or BF16 format, the convolution and its state), the QSA indexer and sparse attention
