@@ -537,7 +537,9 @@ def prefill_attention(q: torch.Tensor, qkv: torch.Tensor, k_cache: torch.Tensor,
 
 VERIFY_SPLITD = os.environ.get("SEVENTY_VERIFY_ATTN", "splitd") == "splitd"
 VERIFY_MIN_SPLIT_TILES = 4
-VERIFY_SPLITD_CONTEXT = int(os.environ.get("SEVENTY_VERIFY_SPLITD_CONTEXT", "32768"))
+VERIFY_SPLITD_ROWS = 32
+_split_context = os.environ.get("SEVENTY_VERIFY_SPLITD_CONTEXT")
+VERIFY_SPLITD_CONTEXT = int(_split_context) if _split_context else None
 _verify_tiles: dict = {}
 
 
@@ -546,10 +548,12 @@ def verify_attention(q: torch.Tensor, qkv: torch.Tensor, k_cache: torch.Tensor, 
                      tokens: int, scale: float, k_scale: torch.Tensor, v_scale: torch.Tensor) -> torch.Tensor:
     """Gated causal attention [T, hq * 256] over INT8 caches for steps with the same number of new tokens per
     sequence, at most 48 rows per KV head (speculative verify, and decode steps of one token per sequence, where it
-    is faster than the decode kernel): seventy_verify_attention_hybrid, which runs the
-    sequences with at least VERIFY_SPLITD_CONTEXT cached keys on the split-D kernel and the others on the verify
-    kernel, with a fixed number of key splits (about one block per SM), so the launch suits CUDA graphs. The tiles
-    of a shape are made once and kept (graphs hold their addresses). The split-D kernel is faster at long context."""
+    is faster than the decode kernel): seventy_verify_attention_hybrid. All sequences run on the split-D kernel when
+    a KV head has more than VERIFY_SPLITD_ROWS query rows (hq / hkv times the tokens per sequence), else on the
+    verify kernel, which is faster with fewer rows at every context length; SEVENTY_VERIFY_SPLITD_CONTEXT instead
+    puts the sequences with at least that many cached keys on the split-D kernel. The number of key splits is fixed
+    (about one block per SM), so the launch suits CUDA graphs. The tiles of a shape are made once and kept (graphs
+    hold their addresses)."""
     t, hq, _ = q.shape
     hkv, block_size = k_cache.shape[2], k_cache.shape[1]
     seqs = context_lens_t.numel()
@@ -560,13 +564,16 @@ def verify_attention(q: torch.Tensor, qkv: torch.Tensor, k_cache: torch.Tensor, 
                                                              q.device).clone()
     n = tiles.shape[0]
     splits = max(2, min(128, round(_sm_count(q.device) / max(1, n))))
+    split_context = VERIFY_SPLITD_CONTEXT
+    if split_context is None:
+        split_context = 0 if hq // hkv * tokens > VERIFY_SPLITD_ROWS else 1 << 30
     ws = torch.empty(t * hq * splits * 258, dtype=torch.float32, device=q.device)
     out = torch.empty(t, hq * 256, dtype=torch.float16, device=q.device)
     code = lib().seventy_verify_attention_hybrid(
         out.data_ptr(), q.data_ptr(), k_cache.data_ptr(), v_cache.data_ptr(), k_scale.data_ptr(), v_scale.data_ptr(),
         qkv.data_ptr(), qkv.shape[1], tiles.data_ptr(), n, block_tables.data_ptr(), block_tables.shape[1],
         query_start_t.data_ptr(), context_lens_t.data_ptr(), seqs, t, tokens, block_size, hq, hkv, splits,
-        VERIFY_MIN_SPLIT_TILES, 2 if splits >= 40 else 0, VERIFY_MIN_SPLIT_KEYS, VERIFY_SPLITD_CONTEXT, scale,
+        VERIFY_MIN_SPLIT_TILES, 2 if splits >= 40 else 0, VERIFY_MIN_SPLIT_KEYS, split_context, scale,
         ws.data_ptr(), ws.numel() * 4, _stream(q),
     )
     check("verify_attention", code)
