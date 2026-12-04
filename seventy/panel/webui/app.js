@@ -532,6 +532,7 @@ async function loadStart() {
   if ("cuda_graphs" in s) $("f-graphs").checked = s.cuda_graphs;
   if ("gguf_int8" in s) $("f-int8").checked = !!s.gguf_int8;
   if ("dense_q8" in s) $("f-q8").checked = !!s.dense_q8;
+  if (s.ngram_table) $("f-ngram").value = s.ngram_table;
   mtpByHand = !!s.mtp_tokens;
   mtpDefault();
   if ("prefix_cache" in s) $("f-prefix").checked = s.prefix_cache;
@@ -659,6 +660,9 @@ function visionState() {
   $("f-int8-box").classList.toggle("disabled", !gguf);
   $("f-q8").disabled = gguf;
   $("f-q8-box").classList.toggle("disabled", gguf);
+  const cur = currentModel(), table = !!(cur && cur.details && (cur.details.streams || 1) > 1);
+  $("f-ngram").disabled = !table;
+  $("f-ngram-box").classList.toggle("disabled", !table);
   $("f-mtpx-box").hidden = $("f-draft").value !== "mtp" || !ggufMoe();
   const off = modelCanOffload();
   $("f-offload").disabled = !off;
@@ -715,6 +719,7 @@ function settingsFromForm() {
     mtp_experts: ggufMoe() && $("f-draft").value === "mtp" ? $("f-mtpx").value : "model",
     gguf_int8: modelIsGguf() && $("f-int8").checked,
     dense_q8: !modelIsGguf() && $("f-q8").checked,
+    ngram_table: $("f-ngram").value,
     gpus: [...$("f-gpus").querySelectorAll("input:checked")].map((c) => +c.value),
     max_model_len: num("f-maxlen"), max_num_seqs: num("f-seqs") || 8, gpu_memory_utilization: Math.min(1, num("f-util") || 1),
     prefill_budget: num("f-prefill") || 8192, kv_cache_dtype: $("f-kv").value, thinking: $("f-think").value === "1",
@@ -808,6 +813,8 @@ const TIPS = {
   prefill: ["Prompt tokens per step",
     "How much of a new prompt the engine reads in one step. Larger values read long prompts faster.",
     "The engine keeps memory free for one step of this size, so smaller values leave a bigger KV cache, and the replies of the other streams keep flowing more smoothly while a long prompt loads. The default suits most uses."],
+  ngram: ["N-gram table (Qwen4)",
+    "Qwen4 models look up rows of a large n-gram table (11 to 21 GB) for every token. The GPUs never hold it. Copy in host memory reads the table once when the model loads and keeps it in pinned memory: the fastest, but it needs that much free memory. Read from the file as used reads only the rows that requests need; the system keeps them in its cache while memory is free. Stream from the file reads the rows for each step and keeps almost nothing in memory: the slowest, for machines with little memory; a fast NVMe disk helps. Automatic copies the table when it takes at most half of the free memory, else reads it from the file as used."],
   kv: ["KV cache format",
     "The KV cache is the model's memory of each conversation. INT8 stores it in half the memory of FP16, so it holds about twice as many tokens (longer contexts or more streams), with a very small effect on the answers.",
     "Choose FP16 only if you need the exact values and have memory to spare."],
@@ -964,6 +971,7 @@ $("f-name").addEventListener("input", () => { nameByHand = $("f-name").value !==
 $("f-mtp").addEventListener("input", () => { mtpByHand = true; });
 $("f-int8").addEventListener("change", schedulePlan);
 $("f-q8").addEventListener("change", schedulePlan);
+$("f-ngram").addEventListener("change", schedulePlan);
 $("f-mtpx").addEventListener("change", schedulePlan);
 $("f-graphs").addEventListener("change", schedulePlan);
 /* The prefix cache's own options are off while the prefix cache is. */

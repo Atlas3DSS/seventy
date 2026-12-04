@@ -418,6 +418,27 @@ HOST_TABLE = ".ngram_embedding.shard_"
 """The name part of the tensors that stay in host memory: the n-gram embedding tables of Qwen4-Exp checkpoints."""
 
 
+NGRAM_MODES = ("auto", "preload", "mapped", "stream")
+"""How the GPUs reach the n-gram table of a Qwen4-Exp model (--ngram-table): preload copies it into pinned host
+memory when the model loads; mapped reads the rows that a step needs from the mapped checkpoint file (the page
+cache keeps them while memory is free); stream reads them from the file for each step and keeps none of them in
+memory; auto preloads when the table takes at most NGRAM_PRELOAD_SHARE of the available host memory, else maps."""
+NGRAM_PRELOAD_SHARE = 0.5
+
+
+def ngram_mode(setting: str | None, table_bytes: int, available: int | None = None) -> str:
+    """The n-gram table mode (preload, mapped or stream) of setting (one of NGRAM_MODES; None: auto) for a table of
+    table_bytes, with available bytes of host memory (default: MemAvailable now)."""
+    setting = setting or "auto"
+    if setting not in NGRAM_MODES:
+        raise ValueError(f"the n-gram table mode must be one of {', '.join(NGRAM_MODES)}, not {setting}")
+    if setting != "auto":
+        return setting
+    if available is None:
+        available = available_host_bytes()
+    return "preload" if table_bytes <= available * NGRAM_PRELOAD_SHARE else "mapped"
+
+
 def host_table_bytes(path: str | Path) -> int:
     """Bytes of the tensors that stay in host memory (HOST_TABLE), from the headers of the checkpoint's files."""
     return _tensor_bytes(path, lambda name: HOST_TABLE in name)

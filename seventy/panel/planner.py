@@ -190,6 +190,8 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
     errors.extend(memory.split_problems(cfg, tp, drafter))
     if s.kv_cache_dtype not in memory.KV_DTYPES:
         errors.append(f"KV cache format must be one of {', '.join(memory.KV_DTYPES)}")
+    if s.ngram_table not in memory.NGRAM_MODES:
+        errors.append(f"the n-gram table mode must be one of {', '.join(memory.NGRAM_MODES)}")
     max_len = s.max_model_len or t.max_context
     if max_len > t.max_context:
         errors.append(f"the model allows at most {t.max_context} tokens of context")
@@ -258,12 +260,15 @@ def plan(s: Settings, inv: Inventory, profiles: Profiles | None = None, probes: 
         host_cache = int(max(0, inv.ram_available - table - host_experts) * memory.HOST_CACHE_SHARE)
     elif s.prefix_cache and s.host_cache_gib:
         host_cache = int(s.host_cache_gib * 2**30)
+    mode = memory.ngram_mode(s.ngram_table, table, inv.ram_available or None) if table else None
+    if mode not in (None, "preload"):
+        table = 0
     out.update({"host_table": table, "host_experts": host_experts, "host_cache": host_cache,
-                "ram_available": inv.ram_available})
+                "ram_available": inv.ram_available, "ngram_mode": mode})
     if inv.ram_available and table + host_experts > inv.ram_available - (4 << 30):
         errors.append(f"host memory: the n-gram tables and the experts in host memory need "
                       f"{(table + host_experts) / 2**30:.1f} GiB, but {inv.ram_available / 2**30:.1f} GiB is free; "
-                      f"keep fewer experts in host memory")
+                      f"keep fewer experts in host memory, or read the n-gram table from its file")
     elif inv.ram_available and table + host_experts + host_cache > inv.ram_available - (4 << 30):
         errors.append(f"host memory: the prefix cache in host memory ({host_cache / 2**30:.1f} GiB) and the rest "
                       f"need more than the {inv.ram_available / 2**30:.1f} GiB that is free; give it less")

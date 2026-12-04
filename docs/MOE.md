@@ -145,6 +145,17 @@ The control panel has unsloth's UD-Q4_K_XL GGUF in **Recommended models**: one G
 memory. The BF16 and FP8 checkpoints need 3 or 4 GPUs of 32 GB (72.7 GB of weights on the GPUs; their n-gram table
 stays in host memory).
 
+The GPUs never hold the n-gram table. `--ngram-table` (panel: **N-gram table** in **Options**) sets how they reach it:
+
+| Mode | Host memory | Effect |
+|---|---|---|
+| `preload` | the whole table, pinned | The table is read once when the model loads; the GPUs read its rows directly. The fastest. |
+| `mapped` | the rows in use, in the page cache | Each step reads its rows from the model file. The system keeps the rows in its page cache while memory is free and gives the memory back when other programs need it. |
+| `stream` | almost none | Each step reads its rows from the model file, and the system does not keep them. The slowest; a fast NVMe disk helps. |
+| `auto` (default) | | `preload` when the table takes at most half of the free host memory, else `mapped`. |
+
+With `mapped` or `stream`, keep the model on a local disk: a network disk makes every step wait for it.
+
 To start the FP8 checkpoint on 4 GPUs with the MTP drafter:
 
 ```bash

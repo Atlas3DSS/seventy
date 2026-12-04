@@ -124,6 +124,7 @@ def cmd_engine(args: argparse.Namespace) -> int:
         os.environ["SEVENTY_GGUF_INT8"] = "1"
     if args.dense_q8:
         os.environ["SEVENTY_DENSE_Q8"] = "1"
+    os.environ["SEVENTY_NGRAM_TABLE"] = args.ngram_table
     if args.mtp_experts != "model":
         os.environ["SEVENTY_MTP_EXPERTS"] = args.mtp_experts
     from . import memory
@@ -258,6 +259,12 @@ def main(argv: list[str] | None = None) -> int:
     eng.add_argument("--dense-q8", action="store_true",
                      help="keep the dense BF16 and FP16 weights in 8-bit blocks (Q8_0, as GGUF Q8_0 files): half "
                           "their memory and faster decoding, slightly less exact")
+    eng.add_argument("--ngram-table", choices=["auto", "preload", "mapped", "stream"], default="auto",
+                     help="Qwen4-Exp models: how the GPUs reach the n-gram table: preload (a copy in pinned host "
+                          "memory, fastest), mapped (rows read from the model file as used; the page cache keeps "
+                          "them while memory is free), stream (rows read from the file for each step, almost no "
+                          "memory); auto (default): preload when the table takes at most half of the free host "
+                          "memory, else mapped")
     eng.add_argument("--gpu-memory-utilization", type=float, default=1.0,
                      help="share of each GPU's memory that seventy may use (default 1.0: all of it; the engine keeps "
                           "the activation memory it measured at start free). Lower it only to leave memory to other "

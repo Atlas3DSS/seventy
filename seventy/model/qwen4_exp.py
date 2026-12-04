@@ -161,6 +161,13 @@ class NGramTable:
     def num_rows(self) -> int:
         return self.starts[-1]
 
+    @property
+    def nbytes(self) -> int:
+        """Bytes of the whole table in its files."""
+        if self.gguf is not None:
+            return int(self.gguf.data.nbytes)
+        return int(sum(v.nbytes + (s.nbytes if s is not None else 0) for v, s in self.shards))
+
     def rows(self, ids: torch.Tensor) -> torch.Tensor:
         flat = ids.reshape(-1).cpu().numpy().astype(np.int64)
         if self.gguf is not None:
@@ -190,6 +197,18 @@ class NGramTable:
 
 
 _NP_DTYPES = {"U8": np.uint8, "F8_E4M3": np.uint8, "BF16": np.uint16, "F16": np.uint16, "F32": np.float32}
+
+
+def _file_span(a: np.ndarray) -> tuple[str, int]:
+    """(path, file offset) of the first byte of an array that is a mapping of a file, from /proc/self/maps."""
+    addr = a.ctypes.data
+    with open("/proc/self/maps") as f:
+        for line in f:
+            parts = line.split(maxsplit=5)
+            lo, hi = (int(x, 16) for x in parts[0].split("-"))
+            if lo <= addr < hi and len(parts) == 6 and parts[5].startswith("/"):
+                return parts[5].rstrip("\n"), int(parts[2], 16) + addr - lo
+    raise ValueError("the n-gram table is not in a mapped file")
 
 
 def _memmap(ckpt: Checkpoint, name: str) -> np.ndarray:
@@ -258,6 +277,16 @@ class PLE:
         value = Linear(ckpt, [Source(f"{p}.value_proj")], torch.float16, device)
         common = dict(h0=h0, h1=h1, row_base=r0, key=key, value=value, mult=self.multipliers.to(device),
                       sizes=self.vocab_sizes.to(device), offsets=self.offsets.to(device), head_dim=head_dim)
+        from .. import memory
+
+        mode = memory.ngram_mode(os.environ.get("SEVENTY_NGRAM_TABLE"), self.table.nbytes)
+        if self.par.rank == 0:
+            how = {"preload": "copied into pinned host memory", "mapped": "read from its mapped file as used",
+                   "stream": "streamed from its file for each step"}[mode]
+            print(f"seventy-stage: n-gram table {self.table.nbytes / 1e9:.1f} GB, {how}", flush=True)
+        if mode != "preload":
+            self._staged(mode, common)
+            return
         if self.table.gguf is not None:
             src = self.table.gguf
             rows = pinned.empty((r1 - r0, src.data.shape[1]))
@@ -297,6 +326,61 @@ class PLE:
         self.table = None
         torch.cuda.empty_cache()
 
+    def _staged(self, mode: str, common: dict) -> None:
+        """The GPU path with the table in its files (mapped or stream): a stager per plane of the table (GGUF blocks,
+        FP8 or BF16 rows; NVFP4 packed values and their scales) reads each step's rows into pinned staging buffers,
+        and the gather kernels read those (_stage)."""
+        from ..ops import kernels
+
+        t = self.table
+        if t.gguf is not None:
+            planes = [[(0, t.gguf.data)]]
+            extra = dict(kind=t.gguf.type)
+        elif not t.nvfp4:
+            planes = [[(t.starts[s], v) for s, (v, _) in enumerate(t.shards)]]
+            extra = dict(kind="ROW_E4M3" if t.dtype == "F8_E4M3" else "ROW_BF16", scale=t.scale)
+        else:
+            planes = [[(t.starts[s], v) for s, (v, _) in enumerate(t.shards)],
+                      [(t.starts[s], sc) for s, (_, sc) in enumerate(t.shards)]]
+            extra = {}
+        stagers = []
+        for segs in planes:
+            spans = [(first, a.shape[0], a.ctypes.data, *_file_span(a)) for first, a in segs]
+            row_bytes = segs[0][1].shape[1] * segs[0][1].itemsize
+            stagers.append((kernels.PleStager(mode, spans, row_bytes), row_bytes))
+        self.gpu = dict(common, **extra, stage=stagers, bufs=None, old=[])
+        self.key_proj = self.value_proj = None
+        torch.cuda.empty_cache()
+
+    def _stage(self, ids: torch.Tensor, g: dict) -> tuple[torch.Tensor, list]:
+        """(row ids into the staging buffers, the staging buffers) of the step's ids: the stagers read the rows into
+        pinned buffers of at least ids' rows (grown outside CUDA graph capture; the old ones stay alive for the graphs
+        that captured them)."""
+        t = ids.shape[0]
+        b = g["bufs"]
+        if b is None or t > b["cap"]:
+            if torch.cuda.is_current_stream_capturing():
+                raise RuntimeError("the n-gram staging buffers are too small for a captured step")
+            if b is not None:
+                g["old"].append(b)
+            b = g["bufs"] = self._stage_buffers(g, max(t, 256), ids.shape[1], ids.device)
+        if not torch.cuda.is_current_stream_capturing() and any(s.failed() for s, _ in g["stage"]):
+            print("seventy: reading rows of the n-gram table from its files failed; zeros were used", flush=True)
+        for i, (stager, _) in enumerate(g["stage"]):
+            stager.stage(ids, b["ids_host"], g["h0"], g["h1"], b["staging"][i], copy_ids=i == 0)
+        return b["sids"][:t], b["staging"]
+
+    @staticmethod
+    def _stage_buffers(g: dict, cap: int, heads: int, device) -> dict:
+        """Pinned ids and staging buffers for cap tokens, and the device ids that point the gather kernels at the
+        staging rows (token t, head h: t * (h1 - h0) + h - h0)."""
+        hl = g["h1"] - g["h0"]
+        t = torch.arange(cap, dtype=torch.int64, device=device)[:, None] * hl
+        h = torch.arange(heads, dtype=torch.int64, device=device)[None, :] - g["h0"]
+        sids = torch.where((h >= 0) & (h < hl), t + h, torch.zeros_like(t + h)).contiguous()
+        staging = [pinned.empty((cap * hl, row_bytes)) for _, row_bytes in g["stage"]]
+        return dict(cap=cap, ids_host=pinned.empty((cap, heads), dtype=torch.int64), sids=sids, staging=staging)
+
     def _gpu_call(self, h: torch.Tensor, step: StepInput, cache: ModelCache, index: int,
                   par: Parallel | None, stash: list | None = None, shard=None) -> torch.Tensor:
         """shard (sequence-parallel prefill): (r0, r1, gather) when h holds only the rows r0 .. r1 - 1 of this rank
@@ -309,12 +393,18 @@ class PLE:
         ids = kernels.ple_ids(step.token_ids, cache.ple_tokens, step.state_slots_t, step.query_start_t,
                               step.context_lens_t, self.n, self.heads_per_ngram, g["mult"], g["sizes"], g["offsets"],
                               self.eos)
+        if "stage" in g:
+            ids, src = self._stage(ids, g)
+            base = 0
+        else:
+            src = [g["rows"]] if "kind" in g else [g["packed"], g["scales"]]
+            base = g["row_base"]
         if "kind" in g:
-            part = kernels.gguf_gather(ids, g["h0"], g["h1"], g["rows"], g["row_base"], g["head_dim"], g["kind"])
+            part = kernels.gguf_gather(ids, g["h0"], g["h1"], src[0], base, g["head_dim"], g["kind"])
             if g.get("scale", 1.0) != 1.0:
                 part = part * g["scale"]
         else:
-            part = kernels.ple_gather(ids, g["h0"], g["h1"], g["packed"], g["scales"], g["row_base"], g["head_dim"],
+            part = kernels.ple_gather(ids, g["h0"], g["h1"], src[0], src[1], base, g["head_dim"],
                                       self._global_scale)
         if par.size > 1:
             emb = torch.zeros(part.shape[0], ids.shape[1] * g["head_dim"], dtype=part.dtype, device=part.device)

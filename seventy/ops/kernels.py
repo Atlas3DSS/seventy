@@ -1928,6 +1928,37 @@ def ple_gather(ids: torch.Tensor, h0: int, h1: int, packed: torch.Tensor, scales
     return out
 
 
+class PleStager:
+    """A PLE n-gram table that stays in its files (csrc/ple_stage.cu): segments (first row, rows, the numpy array of
+    the segment's rows as mapped from its file, the file path and the file offset of its first row), row_bytes bytes
+    per row; mode "mapped" reads rows from the mappings (page cache), "stream" with pread (no page cache)."""
+
+    def __init__(self, mode: str, segments: list[tuple[int, int, int, str, int]], row_bytes: int):
+        n = len(segments)
+        first = torch.tensor([s[0] for s in segments], dtype=torch.int64)
+        rows = torch.tensor([s[1] for s in segments], dtype=torch.int64)
+        maps = (ctypes.c_uint64 * n)(*[s[2] for s in segments])
+        offsets = torch.tensor([s[4] for s in segments], dtype=torch.int64)
+        paths = b"".join(s[3].encode() + b"\0" for s in segments)
+        self.mode = mode
+        self.handle = lib().seventy_ple_stager_new({"mapped": 1, "stream": 2}[mode], n, first.data_ptr(),
+                                                   rows.data_ptr(), ctypes.addressof(maps), offsets.data_ptr(),
+                                                   paths, row_bytes)
+        if not self.handle:
+            raise RuntimeError(f"the n-gram table cannot be read from its files ({mode})")
+
+    def stage(self, ids: torch.Tensor, ids_host: torch.Tensor, h0: int, h1: int, staging: torch.Tensor,
+              copy_ids: bool) -> None:
+        """Enqueue the copy of ids (int64 [tokens, heads] on the GPU) to ids_host (pinned, when copy_ids) and the read
+        of their rows of heads h0 .. h1 - 1 into staging (pinned, row t * (h1 - h0) + h - h0) (seventy_ple_stage)."""
+        check("ple_stage", lib().seventy_ple_stage(self.handle, ids.data_ptr(), ids_host.data_ptr(), ids.shape[1], h0,
+                                                   h1, ids.shape[0], staging.data_ptr(), int(copy_ids), _stream(ids)))
+
+    def failed(self) -> bool:
+        """True once a row was outside the table or a read failed since the last call."""
+        return bool(lib().seventy_ple_stager_failed(self.handle))
+
+
 def ple_gate(key: torch.Tensor, value: torch.Tensor, h: torch.Tensor, norm_key: torch.Tensor,
              norm_query: torch.Tensor, norm_conv: torch.Tensor, hc: int, eps: float
              ) -> tuple[torch.Tensor, torch.Tensor]:

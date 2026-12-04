@@ -37,6 +37,7 @@ class Settings:
     mtp_experts: str = "model"
     gguf_int8: bool = False
     dense_q8: bool = False
+    ngram_table: str = "auto"
     max_model_len: int | None = None
     max_num_seqs: int = 8
     gpu_memory_utilization: float = 1.0
@@ -96,6 +97,8 @@ class Settings:
             cmd += ["--gguf-int8"]
         if self.dense_q8:
             cmd += ["--dense-q8"]
+        if self.ngram_table != "auto":
+            cmd += ["--ngram-table", self.ngram_table]
         if self.served_model_name:
             cmd += ["--served-model-name", self.served_model_name]
         kwargs = dict(self.chat_template_kwargs or {})

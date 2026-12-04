@@ -74,6 +74,20 @@ def test_settings_command_leaves_the_mtp_tokens_to_the_model_and_passes_the_gguf
     plain = Settings(model="/m", gpus=[0], draft_model="/d", mtp_experts="q2_0").command()
     assert "--mtp-experts" not in plain and "--gguf-int8" not in plain and "--dense-q8" not in plain
     assert "--dense-q8" in Settings(model="/m", gpus=[0], dense_q8=True).command()
+    assert "--ngram-table" not in plain
+    cmd = Settings(model="/m", gpus=[0], ngram_table="stream").command()
+    assert cmd[cmd.index("--ngram-table") + 1] == "stream"
+
+
+def test_ngram_table_mode_preloads_only_a_table_that_fits():
+    """auto preloads a table of at most half of the free host memory and maps a larger one; a set mode stays."""
+    gib = 2**30
+    assert memory.ngram_mode("auto", 11 * gib, 100 * gib) == "preload"
+    assert memory.ngram_mode(None, 21 * gib, 32 * gib) == "mapped"
+    assert memory.ngram_mode("stream", 1 * gib, 100 * gib) == "stream"
+    assert memory.ngram_mode("preload", 21 * gib, 8 * gib) == "preload"
+    with pytest.raises(ValueError):
+        memory.ngram_mode("ssd", gib, gib)
 
 
 def fake_inventory(n=4, mem=32 << 30, cc=(7, 0)):
