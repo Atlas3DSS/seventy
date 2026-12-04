@@ -232,8 +232,8 @@ SEVENTY_PREFILL_ATTN=grouped .venv/bin/seventy engine --model /path/to/model --d
 
 ## Speed charts
 
-`bench/results/` has one results file for each release and model (`--key`: `27b`, `35b-a3b` or `flash-next`). The
-docstring of `bench/report.py` gives the format.
+`bench/results/` has one results file for each release and model (`--key`: `27b`, `35b-a3b`, `flash-next`,
+`flash-next-offload` or `qwen4-35b-a3b`). The docstring of `bench/report.py` gives the format.
 
 To measure a running server and write a results file (2K, 32K and 100K tokens of context with 1, 4 and 8 streams,
 two runs of each, about 15 minutes on 4 GPUs):

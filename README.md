@@ -73,7 +73,7 @@ seventy check-model /path/to/checkpoint
 
 ## Speed
 
-These charts show the speed of seventy 1.4.2 (Qwen3.6-35B-A3B), 1.4.1 (Flash-Next) and 1.4.0 (Qwen3.8-27B) on the 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of the test machine, with NVLink between every pair of GPUs, at a power limit of 250 W per GPU, with the INT8 KV cache. At 300 W, the speed is higher. Thinking is on, and each request makes 512 tokens. Select a model to see its charts and tables.
+These charts show the speed of seventy 1.9.0 on the 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of the test machine, with NVLink between every pair of GPUs, at a power limit of 250 W per GPU, with the INT8 KV cache. At 300 W, the speed is higher. Thinking is on, and each request makes 512 tokens. Select a model to see its charts and tables.
 
 <details>
 <summary><b>Qwen3.8-27B</b><br>Select to show the charts and tables.</summary>
@@ -97,25 +97,25 @@ Dense model `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4`, with the DFlash2 drafter.
 
 | Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
 |---:|---:|---:|---:|
-| 2,000 | 1 | 227 | 227 |
-| 2,000 | 4 | 236 | 852 |
-| 2,000 | 8 | 145 | 1,133 |
-| 32,000 | 1 | 213 | 213 |
-| 32,000 | 4 | 149 | 580 |
-| 32,000 | 8 | 105 | 829 |
-| 100,000 | 1 | 181 | 181 |
-| 100,000 | 4 | 104 | 385 |
-| 100,000 | 8 | 69 | 506 |
-| 256,000 | 1 | 136 | 137 |
-| 256,000 | 4 | 76 | 259 |
-| 256,000 | 8 | 40 | 297 |
+| 2,000 | 1 | 221 | 221 |
+| 2,000 | 4 | 180 | 726 |
+| 2,000 | 8 | 149 | 1,182 |
+| 32,000 | 1 | 211 | 211 |
+| 32,000 | 4 | 151 | 590 |
+| 32,000 | 8 | 105 | 816 |
+| 100,000 | 1 | 182 | 182 |
+| 100,000 | 4 | 103 | 413 |
+| 100,000 | 8 | 71 | 558 |
+| 256,000 | 1 | 137 | 137 |
+| 256,000 | 4 | 66 | 267 |
+| 256,000 | 8 | 42 | 340 |
 
 | Prompt (tokens) | Prefill tokens/s | Time to the first token |
 |---:|---:|---:|
-| 2,000 | 3,883 | 0.5 s |
-| 32,000 | 4,089 | 7.8 s |
-| 100,000 | 3,105 | 32.2 s |
-| 256,000 | 2,039 | 125.6 s |
+| 2,000 | 3,948 | 0.5 s |
+| 32,000 | 4,158 | 7.7 s |
+| 100,000 | 3,275 | 30.5 s |
+| 256,000 | 2,224 | 115.1 s |
 
 </details>
 
@@ -141,25 +141,69 @@ Mixture of experts `nvidia/Qwen3.6-35B-A3B-NVFP4`, with its MTP layer as the dra
 
 | Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
 |---:|---:|---:|---:|
-| 2,000 | 1 | 340 | 340 |
-| 2,000 | 4 | 225 | 897 |
-| 2,000 | 8 | 177 | 1,438 |
-| 32,000 | 1 | 317 | 317 |
-| 32,000 | 4 | 197 | 785 |
-| 32,000 | 8 | 149 | 1,209 |
-| 100,000 | 1 | 278 | 278 |
-| 100,000 | 4 | 154 | 620 |
-| 100,000 | 8 | 101 | 812 |
-| 256,000 | 1 | 231 | 231 |
-| 256,000 | 4 | 102 | 410 |
-| 256,000 | 8 | 60 | 480 |
+| 2,000 | 1 | 344 | 344 |
+| 2,000 | 4 | 223 | 886 |
+| 2,000 | 8 | 158 | 1,375 |
+| 32,000 | 1 | 325 | 325 |
+| 32,000 | 4 | 202 | 811 |
+| 32,000 | 8 | 154 | 1,249 |
+| 100,000 | 1 | 280 | 280 |
+| 100,000 | 4 | 160 | 641 |
+| 100,000 | 8 | 113 | 914 |
+| 256,000 | 1 | 225 | 225 |
+| 256,000 | 4 | 107 | 432 |
+| 256,000 | 8 | 74 | 599 |
 
 | Prompt (tokens) | Prefill tokens/s | Time to the first token |
 |---:|---:|---:|
-| 2,000 | 9,882 | 0.2 s |
-| 32,000 | 12,129 | 2.6 s |
-| 100,000 | 6,547 | 15.3 s |
-| 256,000 | 3,235 | 79.1 s |
+| 2,000 | 9,821 | 0.2 s |
+| 32,000 | 15,952 | 2.0 s |
+| 100,000 | 10,710 | 9.3 s |
+| 256,000 | 6,267 | 40.8 s |
+
+</details>
+
+<details>
+<summary><b>Qwen4-35B-A3B</b><br>Select to show the charts and tables.</summary>
+
+Mixture of experts `RadixArk/Qwen4-35B-A3B-NVFP4`, with the DFlash2 drafter `RadixArk/Qwen4-35B-A3B-Dflash2`.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-qwen4-35b-a3b-total-dark.svg">
+  <img alt="Qwen4-35B-A3B: Total decode speed in tokens per second for 1, 4 and 8 streams from 2K to 256K tokens of context" src="docs/images/speed-qwen4-35b-a3b-total-light.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-qwen4-35b-a3b-stream-dark.svg">
+  <img alt="Qwen4-35B-A3B: Decode speed per stream in tokens per second for 1, 4 and 8 streams from 2K to 256K tokens of context" src="docs/images/speed-qwen4-35b-a3b-stream-light.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-qwen4-35b-a3b-prefill-dark.svg">
+  <img alt="Qwen4-35B-A3B: Prefill speed in tokens per second for prompts from 2K to 256K tokens" src="docs/images/speed-qwen4-35b-a3b-prefill-light.svg">
+</picture>
+
+| Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
+|---:|---:|---:|---:|
+| 2,000 | 1 | 208 | 208 |
+| 2,000 | 4 | 104 | 400 |
+| 2,000 | 8 | 74 | 580 |
+| 32,000 | 1 | 149 | 149 |
+| 32,000 | 4 | 81 | 320 |
+| 32,000 | 8 | 69 | 544 |
+| 100,000 | 1 | 139 | 139 |
+| 100,000 | 4 | 85 | 327 |
+| 100,000 | 8 | 67 | 513 |
+| 256,000 | 1 | 126 | 126 |
+| 256,000 | 4 | 66 | 264 |
+| 256,000 | 8 | 55 | 437 |
+
+| Prompt (tokens) | Prefill tokens/s | Time to the first token |
+|---:|---:|---:|
+| 2,000 | 8,774 | 0.2 s |
+| 32,000 | 13,436 | 2.4 s |
+| 100,000 | 12,542 | 8.0 s |
+| 256,000 | 9,098 | 28.1 s |
 
 </details>
 
@@ -168,7 +212,7 @@ Mixture of experts `nvidia/Qwen3.6-35B-A3B-NVFP4`, with its MTP layer as the dra
 
 Mixture of experts `nvidia/Qwen3.8-Flash-Next-FP4-Local`, with its MTP layer as the drafter.
 
-**All experts on the GPUs.** The KV cache holds 1.90M tokens. 8 streams at 256,000 tokens of context need 2.05M
+**All experts on the GPUs.** The KV cache holds 1.92M tokens. 8 streams at 256,000 tokens of context need 2.05M
 tokens, so that cell is not measured.
 
 <picture>
@@ -188,26 +232,26 @@ tokens, so that cell is not measured.
 
 | Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
 |---:|---:|---:|---:|
-| 2,000 | 1 | 119 | 119 |
-| 2,000 | 4 | 99 | 394 |
-| 2,000 | 8 | 65 | 512 |
-| 32,000 | 1 | 136 | 136 |
-| 32,000 | 4 | 80 | 317 |
-| 32,000 | 8 | 63 | 502 |
-| 100,000 | 1 | 143 | 143 |
-| 100,000 | 4 | 78 | 313 |
-| 100,000 | 8 | 58 | 438 |
-| 256,000 | 1 | 125 | 125 |
-| 256,000 | 4 | 77 | 300 |
+| 2,000 | 1 | 146 | 146 |
+| 2,000 | 4 | 79 | 309 |
+| 2,000 | 8 | 63 | 505 |
+| 32,000 | 1 | 151 | 152 |
+| 32,000 | 4 | 84 | 334 |
+| 32,000 | 8 | 64 | 505 |
+| 100,000 | 1 | 133 | 133 |
+| 100,000 | 4 | 78 | 307 |
+| 100,000 | 8 | 61 | 484 |
+| 256,000 | 1 | 105 | 105 |
+| 256,000 | 4 | 65 | 255 |
 
 | Prompt (tokens) | Prefill tokens/s | Time to the first token |
 |---:|---:|---:|
-| 2,000 | 4,404 | 0.5 s |
-| 32,000 | 7,045 | 4.5 s |
-| 100,000 | 6,721 | 14.9 s |
-| 256,000 | 5,345 | 47.9 s |
+| 2,000 | 4,599 | 0.4 s |
+| 32,000 | 7,002 | 4.6 s |
+| 100,000 | 6,695 | 14.9 s |
+| 256,000 | 5,328 | 48.0 s |
 
-**25 % of the experts in host memory** (`--expert-offload 0.25`). The KV cache holds 2.87M tokens, so 8 streams at
+**25 % of the experts in host memory** (`--expert-offload 0.25`). The KV cache holds 2.89M tokens, so 8 streams at
 256,000 tokens of context fit. A step that needs an expert from host memory copies it over PCIe: with more streams, a
 step needs more experts, so the cost grows with the number of streams.
 
@@ -228,34 +272,33 @@ step needs more experts, so the cost grows with the number of streams.
 
 | Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
 |---:|---:|---:|---:|
-| 2,000 | 1 | 120 | 120 |
-| 2,000 | 4 | 59 | 234 |
-| 2,000 | 8 | 39 | 298 |
-| 32,000 | 1 | 137 | 137 |
-| 32,000 | 4 | 62 | 250 |
-| 32,000 | 8 | 44 | 334 |
-| 100,000 | 1 | 126 | 126 |
-| 100,000 | 4 | 61 | 240 |
-| 100,000 | 8 | 43 | 328 |
-| 256,000 | 1 | 110 | 110 |
-| 256,000 | 4 | 56 | 227 |
-| 256,000 | 8 | 39 | 284 |
+| 2,000 | 1 | 111 | 111 |
+| 2,000 | 4 | 60 | 238 |
+| 2,000 | 8 | 40 | 311 |
+| 32,000 | 1 | 126 | 127 |
+| 32,000 | 4 | 60 | 236 |
+| 32,000 | 8 | 43 | 339 |
+| 100,000 | 1 | 113 | 113 |
+| 100,000 | 4 | 63 | 248 |
+| 100,000 | 8 | 42 | 333 |
+| 256,000 | 1 | 98 | 98 |
+| 256,000 | 4 | 60 | 235 |
+| 256,000 | 8 | 39 | 311 |
 
 | Prompt (tokens) | Prefill tokens/s | Time to the first token |
 |---:|---:|---:|
-| 2,000 | 2,532 | 0.8 s |
-| 32,000 | 6,851 | 4.7 s |
-| 100,000 | 6,449 | 15.5 s |
-| 256,000 | 5,230 | 48.9 s |
+| 2,000 | 2,395 | 0.8 s |
+| 32,000 | 6,430 | 5.0 s |
+| 100,000 | 6,044 | 16.5 s |
+| 256,000 | 4,978 | 51.4 s |
 
 </details>
 
 - A stream is one request. With 4 streams, 4 requests run at the same time.
 - In the decode tests, the prompt is in the prefix cache. Thus the decode tests measure only the generation of tokens.
 - In the prefill test, the prompt is not in the cache.
-- Each cell is one run; the 1-stream cells of Flash-Next and Qwen3.6-35B-A3B are three runs, and the bar at such a point shows their
-  range. The speed of one stream changes much from run to run, because the number of draft tokens that the model
-  accepts changes with the text.
+- Each cell is two runs, and the bar at a point shows their range. The speed changes from run to run, because the
+  requests sample (temperature 0.6) and the number of draft tokens that the model accepts changes with the text.
 - To measure your own GPUs, see "Speed charts" in [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
 ## Quickstart
