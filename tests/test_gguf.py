@@ -419,3 +419,25 @@ def test_header_of_the_first_bytes_and_the_repository_accounting(tmp_path):
     files = ["IQ3_XXS/M-IQ3_XXS-00001-of-00002.gguf", "IQ3_XXS/M-IQ3_XXS-00002-of-00002.gguf", "M-Q8_0.gguf",
              "mtp-M-Q8_0.gguf", "mmproj-M-BF16.gguf", "dflash-M-Q4_0.gguf", "imatrix_M.gguf", "README.md"]
     assert models.gguf_variants(files) == {"IQ3_XXS": files[:2], "Q8_0": ["M-Q8_0.gguf"]}
+
+
+@pytest.mark.parametrize("kind", ["ROW_E4M3", "ROW_BF16"])
+def test_gather_of_plain_rows(kind):
+    """gguf_gather on rows of plain FP8 E4M3 or BF16 values (the n-gram tables of fine-grained FP8 and BF16
+    checkpoints) gives the values that PyTorch's own conversion gives (FP8 NaN codes excluded)."""
+    from seventy.ops import kernels
+
+    g = torch.Generator().manual_seed(4)
+    rows, dim, heads = 300, 128, 3
+    if kind == "ROW_E4M3":
+        raw = torch.randint(0, 256, (rows, dim), generator=g, dtype=torch.uint8)
+        raw[(raw & 0x7F) == 0x7F] = 0x30
+        values = raw.view(torch.float8_e4m3fn).float()
+    else:
+        values = torch.randn(rows, dim, generator=g).bfloat16()
+        raw = values.view(torch.uint8).reshape(rows, 2 * dim)
+        values = values.float()
+    ids = torch.randint(10, rows, (5, heads + 2), generator=g, dtype=torch.int64)
+    out = kernels.gguf_gather(ids.cuda(), 1, 1 + heads, raw.cuda(), 10, dim, kind)
+    want = values[ids[:, 1 : 1 + heads] - 10].reshape(5, heads * dim)
+    torch.testing.assert_close(out.float().cpu(), want.half().float(), rtol=0, atol=0)

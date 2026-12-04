@@ -64,6 +64,34 @@ struct Q8_0 {
   }
 };
 
+/* Rows of plain values (no blocks): FP8 E4M3 (an n-gram table of a fine-grained FP8 checkpoint; its one scale is
+   applied after the gather) and BF16. Their type ids are 200 (seventy's own) and 30 (GGUF's BF16). */
+struct RowE4M3 {
+  static constexpr int kValues = 8, kBytes = 8;
+  static __device__ __forceinline__ void group(const uint8_t *b, int, float (&v)[8]) {
+#pragma unroll
+    for (int t = 0; t < 8; ++t) {
+      const uint32_t x = b[t], e = (x >> 3) & 15, m = x & 7;
+      const float mag = e ? __half2float(__ushort_as_half(static_cast<unsigned short>(((e + 8) << 10) | (m << 7))))
+                          : static_cast<float>(m) * (1.0f / 512.0f);
+      v[t] = (x & 0x80u) ? -mag : mag;
+    }
+  }
+};
+
+struct RowBF16 {
+  static constexpr int kValues = 8, kBytes = 16;
+  static __device__ __forceinline__ void group(const uint8_t *b, int, float (&v)[8]) {
+    const uint4 w = *reinterpret_cast<const uint4 *>(b);
+    const uint32_t u[4] = {w.x, w.y, w.z, w.w};
+#pragma unroll
+    for (int t = 0; t < 4; ++t) {
+      v[2 * t] = __uint_as_float(u[t] << 16);
+      v[2 * t + 1] = __uint_as_float(u[t] & 0xffff0000u);
+    }
+  }
+};
+
 struct Q4_0 {
   static constexpr int kValues = 32, kBytes = 18;
   static __device__ __forceinline__ void group(const uint8_t *b, int g, float (&v)[8]) {
@@ -488,6 +516,8 @@ int dispatch(int type, F &&f) {
     case 23: f(IQ4_XS{}); return SEVENTY_OK;
     case 39: f(MXFP4{}); return SEVENTY_OK;
     case 42: f(Q2_0{}); return SEVENTY_OK;
+    case 30: f(RowBF16{}); return SEVENTY_OK;
+    case 200: f(RowE4M3{}); return SEVENTY_OK;
     default: return SEVENTY_ERR_INVALID_ARGUMENT;
   }
 }

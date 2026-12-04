@@ -1188,7 +1188,7 @@ GGUF_TYPE_IDS = {"Q4_0": 2, "Q4_1": 3, "Q5_0": 6, "Q5_1": 7, "Q8_0": 8, "Q2_K": 
                  "Q5_K": 13, "Q6_K": 14, "IQ2_XXS": 16, "IQ2_XS": 17, "IQ3_XXS": 18, "IQ1_S": 19, "IQ4_NL": 20,
                  "IQ3_S": 21, "IQ2_S": 22, "IQ4_XS": 23, "IQ1_M": 29, "MXFP4": 39, "Q2_0": 42, "Q6_KP": 114,
                  "Q8_0P": 108, "IQ4_NLP": 120, "Q2_0P": 142, "Q8_0T": 208, "Q4_KT": 212, "Q5_KT": 213,
-                 "Q6_KT": 214}
+                 "Q6_KT": 214, "ROW_BF16": 30, "ROW_E4M3": 200}
 
 
 def gguf_planar(rows: torch.Tensor, kind: str) -> torch.Tensor:
@@ -1406,7 +1406,8 @@ GGUF_PLANES = {"Q6_K": (210, ((0, 128), (128, 192), (192, 208), (208, 210))),
 by plane the ranges of all its blocks, padded to a multiple of 16 bytes (the kernel's GQ6_KP and GPlanarHeadD traits
 read them)."""
 GGUF_MMVQ_TYPE_IDS = {k: v for k, v in GGUF_TYPE_IDS.items()
-                      if k not in GGUF_PLANAR.values() and k not in GGUF_TILED.values() and k != "Q8_0T"}
+                      if k not in GGUF_PLANAR.values() and k not in GGUF_TILED.values() and k != "Q8_0T"
+                      and not k.startswith("ROW_")}
 
 
 def gguf_q8_1(x: torch.Tensor) -> torch.Tensor:

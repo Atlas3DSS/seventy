@@ -239,13 +239,15 @@ class PLE:
         self.history = (self.taps - 1) * self.dilation
         self.par, self.last = par, last
         self.gpu = None
-        if torch.device(device).type == "cuda" and (self.table.nvfp4 or self.table.gguf is not None):
+        dense = self.table.gguf is None and not self.table.nvfp4 and self.table.dtype in ("F8_E4M3", "BF16")
+        if torch.device(device).type == "cuda" and (self.table.nvfp4 or self.table.gguf is not None or dense):
             self._to_gpu(ckpt, p, device, dtype)
 
     def _to_gpu(self, ckpt: Checkpoint, p: str, device, dtype) -> None:
         """The GPU path: this rank's heads (split.balanced) of the table in pinned host memory, which the gather
-        kernel reads directly. The ranks sum their heads' columns of the embedding (an all-gather through the
-        all-reduce) and each computes the key and value projections in full."""
+        kernel reads directly: NVFP4 rows, GGUF blocks, or FP8 E4M3 and BF16 values (ROW_E4M3 with its one scale
+        applied to the gathered rows, ROW_BF16). The ranks sum their heads' columns of the embedding (an all-gather
+        through the all-reduce) and each computes the key and value projections in full."""
         heads = self.vocab_sizes.numel()
         h0, h1 = balanced(heads, self.par.size, self.par.rank)
         dim = self.table.dim // 1
@@ -267,9 +269,23 @@ class PLE:
             self.table = None
             torch.cuda.empty_cache()
             return
+        t = self.table
+        if not t.nvfp4:
+            width = dim * (1 if t.dtype == "F8_E4M3" else 2)
+            rows = pinned.empty((r1 - r0, width))
+            for s, (values, _) in enumerate(t.shards):
+                a, b = max(r0, t.starts[s]), min(r1, t.starts[s + 1])
+                if a < b:
+                    part = np.ascontiguousarray(values[a - t.starts[s] : b - t.starts[s]]).view(np.uint8)
+                    rows[a - r0 : b - r0] = torch.from_numpy(part.reshape(b - a, width))
+            kind = "ROW_E4M3" if t.dtype == "F8_E4M3" else "ROW_BF16"
+            self.gpu = dict(common, rows=rows, kind=kind, scale=t.scale)
+            self.key_proj = self.value_proj = None
+            self.table = None
+            torch.cuda.empty_cache()
+            return
         packed = pinned.empty((r1 - r0, dim // 2))
         scales = pinned.empty((r1 - r0, dim // 16))
-        t = self.table
         for s, (values, sc) in enumerate(t.shards):
             a, b = max(r0, t.starts[s]), min(r1, t.starts[s + 1])
             if a >= b:
@@ -295,6 +311,8 @@ class PLE:
                               self.eos)
         if "kind" in g:
             part = kernels.gguf_gather(ids, g["h0"], g["h1"], g["rows"], g["row_base"], g["head_dim"], g["kind"])
+            if g.get("scale", 1.0) != 1.0:
+                part = part * g["scale"]
         else:
             part = kernels.ple_gather(ids, g["h0"], g["h1"], g["packed"], g["scales"], g["row_base"], g["head_dim"],
                                       self._global_scale)
