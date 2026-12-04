@@ -295,81 +295,6 @@ int launch_topk(float *out_v, int *out_i, int64_t out_ld, const float *x, int64_
   return launch_status();
 }
 
-/*
- * row_top_conf_kernel: the argmax of each row of logits FP32 [rows, n] (ties: the lower index) and its softmax
- * probability 1 / sum(exp(logit - max)), in one pass: block (b, row) keeps an online max, argmax and sum of exp over
- * columns [b chunk, (b + 1) chunk); the last block of a row (a counter per row, reset at the end) merges the blocks in
- * order.
- */
-constexpr int kConfThreads = 256;
-
-__device__ __forceinline__ void conf_merge(float &m, float &s, int &a, float m2, float s2, int a2) {
-  if (m2 > m || (m2 == m && a2 < a)) {
-    s = s * expf(m - m2) + s2;
-    m = m2;
-    a = a2;
-  } else {
-    s += s2 * expf(m2 - m);
-  }
-}
-
-__global__ void __launch_bounds__(kConfThreads) row_top_conf_kernel(const float *logits, int64_t ld, int n,
-                                                                    float *part, unsigned *counters, int32_t *idx_out,
-                                                                    float *conf_out) {
-  __shared__ float sm[kConfThreads / 32], ss[kConfThreads / 32];
-  __shared__ int sa[kConfThreads / 32];
-  __shared__ bool last;
-  const int row = blockIdx.y, b = blockIdx.x, blocks = gridDim.x, tid = threadIdx.x;
-  const int chunk = (n + blocks - 1) / blocks, c0 = b * chunk, c1 = min(n, c0 + chunk);
-  const float *x = logits + static_cast<int64_t>(row) * ld;
-  float m = -INFINITY, s = 0.0f;
-  int a = n;
-  for (int i = c0 + tid; i < c1; i += kConfThreads) {
-    const float v = __ldg(x + i);
-    if (v > m) {
-      s = s * expf(m - v) + 1.0f;
-      m = v;
-      a = i;
-    } else {
-      s += expf(v - m);
-    }
-  }
-#pragma unroll
-  for (int o = 16; o > 0; o >>= 1) {
-    const float m2 = __shfl_xor_sync(0xffffffffu, m, o), s2 = __shfl_xor_sync(0xffffffffu, s, o);
-    const int a2 = __shfl_xor_sync(0xffffffffu, a, o);
-    conf_merge(m, s, a, m2, s2, a2);
-  }
-  const int lane = tid & 31, warp = tid >> 5;
-  if (lane == 0) {
-    sm[warp] = m;
-    ss[warp] = s;
-    sa[warp] = a;
-  }
-  __syncthreads();
-  if (tid == 0) {
-    for (int w = 1; w < kConfThreads / 32; ++w) conf_merge(m, s, a, sm[w], ss[w], sa[w]);
-    float *p = part + (static_cast<int64_t>(row) * blocks + b) * 3;
-    p[0] = m;
-    p[1] = s;
-    p[2] = __int_as_float(a);
-    __threadfence();
-    last = atomicAdd(counters + row, 1u) == static_cast<unsigned>(blocks - 1);
-  }
-  __syncthreads();
-  if (!last || tid != 0) return;
-  __threadfence();
-  const float *p = part + static_cast<int64_t>(row) * blocks * 3;
-  m = __ldcg(p);
-  s = __ldcg(p + 1);
-  a = __float_as_int(__ldcg(p + 2));
-  for (int q = 1; q < blocks; ++q)
-    conf_merge(m, s, a, __ldcg(p + 3 * q), __ldcg(p + 3 * q + 1), __float_as_int(__ldcg(p + 3 * q + 2)));
-  idx_out[row] = a;
-  conf_out[row] = 1.0f / s;
-  counters[row] = 0u;
-}
-
 }  // namespace
 }  // namespace seventy
 
@@ -399,15 +324,4 @@ SEVENTY_API int seventy_topk(float *values, int *ids_out, const float *x, int64_
   if (code != SEVENTY_OK) return code;
   return launch_topk(values, ids_out, k, cv, static_cast<int64_t>(segs) * k, ci, static_cast<int64_t>(segs) * k, rows,
                      segs * k, 1, k, 0, stream);
-}
-
-SEVENTY_API int seventy_row_top_conf(int32_t *idx, float *conf, float *part, unsigned *counters, const float *logits,
-                                     int64_t ld, int rows, int n, int blocks, cudaStream_t stream) {
-  using namespace seventy;
-  if (idx == nullptr || conf == nullptr || part == nullptr || counters == nullptr || logits == nullptr || rows < 0 ||
-      n < 1 || ld < n || blocks < 1 || blocks > 1024)
-    return SEVENTY_ERR_INVALID_ARGUMENT;
-  if (rows == 0) return SEVENTY_OK;
-  row_top_conf_kernel<<<dim3(blocks, rows), kConfThreads, 0, stream>>>(logits, ld, n, part, counters, idx, conf);
-  return launch_status();
 }

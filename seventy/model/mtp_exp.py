@@ -24,7 +24,7 @@ from ..checkpoint import Checkpoint
 from ..engine.step import StepInput
 from ..parallel import SINGLE, Parallel
 from .layers import Linear, Source
-from .mtp import MtpConfig, MtpDrafter, _nvfp4_head, draft_vocab_head
+from .mtp import MtpConfig, MtpDrafter, _nvfp4_head
 from .qwen4_exp import STREAMS, ExpLayer, HyperConnection, _grouped_norm_weight, grouped_rms_norm
 
 
@@ -63,11 +63,7 @@ class ExpMtpDrafter(MtpDrafter):
 
             packed = target.lm_head_packed
             self.head = packed if isinstance(packed, GemmWeight) else _nvfp4_head(packed)
-        self.vocab_ids = None
         self._ones = torch.ones(MTP_ROWS, self.hc, dtype=torch.float32, device=self.device)
-        sub = draft_vocab_head(target, self.head)
-        if sub is not None:
-            self.head, self.vocab_ids = sub
         if self.device.type == "cuda":
             torch.cuda.empty_cache()
 
@@ -116,6 +112,4 @@ class ExpMtpDrafter(MtpDrafter):
     def argmax(self, h: torch.Tensor) -> torch.Tensor:
         """The greedy token of each row of MTP output streams h: the final mix, then the draft head."""
         x, _ = self.mixer(h)
-        if self.vocab_ids is not None:
-            return self.target.head_top_conf(x.to(self.dtype), self.head, self.vocab_ids)[0]
         return self.target.head_top(x.to(self.dtype), 1, self.head)[0].long()

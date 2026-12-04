@@ -77,40 +77,6 @@ def _nvfp4_head(w, rows: int = 1024):
     return nvfp4.pack_for_gemm(parts)
 
 
-DRAFT_VOCAB = os.environ.get("SEVENTY_MTP_VOCAB", "full")
-"""The MTP draft head (SEVENTY_MTP_VOCAB): "full" (default) computes the drafts over the whole vocabulary; "subset"
-computes them over the 106,299 tokens of the draft vocabulary (seventy/data/draft_vocab_qwen3.bin, the subset Strata
-ships: English, code and whole scripts such as the CJK ones; github.com/Niko1221/Strata, MIT License) on those rows
-of a GGUF head or of an NVFP4 head that the drafter shares. With "subset" a token outside the subset is never drafted,
-and with sampling fewer drafts are accepted; the output does not change."""
-
-
-def draft_vocab_head(target, head=None):
-    """(a head for the draft vocabulary, its token ids) or None: the target's LM head shard (a GGUF head, or an NVFP4
-    GemmWeight that the drafter shares, given as head) with the rows of the draft vocabulary put first
-    (target.permute_head), and a view of those rows (target.head_prefix), so the drafter keeps no copy. None for
-    another head, another vocabulary, or DRAFT_VOCAB full."""
-    from ..nvfp4 import GemmWeight
-
-    w = target.lm_head_packed
-    gguf = isinstance(w, Linear) and w.gguf is not None and len(w.gguf) == 1
-    shared = isinstance(w, GemmWeight) and head is w
-    if DRAFT_VOCAB != "subset" or not (gguf or shared):
-        return None
-    path = Path(__file__).resolve().parent.parent / "data" / "draft_vocab_qwen3.bin"
-    if target.cfg.vocab_size != 248320 or not path.is_file():
-        return None
-    import numpy as np
-
-    ids = np.fromfile(path, dtype="<i4")
-    v0, v1 = target.vocab_span
-    local = np.sort(ids[(ids >= v0) & (ids < v1)]) - v0
-    dev = w.wpk.device if shared else w.gguf[0][0].device
-    if target.vocab_order is None:
-        target.permute_head(torch.from_numpy(local).long().to(dev))
-    return target.head_prefix(len(local))
-
-
 class MtpDrafter:
     def __init__(self, path: str | Path, target, device, dtype=torch.float16, par: Parallel = SINGLE,
                  tokens: int = 4):
@@ -145,10 +111,6 @@ class MtpDrafter:
 
             packed = target.lm_head_packed
             self.head = packed if isinstance(packed, GemmWeight) else _nvfp4_head(packed)
-        self.vocab_ids = None
-        sub = draft_vocab_head(target, self.head)
-        if sub is not None:
-            self.head, self.vocab_ids = sub
         if self.device.type == "cuda":
             torch.cuda.empty_cache()
 
@@ -193,10 +155,7 @@ class MtpDrafter:
         return out
 
     def argmax(self, h: torch.Tensor) -> torch.Tensor:
-        """The greedy token of each row of MTP outputs h, from the draft head (the LM head, its NVFP4 copy, or with
-        DRAFT_VOCAB subset its draft vocabulary rows)."""
-        if self.vocab_ids is not None:
-            return self.target.head_top_conf(h, self.head, self.vocab_ids)[0]
+        """The greedy token of each row of MTP outputs h, from the draft head (the LM head or its NVFP4 copy)."""
         return self.target.head_top(h, 1, self.head)[0].long()
 
     @staticmethod

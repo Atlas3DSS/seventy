@@ -283,15 +283,7 @@ def load_embedding(ckpt, module: str, v0: int, v1: int, dtype: torch.dtype, devi
     return to_device(_to_dtype(ckpt.rows(f"{module}.weight", v0, v1), dtype), device), None
 
 
-CONF_ROWS = 64
-"""Most rows of head_top_conf's one-launch path."""
-
-
 class Qwen35TextModel:
-    vocab_order = None
-    """None, or (positions -> local token index, local token index -> position, positions -> token id int32) of a
-    permuted LM head shard (permute_head)."""
-
     def __init__(
         self,
         cfg: ModelConfig,
@@ -307,8 +299,6 @@ class Qwen35TextModel:
         p = ckpt.text_prefix
         v0, v1 = par.span(t.vocab_size, VOCAB_ALIGN)
         self.vocab_span = (v0, v1)
-        self._conf_counters = (torch.zeros(CONF_ROWS, dtype=torch.int32, device=device)
-                               if torch.device(device).type == "cuda" else None)
         self.vocab_parts = [Parallel(r, par.size).span(t.vocab_size, VOCAB_ALIGN) for r in range(par.size)]
         self.embed, self.embed_gguf = load_embedding(ckpt, f"{p}embed_tokens", v0, v1, dtype, device)
         count = t.num_layers if layers is None else layers
@@ -361,11 +351,10 @@ class Qwen35TextModel:
         rows = self.embed[(ids - v0).clamp(0, v1 - v0 - 1)] * inside[:, None].to(self.dtype)
         return self.par.all_reduce(rows)
 
-    def head(self, x: torch.Tensor, weight=None, permuted: bool = False) -> torch.Tensor:
+    def head(self, x: torch.Tensor, weight=None) -> torch.Tensor:
         """This rank's FP32 logits [rows, vocab shard] of hidden states x (weight: another copy of the LM head shard,
         a DenseWeight, DenseWeightFP8 or NVFP4 GemmWeight, such as the MTP drafter's NVFP4 copy; a GGUF head is a
-        Linear in its blocks, see gguf_head). The logits of a permuted head (permute_head) come in token order, or
-        in the head's row order with permuted."""
+        Linear in its blocks, see gguf_head)."""
         from ..ops.kernels import dense_gemm
 
         from ..nvfp4 import GemmWeight
@@ -381,51 +370,7 @@ class Qwen35TextModel:
             out = w.gguf_logits(x)
         else:
             out = torch.cat([dense_gemm(x[i : i + 64], w) for i in range(0, x.shape[0], 64)])
-        if weight is None and self.vocab_order is not None and not permuted:
-            out = out.index_select(1, self.vocab_order[1])
         return out
-
-    def permute_head(self, first: torch.Tensor) -> int:
-        """Put the rows of the LM head shard for the local token indices first (sorted, of this rank's shard) before
-        the others, so that a drafter reads them as a prefix of the head (head_prefix) without a copy. head and
-        local_logits keep the token order (they map the rows back); head_top and head_top_conf map their ids. An NVFP4
-        GemmWeight or GGUF head only; returns the number of rows put first."""
-        from ..nvfp4 import GemmWeight, gemm_rows
-
-        w = self.lm_head_packed
-        n = w.n if isinstance(w, GemmWeight) else w.out_features
-        dev = first.device
-        mask = torch.zeros(n, dtype=torch.bool, device=dev)
-        mask[first] = True
-        order = torch.cat((first, torch.nonzero(~mask).reshape(-1)))
-        inv = torch.empty_like(order)
-        inv[order] = torch.arange(n, device=dev)
-        if isinstance(w, GemmWeight):
-            self.lm_head_packed = gemm_rows(w, order)
-        else:
-            rows, kind, k = w.gguf[0]
-            self.lm_head_packed = Linear.from_gguf(kernels.gguf_select(rows, kind, k, order), kind, k)
-        self.vocab_order = (order, inv, (order + self.vocab_span[0]).int())
-        if dev.type == "cuda":
-            torch.cuda.empty_cache()
-        return int(first.numel())
-
-    def head_prefix(self, rows: int):
-        """(a view of the first rows of the permuted LM head shard, at least rows (whole 32-row tiles of an NVFP4 head
-        or a tiled GGUF head), their token ids) for a drafter (permute_head)."""
-        from ..nvfp4 import GemmWeight
-
-        w, order = self.lm_head_packed, self.vocab_order[0]
-        if isinstance(w, GemmWeight):
-            t = -(-rows // 32)
-            n = min(32 * t, w.n)
-            view = GemmWeight(wpk=w.wpk[:t], wsc=w.wsc[:t], alpha=w.alpha[: 32 * t], n=n, k=w.k)
-        else:
-            part, kind, k = w.gguf[0]
-            tiled = kind == "Q8_0T" or kind in kernels.GGUF_TILED.values()
-            n = min(32 * -(-rows // 32), part.shape[0]) if tiled else rows
-            view = Linear.from_gguf(part[:n], kind, k)
-        return view, order[:n] + self.vocab_span[0]
 
     def local_logits(self, x: torch.Tensor) -> torch.Tensor:
         """This rank's FP32 logits [rows, vocab shard] of final hidden states (FP16 products, FP32 accumulation)."""
@@ -473,21 +418,15 @@ class Qwen35TextModel:
     def head_top(self, x: torch.Tensor, k: int, weight=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """(argmax, top k logits, their token ids) of final hidden states x, from each rank's vocabulary shard: only
         the shards' top k values and ids (one all-gather) cross the ranks, not the full logits. weight: as head."""
-        perm = weight is None and self.vocab_order is not None
-        if perm:
-            local = self.head(x, permuted=True)
-        else:
-            local = self.local_logits(x) if weight is None else self.head(x, weight)
+        local = self.local_logits(x) if weight is None else self.head(x, weight)
         kk = min(k, local.shape[-1])
         if not local.is_cuda or kk > 64:
             v, i = torch.topk(local, kk, dim=-1)
-            i = self.vocab_order[2][i] if perm else (i + self.vocab_span[0]).int()
+            i = (i + self.vocab_span[0]).int()
             if self.par.size == 1:
                 return merge_top([v], [i], kk)
         else:
-            v, i = kernels.topk(local, kk, id_offset=0 if perm else self.vocab_span[0])
-            if perm:
-                i = self.vocab_order[2][i.long()]
+            v, i = kernels.topk(local, kk, id_offset=self.vocab_span[0])
             if self.par.size == 1:
                 return i[:, 0].long(), v, i.long()
         parts = self.par.all_gather(torch.cat((v, i.view(torch.float32)), dim=-1))
@@ -497,34 +436,6 @@ class Qwen35TextModel:
         ids = torch.cat([p[:, kk:].view(torch.int32) for p in parts], dim=-1)
         v, i = kernels.topk(vals, kk, ids=ids)
         return i[:, 0].long(), v, i.long()
-
-    def head_top_conf(self, x: torch.Tensor, weight=None, ids: torch.Tensor | None = None
-                      ) -> tuple[torch.Tensor, torch.Tensor]:
-        """(argmax token ids, their softmax probability FP32) of final hidden states x: each rank's vocabulary shard
-        gives its max logit, the sum of exp(logit - max) and its argmax; one all-gather of those combines them. On one
-        GPU, up to CONF_ROWS rows in one launch (kernels.row_top_conf).
-        weight: as head; with ids (the token ids of weight's rows, a draft vocabulary) the softmax is over those
-        tokens."""
-        local = self.local_logits(x) if weight is None else self.head(x, weight)
-        if self.par.size == 1 and local.is_cuda and local.shape[0] <= CONF_ROWS:
-            from ..ops import kernels
-
-            if getattr(self, "_conf_counters", None) is None or self._conf_counters.device != local.device:
-                raise RuntimeError("head_top_conf: the counters are made with the model (conf_counters)")
-            i, conf = kernels.row_top_conf(local, self._conf_counters)
-            i = i.long()
-            return (ids[i] if ids is not None else i + self.vocab_span[0]), conf
-        m, i = local.max(dim=-1)
-        z = torch.exp(local - m[:, None]).sum(dim=-1)
-        i = (ids[i] if ids is not None else i + self.vocab_span[0]).float()
-        if self.par.size == 1:
-            return i.long(), 1.0 / z
-        parts = self.par.all_gather(torch.stack((m, z, i), dim=-1))
-        ms, zs, ids = (torch.stack([q[:, j] for q in parts], dim=-1) for j in range(3))
-        top = ms.max(dim=-1).values
-        total = (zs * torch.exp(ms - top[:, None])).sum(dim=-1)
-        best = ms.argmax(dim=-1)
-        return ids.gather(1, best[:, None])[:, 0].long(), 1.0 / total
 
     @torch.inference_mode()
     def forward(

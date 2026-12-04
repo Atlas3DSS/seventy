@@ -1,5 +1,6 @@
-seventy/data/draft_vocab_qwen3.bin is the file terminal/data/draft_vocab.bin of Strata
-(https://github.com/Niko1221/Strata), unchanged. Strata's license:
+Parts of seventy come from Strata (https://github.com/Niko1221/Strata): the Q2_0 quantization of the MTP layer's
+experts (seventy/model/moe.py), the warp sum of 8 values and the staged first product of hyper-connections
+(csrc/hyper.cu), and the fused gate, up and SwiGLU of the int8 expert kernel (csrc/gguf_mmvq.cu). Strata's license:
 
 MIT License
 
