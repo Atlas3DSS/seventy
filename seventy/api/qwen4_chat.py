@@ -19,6 +19,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from .prefix_tokens import encode_text
+
 IM_START, IM_END = "<|im_start|>", "<|im_end|>"
 TOOL_CALL_O, TOOL_CALL_C = "<tool_call>", "</tool_call>"
 THINK_O, THINK_C = "<think>", "</think>"
@@ -222,7 +224,7 @@ class Encoder:
     def ids(self, segments: list[Segment]) -> list[int]:
         out: list[int] = []
         for s in segments:
-            out.extend((self.tok if s.special else self.data).encode(s.text, add_special_tokens=False).ids)
+            out.extend(encode_text(self.tok if s.special else self.data, s.text))
         return out
 
     def encode(self, messages: list[dict], tools=None, *, add_generation_prompt: bool = True,

@@ -17,6 +17,19 @@ from dataclasses import dataclass
 CHUNK = 65536
 
 
+LONG_TEXT = 4096
+"""Texts of at least this many characters tokenize through encode_batch (encode_text)."""
+
+
+def encode_text(tok, text: str) -> list[int]:
+    """tok.encode(text, add_special_tokens=False).ids; a text of LONG_TEXT characters or more through encode_batch,
+    which releases the GIL while it runs, so that other threads (the server's event loop, which streams the replies
+    of the other requests) keep running: a prompt of 256,000 tokens takes about half a second."""
+    if len(text) < LONG_TEXT:
+        return tok.encode(text, add_special_tokens=False).ids
+    return tok.encode_batch([text], add_special_tokens=False)[0].ids
+
+
 def common_prefix(a: str, b: str) -> int:
     """Length of the common prefix of a and b."""
     n = min(len(a), len(b))
@@ -57,7 +70,7 @@ class PrefixTokenizer:
         self.reused = 0
 
     def _encode(self, text: str) -> list[int]:
-        return self.tok.encode(text, add_special_tokens=False).ids
+        return encode_text(self.tok, text)
 
     def encode(self, text: str) -> list[int]:
         if self.marker_id is None or len(text) < self.min_chars:

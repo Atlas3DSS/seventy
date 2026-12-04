@@ -24,7 +24,7 @@ from .chat import ChatTemplate, TemplateError
 from .core import EngineClient
 from .detok import IncrementalDecoder
 from .parsing import OutputParser
-from .prefix_tokens import PrefixTokenizer
+from .prefix_tokens import PrefixTokenizer, encode_text
 
 
 @dataclass
@@ -186,7 +186,7 @@ def create_app(config: ServerConfig) -> FastAPI:
         media = [multimodal.Media("image", [multimodal.load_image(u, images_cfg)]) if kind == "image"
                  else multimodal.load_video(u, videos_cfg) for kind, u in urls]
         ids, info = multimodal.expand(ids, media, media_tokens, images_cfg.merge_size,
-                                      lambda text: tokenizer.encode(text, add_special_tokens=False).ids)
+                                      lambda text: encode_text(tokenizer, text))
         return ids, thinking, tools, info
 
     def usage(prompt: int, completion: int) -> dict:
@@ -219,7 +219,7 @@ def create_app(config: ServerConfig) -> FastAPI:
             if "messages" in body:
                 ids, _, _, _ = await asyncio.to_thread(chat_prompt, body)
             else:
-                ids = tokenizer.encode(body.get("prompt", ""), add_special_tokens=False).ids
+                ids = await asyncio.to_thread(encode_text, tokenizer, body.get("prompt", ""))
         except (ValueError, TemplateError) as e:
             return error(400, str(e))
         return {"tokens": ids, "count": len(ids), "max_model_len": max_len}
@@ -351,9 +351,9 @@ def create_app(config: ServerConfig) -> FastAPI:
         elif isinstance(raw, list):
             if len(raw) != 1:
                 return error(400, "only one prompt per request is supported")
-            prompt = tokenizer.encode(raw[0], add_special_tokens=False).ids
+            prompt = await asyncio.to_thread(encode_text, tokenizer, raw[0])
         else:
-            prompt = tokenizer.encode(raw, add_special_tokens=False).ids
+            prompt = await asyncio.to_thread(encode_text, tokenizer, raw)
         try:
             params = sampling(body, len(prompt))
         except ValueError as e:

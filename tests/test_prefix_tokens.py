@@ -95,3 +95,17 @@ def test_model_tokenizer_on_agent_turns(model_path):
         assert pt.encode(text) == full(tok, text)
         messages += [("assistant", source_text(1500, 20 + turn) + " é 漢字 🙂"), ("tool", source_text(5000, 30 + turn))]
     assert pt.reused >= 5
+
+
+def test_long_texts_tokenize_the_same_through_encode_batch():
+    """encode_text gives tokenizer.encode's ids for short and long texts (long ones through encode_batch, which
+    releases the GIL)."""
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    from seventy.api.prefix_tokens import LONG_TEXT, encode_text
+
+    vocab = {c: i for i, c in enumerate("abcdefghijklmnopqrstuvwxyz <>|_")}
+    tok = Tokenizer(models.WordLevel(vocab, unk_token="_"))
+    tok.pre_tokenizer = pre_tokenizers.Split("", "isolated")
+    for text in ("hello world", "abc " * (LONG_TEXT // 2)):
+        assert encode_text(tok, text) == tok.encode(text, add_special_tokens=False).ids
