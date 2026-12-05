@@ -130,6 +130,52 @@ Mixture of experts `RadixArk/Qwen4-35B-A3B-NVFP4`, with the DFlash2 drafter `Rad
 </details>
 
 <details>
+<summary><b>Qwen3.8 Flash-Next</b><br>Select to show the charts and tables.</summary>
+
+Mixture of experts `nvidia/Qwen3.8-Flash-Next-FP4-Local`, with its MTP layer as the drafter.
+
+**All experts on the GPUs.** The KV cache holds 1.96M tokens. 8 streams at 256,000 tokens of context need 2.05M
+tokens, so that cell is not measured.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-flash-next-total-dark.svg">
+  <img alt="Qwen3.8 Flash-Next: Total decode speed in tokens per second for 1, 4 and 8 streams from 2K to 256K tokens of context" src="docs/images/speed-flash-next-total-light.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-flash-next-stream-dark.svg">
+  <img alt="Qwen3.8 Flash-Next: Decode speed per stream in tokens per second for 1, 4 and 8 streams from 2K to 256K tokens of context" src="docs/images/speed-flash-next-stream-light.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-flash-next-prefill-dark.svg">
+  <img alt="Qwen3.8 Flash-Next: Prefill speed in tokens per second for prompts from 2K to 256K tokens" src="docs/images/speed-flash-next-prefill-light.svg">
+</picture>
+
+| Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
+|---:|---:|---:|---:|
+| 2,000 | 1 | 119 | 119 |
+| 2,000 | 4 | 70 | 277 |
+| 2,000 | 8 | 54 | 429 |
+| 32,000 | 1 | 114 | 114 |
+| 32,000 | 4 | 68 | 270 |
+| 32,000 | 8 | 53 | 428 |
+| 100,000 | 1 | 118 | 118 |
+| 100,000 | 4 | 68 | 270 |
+| 100,000 | 8 | 51 | 405 |
+| 256,000 | 1 | 105 | 105 |
+| 256,000 | 4 | 61 | 240 |
+
+| Prompt (tokens) | Prefill tokens/s | Time to the first token |
+|---:|---:|---:|
+| 2,000 | 4,627 | 0.4 s |
+| 32,000 | 6,982 | 4.6 s |
+| 100,000 | 6,670 | 15.0 s |
+| 256,000 | 5,305 | 48.3 s |
+
+</details>
+
+<details>
 <summary><b>Qwen3.8-27B</b><br>Select to show the charts and tables.</summary>
 
 Dense model `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4`, with the DFlash2 drafter.
@@ -173,7 +219,7 @@ Dense model `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4`, with the DFlash2 drafter.
 
 </details>
 
-**Still being measured for 1.9.3, and added here when done: Qwen3.8 Flash-Next, Qwen3.8 Flash-Next with 25 % of the experts in host memory.**
+**Still being measured for 1.9.3, and added here when done: Qwen3.8 Flash-Next with 25 % of the experts in host memory.**
 
 - A stream is one request. With 4 streams, 4 requests run at the same time.
 - In the decode tests, the prompt is in the prefix cache. Thus the decode tests measure only the generation of tokens.
