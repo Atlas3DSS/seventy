@@ -230,8 +230,8 @@ def is_gguf_folder(path: str | Path) -> bool:
     return p.is_dir() and any(p.glob("*.gguf")) and not any(p.glob("*.safetensors"))
 
 
-LOOP_ADAPTER_FILES = ("v3.1/ckpt_200.safetensors", "ckpt_final.safetensors", "adapter_model.safetensors",
-                      "loopus_adapter.pt")
+LOOP_ADAPTER_FILES = ("v3.1/ckpt_200.safetensors", "ckpt_final.safetensors", "ckpt_best_alesha_v3.safetensors",
+                      "adapter_model.safetensors", "loopus_adapter.pt")
 """The loop adapter file that a folder (or Hugging Face repository) of loop adapters gives, first found first."""
 
 PEFT_LOOP_FILES = ("adapter_config.json", "train_meta.json", "router_weights.safetensors")

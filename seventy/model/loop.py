@@ -65,12 +65,16 @@ class LoopMath:
     Qwen4-Exp model, else 1), with eps norm_eps, RMS values with eps rms_eps, and the entry's s_hat by s_hat:
     "rms_match" (RMSNorm(s) with the RMS of the anchor) or "mul_ref_rms" (RMSNorm(s) times the RMS of the anchor). The
     adapters of Looped-Qwen3.8-27B: 1 group, 1e-5, 1e-6, rms_match; the version 3 adapters of Qwen4-Exp models: their
-    hc_count groups, 1e-6, 1e-6, mul_ref_rms (loopedqwen-next)."""
+    hc_count groups, 1e-6, 1e-6, mul_ref_rms (loopedqwen-next), s_hat_mode of the JSON when it names one. delta_rms
+    (the JSON's delta_rms_match, sliderforthewin/Looped-Qwen4-35B-A3B): the gates gm, gamma and kappa go through tanh,
+    and each low-rank delta takes the RMS of the stream it adds to (of each group: the anchor for the entry, x for a
+    mixer)."""
 
     groups: int = 1
     norm_eps: float = 1e-5
     rms_eps: float = 1e-6
     s_hat: str = "rms_match"
+    delta_rms: bool = False
 
     @classmethod
     def of(cls, meta: dict) -> "LoopMath":
@@ -79,7 +83,8 @@ class LoopMath:
         if groups == 1:
             return cls()
         v3 = meta.get("version") == 3 or "lora_moe_router" in lc or "router_lora_rank" in lc
-        return cls(groups, 1e-6, 1e-6, str(lc.get("s_hat_mode", "mul_ref_rms" if v3 else "rms_match")))
+        return cls(groups, 1e-6, 1e-6, str(lc.get("s_hat_mode", "mul_ref_rms" if v3 else "rms_match")),
+                   bool(lc.get("delta_rms_match", False)))
 
     def _split(self, v: torch.Tensor) -> torch.Tensor:
         return v.reshape(*v.shape[:-1], self.groups, v.shape[-1] // self.groups)
@@ -104,6 +109,10 @@ class LoopMath:
         if self.s_hat == "mul_ref_rms":
             return ns * self.rms(a)
         return ns * (self.rms(a) / self.rms(ns))
+
+    def matched(self, delta: torch.Tensor, ref: torch.Tensor) -> torch.Tensor:
+        """delta with the RMS of ref (each group) when delta_rms, else delta."""
+        return delta * (self.rms(ref) / self.rms(delta)) if self.delta_rms else delta
 
 
 def _rms_norm(v: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
@@ -261,7 +270,7 @@ class Entry:
         if "workspace_entry.g_state_pass" in t:
             gs += f("g_state_pass")[pi] + f("g_state_rem")[ri]
             gm += f("g_mix_pass")[pi] + f("g_mix_rem")[ri]
-        self.gs, self.gm = torch.tanh(gs).to(device), gm.to(device)
+        self.gs, self.gm = torch.tanh(gs).to(device), (torch.tanh(gm) if math.delta_rms else gm).to(device)
         if "entry" not in shared:
             shared["entry"] = (f("norm_s.weight").to(device), f("norm_a.weight").to(device),
                                f("entry_a").t().contiguous().to(device), f("entry_b").t().contiguous().to(device))
@@ -273,7 +282,7 @@ class Entry:
         a, sf = anchor.float(), s.float()
         ns, na = self.math.norm(sf, self.ws), self.math.norm(a, self.wa)
         s_hat = self.math.s_hat_of(ns, a)
-        delta = (torch.cat((ns, na), dim=-1) @ self.a_t) @ self.b_t
+        delta = self.math.matched((torch.cat((ns, na), dim=-1) @ self.a_t) @ self.b_t, a)
         return (a + self.gs * (s_hat - a) + self.gm * delta).to(anchor.dtype)
 
 
@@ -288,6 +297,8 @@ class Mixer:
         if f"core_steps.{i}.mixer.gamma_pass" in t:
             g += f("gamma_pass")[pi] + f("gamma_rem")[ri]
             k += f("dkappa_pass")[pi] + f("dkappa_rem")[ri]
+        if math.delta_rms:
+            g, k = torch.tanh(g), torch.tanh(k)
         self.g, self.k = g.to(device), k.to(device)
         if ("mixer", i) not in shared:
             shared[("mixer", i)] = (f("norm.weight").to(device), f("mix_a").t().contiguous().to(device),
@@ -296,7 +307,7 @@ class Mixer:
 
     def __call__(self, x: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
         xf = x.float()
-        delta = (self.math.norm(m.float(), self.w) @ self.a_t) @ self.b_t
+        delta = self.math.matched((self.math.norm(m.float(), self.w) @ self.a_t) @ self.b_t, xf)
         return (xf + self.k * xf + self.g * delta).to(x.dtype)
 
 
@@ -310,9 +321,13 @@ class MixerPass:
     u = RMSNorm(m) [A of every core layer] in one product (each layer's norm weight folded into its A), and for steps of
     up to MIX_ROWS rows also every delta B_i u_i in one batched product. mix(j, x, state, weight, eps) then gives the
     stream x (1 + kappa_j) + gamma_j delta_j and its RMS norm with the layer's input norm weight (kernels.loop_mix_norm
-    on the GPU). shared: the joined A and stacked B, the same in every pass."""
+    on the GPU). shared: the joined A and stacked B, the same in every pass. mixers: one per core layer, None for a
+    core layer without a mixer (an adapter with mixer_layers), whose x stream and mix leave as they are."""
 
-    def __init__(self, mixers: list[Mixer], shared: dict):
+    def __init__(self, mixers: list[Mixer | None], shared: dict):
+        steps = [j for j, m in enumerate(mixers) if m is not None]
+        self.slot = {j: n for n, j in enumerate(steps)}
+        mixers = [mixers[j] for j in steps]
         self.math = mixers[0].math
         self.scale = torch.stack([1.0 + m.k for m in mixers]).contiguous()
         self.gain = torch.stack([m.g for m in mixers]).contiguous()
@@ -337,34 +352,44 @@ class MixerPass:
             return (mf * self.math.inv_rms(mf)) @ self.a
         return (mf @ self.a) * torch.rsqrt(mf.pow(2).mean(dim=-1, keepdim=True) + self.math.norm_eps)
 
-    def _delta(self, j: int, state: torch.Tensor) -> torch.Tensor:
+    def _delta(self, n: int, state: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
         if state.dim() == 3:
-            return state[j]
-        rank = self.b.shape[1]
-        return state[:, j * rank : (j + 1) * rank] @ self.b[j]
+            delta = state[n]
+        else:
+            rank = self.b.shape[1]
+            delta = state[:, n * rank : (n + 1) * rank] @ self.b[n]
+        return self.math.matched(delta, x.float()) if self.math.delta_rms else delta
 
     def stream(self, j: int, x: torch.Tensor, state: torch.Tensor) -> torch.Tensor:
         """x (1 + kappa_j) + gamma_j delta_j in x's dtype, without a norm (the stream of a Qwen4-Exp layer, whose
-        hyper-connections norm it)."""
+        hyper-connections norm it); x itself for a core layer without a mixer."""
+        n = self.slot.get(j)
+        if n is None:
+            return x
         if state.dim() == 2 and x.shape[0] > CHUNK_ROWS:
             return _by_rows(lambda xc, sc: self.stream(j, xc, sc), torch.empty_like(x), x, state)
-        return torch.addcmul(x.float() * self.scale[j], self.gain[j], self._delta(j, state)).to(x.dtype)
+        return torch.addcmul(x.float() * self.scale[n], self.gain[n], self._delta(n, state, x)).to(x.dtype)
 
     def mix(self, j: int, x: torch.Tensor, state: torch.Tensor, weight: torch.Tensor,
             eps: float) -> tuple[torch.Tensor, torch.Tensor]:
-        """(RMSNorm(s; weight), s) for s = x (1 + kappa_j) + gamma_j delta_j, rounded to x's dtype."""
+        """(RMSNorm(s; weight), s) for s = x (1 + kappa_j) + gamma_j delta_j, rounded to x's dtype (s = x for a core
+        layer without a mixer)."""
+        n = self.slot.get(j)
+        if n is None:
+            xf = x.float()
+            return (xf * torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps) * weight.float()).to(x.dtype), x
         if state.dim() == 2 and x.shape[0] > CHUNK_ROWS:
             normed, s = torch.empty_like(x), torch.empty_like(x)
             for c in range(0, x.shape[0], CHUNK_ROWS):
                 normed[c : c + CHUNK_ROWS], s[c : c + CHUNK_ROWS] = self.mix(j, x[c : c + CHUNK_ROWS],
                                                                              state[c : c + CHUNK_ROWS], weight, eps)
             return normed, s
-        delta = self._delta(j, state)
+        delta = self._delta(n, state, x)
         if x.is_cuda and x.dtype == torch.float16 and weight.dtype == torch.float32:
             from ..ops import kernels
 
-            return kernels.loop_mix_norm(x.contiguous(), self.scale[j], self.gain[j], delta, weight, eps)
-        s = (x.float() * self.scale[j] + self.gain[j] * delta).to(x.dtype)
+            return kernels.loop_mix_norm(x.contiguous(), self.scale[n], self.gain[n], delta, weight, eps)
+        s = (x.float() * self.scale[n] + self.gain[n] * delta).to(x.dtype)
         sf = s.float()
         return (sf * torch.rsqrt(sf.pow(2).mean(dim=-1, keepdim=True) + eps) * weight.float()).to(x.dtype), s
 
@@ -423,7 +448,8 @@ class LoopAdapter:
         for p in range(1, T):
             pi, ri = min(p - 1, cap), min(T - 1 - p, cap)
             self.entries.append(Entry(t, pi, ri, device, shared, math))
-            self.mixers.append(MixerPass([Mixer(t, i, pi, ri, device, shared, math) for i in range(len(core))],
+            self.mixers.append(MixerPass([Mixer(t, i, pi, ri, device, shared, math)
+                                          if f"core_steps.{i}.mixer.mix_a" in t else None for i in range(len(core))],
                                          shared))
             for i, layer in enumerate(core):
                 gates = (pi, ri) if per_pass else None
@@ -529,11 +555,12 @@ class LoopAdapter:
     @staticmethod
     def _terms(t: dict, prefix: str, layer, alpha: float, gates, device, dtype, first: dict | None = None) -> dict:
         """The low-rank terms of one layer visit: {id(Linear): LoraGroup}, each term on the rows (or input columns) of
-        its module that this rank's Linear holds. first: the groups of the layer's first pass, whose joined a_t the
-        groups share."""
+        its module that this rank's Linear holds; none for a term whose B is all zeros (it adds nothing). first: the
+        groups of the layer's first pass, whose joined a_t the groups share."""
         out: dict = {}
         router = f"{prefix}.mlp.gate"
-        if f"{router}.lora_a" in t and hasattr(getattr(layer, "mlp", None), "router"):
+        if (f"{router}.lora_a" in t and hasattr(getattr(layer, "mlp", None), "router")
+                and bool(t[f"{router}.lora_b"].any())):
             a, b = t[f"{router}.lora_a"].float(), t[f"{router}.lora_b"].float()
             gate = torch.ones(a.shape[0])
             if gates is not None and f"{router}.pass_delta" in t:
@@ -545,7 +572,7 @@ class LoopAdapter:
             out[id(layer.mlp)] = RouterTerm(a.t().contiguous().to(device), b.t().contiguous().to(device))
         for module, (owner, attr) in LORA_TARGETS.items():
             key = f"{prefix}.{module}"
-            if f"{key}.lora_a" not in t:
+            if f"{key}.lora_a" not in t or not bool(t[f"{key}.lora_b"].any()):
                 continue
             holder = getattr(layer, owner, None)
             lin = getattr(holder, attr, None)

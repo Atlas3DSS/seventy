@@ -3,6 +3,7 @@ the low-rank terms on the rows and input columns of seventy's fused projections,
 math against their formulas."""
 
 import json
+import types
 
 import pytest
 import torch
@@ -324,6 +325,57 @@ def test_grouped_entry_and_mixers_follow_the_version_3_formulas():
     mp = loop.MixerPass([loop.Mixer(t, 0, 0, 0, "cpu", {}, math)], {})
     torch.testing.assert_close(mp.stream(0, x, mp.prepare(s)), want, rtol=1e-5, atol=1e-5)
     assert loop.LoopMath.of({"loop_config": {"core_start": 24}}) == loop.LoopMath()
+
+
+def test_delta_rms_match_and_mixers_on_some_core_layers():
+    """sliderforthewin/Looped-Qwen4-35B-A3B (s_hat_mode rms_match, delta_rms_match, mixers on some core layers only):
+    the gates gm, gamma and kappa go through tanh and each delta takes the RMS of its stream per group, against the
+    formulas of loopedqwen-next's FourStreamWorkspaceEntry and GroupedCrossPassMixer; a core layer without mixer
+    tensors leaves its stream as it is; a low-rank term whose B is all zeros is not built."""
+    torch.manual_seed(6)
+    hc, d, rank, rows = 4, 16, 8, 5
+    w = hc * d
+    meta = {"version": 3, "loop_config": {"hc_count": hc, "s_hat_mode": "rms_match", "delta_rms_match": True}}
+    math = loop.LoopMath.of(meta)
+    assert (math.groups, math.s_hat, math.delta_rms) == (hc, "rms_match", True)
+    t = {"workspace_entry.g_state_base": torch.randn(w), "workspace_entry.g_mix_base": torch.randn(w),
+         "workspace_entry.norm_s.weight": 1 + torch.randn(w) * 0.1,
+         "workspace_entry.norm_a.weight": 1 + torch.randn(w) * 0.1,
+         "workspace_entry.entry_a": torch.randn(rank, 2 * w) * 0.1, "workspace_entry.entry_b": torch.randn(w, rank),
+         "core_steps.1.mixer.gamma": torch.randn(w), "core_steps.1.mixer.delta_kappa": torch.randn(w),
+         "core_steps.1.mixer.norm.weight": 1 + torch.randn(w) * 0.1,
+         "core_steps.1.mixer.mix_a": torch.randn(rank, w) * 0.1, "core_steps.1.mixer.mix_b": torch.randn(w, rank)}
+    a, s, x = (torch.randn(rows, w) * 3 for _ in range(3))
+
+    def g4(v):
+        return v.reshape(rows, hc, d)
+
+    def norm(v, weight):
+        return (g4(v) * torch.rsqrt(g4(v).pow(2).mean(dim=-1, keepdim=True) + 1e-6)
+                * weight.reshape(hc, d)).reshape(rows, w)
+
+    def rms_match(src, ref):
+        r = lambda v: torch.sqrt(g4(v).pow(2).mean(dim=-1, keepdim=True) + 1e-6)
+        return (g4(src) * (r(ref) / r(src))).reshape(rows, w)
+
+    ns, na = norm(s, t["workspace_entry.norm_s.weight"]), norm(a, t["workspace_entry.norm_a.weight"])
+    delta = (torch.cat((ns, na), dim=-1) @ t["workspace_entry.entry_a"].T) @ t["workspace_entry.entry_b"].T
+    want = a + torch.tanh(t["workspace_entry.g_state_base"]) * (rms_match(ns, a) - a)
+    want = want + torch.tanh(t["workspace_entry.g_mix_base"]) * rms_match(delta, a)
+    torch.testing.assert_close(loop.Entry(t, 0, 0, "cpu", {}, math)(a, s), want, rtol=1e-5, atol=1e-5)
+    p = "core_steps.1.mixer."
+    mdelta = (norm(s, t[p + "norm.weight"]) @ t[p + "mix_a"].T) @ t[p + "mix_b"].T
+    want = x + torch.tanh(t[p + "delta_kappa"]) * x + torch.tanh(t[p + "gamma"]) * rms_match(mdelta, x)
+    mp = loop.MixerPass([None, loop.Mixer(t, 1, 0, 0, "cpu", {}, math), None], {})
+    state = mp.prepare(s)
+    torch.testing.assert_close(mp.stream(1, x, state), want, rtol=1e-5, atol=1e-5)
+    assert mp.stream(0, x, state) is x and mp.stream(2, x, state) is x
+    layer = types.SimpleNamespace(mlp=types.SimpleNamespace(router=torch.zeros(8, w)))
+    terms = {"core_steps.0.layer.mlp.gate.lora_a": torch.randn(4, w),
+             "core_steps.0.layer.mlp.gate.lora_b": torch.zeros(8, 4)}
+    assert loop.LoopAdapter._terms(terms, "core_steps.0.layer", layer, 32.0, None, "cpu", torch.float16) == {}
+    terms["core_steps.0.layer.mlp.gate.lora_b"] = torch.randn(8, 4)
+    assert loop.LoopAdapter._terms(terms, "core_steps.0.layer", layer, 32.0, None, "cpu", torch.float16)
 
 
 def test_gguf_output_projection_terms_take_the_tiled_column_order():

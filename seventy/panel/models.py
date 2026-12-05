@@ -462,6 +462,13 @@ RECOMMENDED_ADAPTERS = (
               "layer and trained routers): slower tokens, fewer of them for hard tasks",
      "fits": {"layers": 40, "hidden": 2048, "experts": 256}, "passes": 3, "max_passes": 3,
      "base": "Qwen3.6-35B-A3B"},
+    {"key": "loop-qwen4-35b-a3b-v1", "flavor": "Loop adapter", "kind": "for Qwen4-35B-A3B",
+     "repo": "sliderforthewin/Looped-Qwen4-35B-A3B", "variant": None, "size": 0.105e9,
+     "needs": "about 0.2 GB on each GPU; each extra pass adds KV cache and state",
+     "about": "recurrent depth: the layers 12 to 27 run 2 or 3 times for each token (Looped-Qwen4-35B-A3B v1.0: an "
+              "entry gate and four mixers between the passes): slower tokens, fewer of them for hard tasks",
+     "fits": {"layers": 40, "hidden": 2048, "experts": 256, "streams": 4}, "passes": 3, "max_passes": 3,
+     "base": "Qwen4-35B-A3B"},
     {"key": "loop-qwen4-35b-a3b", "flavor": "Loop adapter", "kind": "for Qwen4-35B-A3B",
      "repo": "yhfgyyf/loop-Qwen4-35B-A3B-FP8", "variant": None, "size": 0.13e9,
      "needs": "about 0.2 GB on each GPU; each extra pass adds KV cache and state",
