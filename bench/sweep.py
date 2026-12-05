@@ -4,9 +4,11 @@ For each context length, the sweep makes one prompt per stream of the largest ce
 standard library of the Python that runs this script). It sends each prompt once with max_tokens 1: this is the
 cold prefill, and the prompt is then in the prefix cache. Then, for each number of streams N and each run, it
 sends the first N prompts again with max_tokens 1 (so that all N are in the prefix cache), then all N at the same
-time, and times the output tokens of each request (ignore_eos, thinking on, temperature 0.6, top_p 0.95). Per
-stream is the output rate of one request from its first to its last token; total is the output rate of all requests
-together while all of them run.
+time, and times the output tokens of each request (ignore_eos, thinking on, temperature 0.6, top_p 0.95, and a seed
+of its own from --seed, the context, the stream and the run, so that a sweep run again samples the same tokens and
+its drafters accept the same drafts). Per stream is the output rate of one request from its first to its last token;
+total is the output rate of all requests together while all of them run. A run whose streams do not all run at the
+same time has no total; the sweep says so.
 
     python bench/sweep.py --url http://127.0.0.1:8000 --release 1.1.0 --out bench/results/1.1.0.json
 
@@ -68,10 +70,13 @@ class Prompts:
             return json.load(resp)["prompt"]
 
 
-def request(url: str, key: str | None, model: str, messages: list, max_tokens: int, think: bool) -> dict:
+def request(url: str, key: str | None, model: str, messages: list, max_tokens: int, think: bool,
+            seed: int | None = None) -> dict:
     body = {"model": model, "messages": messages, "max_tokens": max_tokens, "stream": True, "temperature": 0.6,
             "top_p": 0.95, "stream_options": {"include_usage": True}, "ignore_eos": max_tokens > 1,
             "chat_template_kwargs": {"enable_thinking": think}}
+    if seed is not None:
+        body["seed"] = seed
     t0 = time.time()
     first = last = None
     usage = {}
@@ -214,8 +219,9 @@ def main() -> None:
                 for m in msgs[:streams]:
                     request(url, key, model, m, 1, think)
                 res: list = [None] * streams
+                seeds = [1_000_003 * args.seed + 1009 * ctx // 1000 + 31 * j + rep for j in range(streams)]
                 threads = [threading.Thread(target=lambda j=j: res.__setitem__(
-                    j, request(url, key, model, msgs[j], args.output_tokens, think))) for j in range(streams)]
+                    j, request(url, key, model, msgs[j], args.output_tokens, think, seeds[j]))) for j in range(streams)]
                 for t in threads:
                     t.start()
                 for t in threads:
@@ -228,8 +234,9 @@ def main() -> None:
                 if total:
                     cell["total"].append(round(total, 1))
                 cell["ttft_cached"].append(round(statistics.mean(r["ttft"] for r in res if r["ttft"]), 3))
+                total_text = f"{total:6.1f} in total" if total else "no total (the streams did not all run together)"
                 print(f"context {ctx:>7,} streams {streams} run {rep + 1}: "
-                      f"{cell['per_stream'][-1] if rates else 0:6.1f} tok/s per stream, {total or 0:6.1f} in total, "
+                      f"{cell['per_stream'][-1] if rates else 0:6.1f} tok/s per stream, {total_text}, "
                       f"first token {cell['ttft_cached'][-1]:.2f} s", flush=True)
 
     draft = info.get("draft_name") or ("yes" if info.get("draft") else "none")
