@@ -74,7 +74,15 @@ seventy check-model /path/to/checkpoint
 
 ## Speed
 
-These charts show the speed of seventy 1.9.2 on the 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of the test machine, with NVLink between every pair of GPUs, at a power limit of 250 W per GPU, with the INT8 KV cache. At 300 W, the speed is higher. Thinking is on, and each request makes 512 tokens. Select a model to see its charts and tables.
+These charts show the speed of seventy 1.9.2 on the 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of the test machine, with NVLink between every pair of GPUs, at a power limit of 250 W per GPU, with the INT8 KV cache. At 300 W, the speed is higher. Select a model to see its charts and tables.
+
+The goal of these charts is to show the speed that you will get, not the best case. Since 1.9.3 they are measured in a stricter way:
+
+- Each request makes 1,024 tokens with thinking on, with the model's own recommended sampling settings (from its `generation_config.json`: temperature 1.0, top_p 0.95 and top_k 20 for these models).
+- Each cell is four runs with four different tasks on the same code: an explanation with improvements, a design note in prose only, a function written again in full as code, and a step-by-step calculation of a cost. A drafter accepts more of its drafts on some kinds of text than on others (code and math more than prose), so a single kind of task would show a speed that other work does not get. The four tasks average them, as the sets of several domains that measure speculative decoding do.
+- Each run has a fixed sampling seed, so the same code measured again gives the same numbers, and a change from one release to the next is a real change.
+
+The charts of 1.9.2 and earlier used a lower temperature (0.6), shorter requests (512 tokens), one task and two runs without fixed seeds. They are not compared with these.
 
 <details>
 <summary><b>Qwen3.8-27B</b><br>Select to show the charts and tables.</summary>
@@ -298,8 +306,8 @@ step needs more experts, so the cost grows with the number of streams.
 - A stream is one request. With 4 streams, 4 requests run at the same time.
 - In the decode tests, the prompt is in the prefix cache. Thus the decode tests measure only the generation of tokens.
 - In the prefill test, the prompt is not in the cache.
-- Each cell is two runs, and the bar at a point shows their range. The speed changes from run to run, because the
-  requests sample (temperature 0.6) and the number of draft tokens that the model accepts changes with the text.
+- The point is the mean of the four runs of a cell, and the bar at a point shows their range: the four tasks give
+  different text, and the drafter accepts a different share of its drafts on each.
 - To measure your own GPUs, see "Speed charts" in [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
 ## Quickstart

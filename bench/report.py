@@ -15,8 +15,10 @@ Each file in bench/results/ (or the folder that --results gives) holds the speed
 decode: requests of `context` prompt tokens that are already in the prefix cache, `streams` of them at the same time.
 per_stream is the output tokens/s of one request (first to last token), total the output tokens/s of all requests
 together while all of them run; each list has one value per run. prefill: prompt tokens/s of one cold prompt.
-method: how the numbers were measured. 2 is bench/sweep.py. A file without it is method 1 (earlier sweeps, where
-total is the sum of the per-stream rates). setup.power_limit is the power limit of the GPUs (bench/sweep.py reads it
+method: how the numbers were measured. 3 is bench/sweep.py since 1.9.3 (four runs with four tasks and fixed sampling
+seeds, 1,024 tokens per request, the model's own sampling settings); 2 is bench/sweep.py before (two runs of one
+task, unseeded, temperature 0.6, 512 tokens). A file without it is method 1 (earlier sweeps, where total is the sum
+of the per-stream rates). setup.power_limit is the power limit of the GPUs (bench/sweep.py reads it
 from nvidia-smi). A release is compared only with earlier releases of the same method on the same GPUs (setup.gpus)
 at the same power limit: the change, the lighter lines and the best value so far of each figure.
 
@@ -411,8 +413,10 @@ def run_block(run: dict, prev: dict | None, history: list[dict], latest: bool) -
     bst = "<th>Best so far</th>" if history else ""
     bps = "<th>Best per stream</th>" if history else ""
     btt = "<th>Best total</th>" if history else ""
-    how = ("measured with bench/sweep.py" if method(run) == 2 else
-           "measured with an earlier sweep (method 1: total is the sum of the per-stream rates)")
+    how = {3: "measured with bench/sweep.py (four runs: four tasks, fixed sampling seeds, 1,024 tokens, the model's "
+              "own sampling settings)",
+           2: "measured with bench/sweep.py before 1.9.3 (two unseeded runs of 512 tokens at temperature 0.6)"}.get(
+        method(run), "measured with an earlier sweep (method 1: total is the sum of the per-stream rates)")
     if history:
         compare = (f"Lighter lines in the charts are {html.escape(prev['name'])}. Changes and best values compare "
                    f"only with releases measured the same way ({len(history)} earlier).")
@@ -550,7 +554,7 @@ def write_html(runs: list[dict], path: Path) -> None:
     for i in range(len(runs) - 1, -1, -1):
         run, history = runs[i], earlier(runs, i)
         blocks.append(run_block(run, history[-1] if history else None, history, i == len(runs) - 1))
-        tag = "" if method(run) == 2 else '<small class="m1">old method</small>'
+        tag = "" if method(run) == 3 else '<small class="m1">old method</small>'
         if names.count(run["name"]) > 1 and run.get("note"):
             tag += f'<small class="m1">{html.escape(run["note"])}</small>'
         pick.append(f'<button type="button" data-run="{slug(run)}" aria-pressed="false">'

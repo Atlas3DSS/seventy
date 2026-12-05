@@ -4,11 +4,15 @@ For each context length, the sweep makes one prompt per stream of the largest ce
 standard library of the Python that runs this script). It sends each prompt once with max_tokens 1: this is the
 cold prefill, and the prompt is then in the prefix cache. Then, for each number of streams N and each run, it
 sends the first N prompts again with max_tokens 1 (so that all N are in the prefix cache), then all N at the same
-time, and times the output tokens of each request (ignore_eos, thinking on, temperature 0.6, top_p 0.95, and a seed
-of its own from --seed, the context, the stream and the run, so that a sweep run again samples the same tokens and
-its drafters accept the same drafts). Per stream is the output rate of one request from its first to its last token;
-total is the output rate of all requests together while all of them run. A run whose streams do not all run at the
-same time has no total; the sweep says so.
+time, and times the output tokens of each request (ignore_eos, thinking on, and the model's own sampling settings: the
+request sets none, so the server takes those of the model's generation_config.json, which /info reports). Run r of
+each cell asks for the task TASKS[r] on the same code and samples with the fixed seed SAMPLE_SEEDS[r] (plus the
+stream's number): with sampling, the text of a run
+sets how many drafts the drafter gets accepted, so runs of different text differ by several percent, and the fixed
+seeds make a sweep run again (and the sweep of the next release, where the code did not change) sample the same text.
+Per stream is the output rate of one request from its first to its last token; total is the output rate of all
+requests together while all of them run. A run whose streams do not all run at the same time has no total; the sweep
+says so.
 
     python bench/sweep.py --url http://127.0.0.1:8000 --release 1.1.0 --out bench/results/1.1.0.json
 
@@ -70,10 +74,15 @@ class Prompts:
             return json.load(resp)["prompt"]
 
 
+SAMPLE_SEEDS = (1009, 2027, 3049, 4073)
+"""The sampling seed of each run of a cell (method 3: four runs of 1,024 tokens, four tasks, the model's own sampling
+settings)."""
+
+
 def request(url: str, key: str | None, model: str, messages: list, max_tokens: int, think: bool,
             seed: int | None = None) -> dict:
-    body = {"model": model, "messages": messages, "max_tokens": max_tokens, "stream": True, "temperature": 0.6,
-            "top_p": 0.95, "stream_options": {"include_usage": True}, "ignore_eos": max_tokens > 1,
+    body = {"model": model, "messages": messages, "max_tokens": max_tokens, "stream": True,
+            "stream_options": {"include_usage": True}, "ignore_eos": max_tokens > 1,
             "chat_template_kwargs": {"enable_thinking": think}}
     if seed is not None:
         body["seed"] = seed
@@ -116,9 +125,23 @@ def total_rate(res: list[dict]) -> float | None:
     return tokens / (win1 - win0)
 
 
-def messages(body: str, stream: int, seed: int) -> list:
+TASKS = (
+    "Explain in detail what this code does, section by section, and suggest concrete improvements.",
+    "Write a design note in plain prose for a new member of the team: what this code is for, how its parts work "
+    "together, and the risks to watch. Do not quote or write any code.",
+    "Choose the most complex function in this code and write it again in full, with a clearer structure, type hints "
+    "and complete docstrings. Give the whole function as code.",
+    "Choose the most expensive operation in this code and work out its time and memory cost step by step, with the "
+    "numbers for an input of one million items.",
+)
+"""The task of run r of a cell (TASKS[r % 4]), on the same code: explanation (prose and code), prose only, code
+only, and step-by-step arithmetic. A drafter accepts more drafts on some kinds of text than on others; the four runs
+average them, as the sets of several domains that measure speculative decoding do."""
+
+
+def messages(body: str, stream: int, seed: int, task: int = 0) -> list:
     return [{"role": "user", "content": f"[stream {stream}, run {seed}] Here is part of a code base:\n\n{body}\n\n"
-             "Explain in detail what this code does, section by section, and suggest concrete improvements."}]
+             + TASKS[task % len(TASKS)]}]
 
 
 def gpus() -> str:
@@ -167,8 +190,8 @@ def main() -> None:
     ap.add_argument("--url", default="http://127.0.0.1:8000")
     ap.add_argument("--contexts", default="2000,32000,100000", help="prompt tokens, comma-separated")
     ap.add_argument("--streams", default="1,4,8", help="requests at the same time, comma-separated")
-    ap.add_argument("--repeats", type=int, default=2, help="runs of each cell")
-    ap.add_argument("--output-tokens", type=int, default=512)
+    ap.add_argument("--repeats", type=int, default=len(SAMPLE_SEEDS), help="runs of each cell (each with its seed)")
+    ap.add_argument("--output-tokens", type=int, default=1024)
     ap.add_argument("--think", choices=["on", "off"], default="on")
     ap.add_argument("--seed", type=int, default=0, help="change it for prompts that are not in the cache yet")
     ap.add_argument("--release", required=True)
@@ -206,8 +229,8 @@ def main() -> None:
                 print(omitted[-1], flush=True)
         if not cells:
             continue
-        msgs = [messages(prompts.body(ctx, 100_000 * args.seed + 7919 * i + ctx), i, args.seed)
-                for i in range(max(cells))]
+        bodies = [prompts.body(ctx, 100_000 * args.seed + 7919 * i + ctx) for i in range(max(cells))]
+        msgs = [messages(b, i, args.seed) for i, b in enumerate(bodies)]
         started = started or time.time()
         for m in msgs:
             warm = request(url, key, model, m, 1, think)
@@ -216,12 +239,15 @@ def main() -> None:
         print(f"context {ctx:>7,}: cold prefill {statistics.mean(prefill.get(ctx, [0])):,.0f} tok/s", flush=True)
         for streams in cells:
             for rep in range(args.repeats):
-                for m in msgs[:streams]:
+                run_msgs = [messages(bodies[j], j, args.seed, rep) for j in range(streams)]
+                for m in run_msgs:
                     request(url, key, model, m, 1, think)
                 res: list = [None] * streams
-                seeds = [1_000_003 * args.seed + 1009 * ctx // 1000 + 31 * j + rep for j in range(streams)]
+                base = SAMPLE_SEEDS[rep % len(SAMPLE_SEEDS)] + 100_000 * (rep // len(SAMPLE_SEEDS))
+                seeds = [base + j for j in range(streams)]
                 threads = [threading.Thread(target=lambda j=j: res.__setitem__(
-                    j, request(url, key, model, msgs[j], args.output_tokens, think, seeds[j]))) for j in range(streams)]
+                    j, request(url, key, model, run_msgs[j], args.output_tokens, think, seeds[j])))
+                    for j in range(streams)]
                 for t in threads:
                     t.start()
                 for t in threads:
@@ -242,7 +268,7 @@ def main() -> None:
     draft = info.get("draft_name") or ("yes" if info.get("draft") else "none")
     results = {
         "format": 1,
-        "method": 2,
+        "method": 3,
         "release": args.release,
         "key": args.key,
         "name": args.name or args.release,
@@ -259,8 +285,7 @@ def main() -> None:
             "kv_cache": info.get("kv_dtype", ""),
             "thinking": think,
             "output_tokens": args.output_tokens,
-            "temperature": 0.6,
-            "top_p": 0.95,
+            "sampling": info.get("sampling") or "the model's own (generation_config.json)",
             "prompt": "Python standard library source code",
         },
         "decode": [dict(context=c, streams=s, **v) for (c, s), v in sorted(decode.items())],
