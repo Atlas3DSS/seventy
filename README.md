@@ -74,7 +74,7 @@ seventy check-model /path/to/checkpoint
 
 ## Speed
 
-These charts show the speed of seventy 1.9.0 on the 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of the test machine, with NVLink between every pair of GPUs, at a power limit of 250 W per GPU, with the INT8 KV cache. At 300 W, the speed is higher. Thinking is on, and each request makes 512 tokens. Select a model to see its charts and tables.
+These charts show the speed of seventy 1.9.2 on the 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of the test machine, with NVLink between every pair of GPUs, at a power limit of 250 W per GPU, with the INT8 KV cache. At 300 W, the speed is higher. Thinking is on, and each request makes 512 tokens. Select a model to see its charts and tables.
 
 <details>
 <summary><b>Qwen3.8-27B</b><br>Select to show the charts and tables.</summary>
@@ -98,25 +98,25 @@ Dense model `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4`, with the DFlash2 drafter.
 
 | Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
 |---:|---:|---:|---:|
-| 2,000 | 1 | 221 | 221 |
-| 2,000 | 4 | 180 | 726 |
-| 2,000 | 8 | 149 | 1,182 |
-| 32,000 | 1 | 211 | 211 |
-| 32,000 | 4 | 151 | 590 |
-| 32,000 | 8 | 105 | 816 |
-| 100,000 | 1 | 182 | 182 |
-| 100,000 | 4 | 103 | 413 |
+| 2,000 | 1 | 256 | 256 |
+| 2,000 | 4 | 210 | 831 |
+| 2,000 | 8 | 146 | 1,136 |
+| 32,000 | 1 | 201 | 201 |
+| 32,000 | 4 | 144 | 579 |
+| 32,000 | 8 | 106 | 843 |
+| 100,000 | 1 | 181 | 181 |
+| 100,000 | 4 | 101 | 402 |
 | 100,000 | 8 | 71 | 558 |
-| 256,000 | 1 | 137 | 137 |
-| 256,000 | 4 | 66 | 267 |
-| 256,000 | 8 | 42 | 340 |
+| 256,000 | 1 | 156 | 156 |
+| 256,000 | 4 | 65 | 257 |
+| 256,000 | 8 | 42 | 334 |
 
 | Prompt (tokens) | Prefill tokens/s | Time to the first token |
 |---:|---:|---:|
-| 2,000 | 3,948 | 0.5 s |
-| 32,000 | 4,158 | 7.7 s |
-| 100,000 | 3,275 | 30.5 s |
-| 256,000 | 2,224 | 115.1 s |
+| 2,000 | 3,990 | 0.5 s |
+| 32,000 | 4,184 | 7.6 s |
+| 100,000 | 3,288 | 30.4 s |
+| 256,000 | 2,228 | 114.9 s |
 
 </details>
 
@@ -142,25 +142,25 @@ Mixture of experts `nvidia/Qwen3.6-35B-A3B-NVFP4`, with its MTP layer as the dra
 
 | Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
 |---:|---:|---:|---:|
-| 2,000 | 1 | 344 | 344 |
-| 2,000 | 4 | 223 | 886 |
-| 2,000 | 8 | 158 | 1,375 |
-| 32,000 | 1 | 325 | 325 |
-| 32,000 | 4 | 202 | 811 |
-| 32,000 | 8 | 154 | 1,249 |
-| 100,000 | 1 | 280 | 280 |
-| 100,000 | 4 | 160 | 641 |
-| 100,000 | 8 | 113 | 914 |
-| 256,000 | 1 | 225 | 225 |
-| 256,000 | 4 | 107 | 432 |
-| 256,000 | 8 | 74 | 599 |
+| 2,000 | 1 | 380 | 380 |
+| 2,000 | 4 | 227 | 899 |
+| 2,000 | 8 | 173 | 1,411 |
+| 32,000 | 1 | 328 | 328 |
+| 32,000 | 4 | 215 | 860 |
+| 32,000 | 8 | 160 | 1,301 |
+| 100,000 | 1 | 302 | 302 |
+| 100,000 | 4 | 166 | 664 |
+| 100,000 | 8 | 119 | 960 |
+| 256,000 | 1 | 247 | 247 |
+| 256,000 | 4 | 117 | 472 |
+| 256,000 | 8 | 76 | 619 |
 
 | Prompt (tokens) | Prefill tokens/s | Time to the first token |
 |---:|---:|---:|
-| 2,000 | 9,821 | 0.2 s |
-| 32,000 | 15,952 | 2.0 s |
-| 100,000 | 10,710 | 9.3 s |
-| 256,000 | 6,267 | 40.8 s |
+| 2,000 | 10,351 | 0.2 s |
+| 32,000 | 16,046 | 2.0 s |
+| 100,000 | 10,797 | 9.3 s |
+| 256,000 | 6,289 | 40.7 s |
 
 </details>
 
@@ -186,25 +186,25 @@ Mixture of experts `RadixArk/Qwen4-35B-A3B-NVFP4`, with the DFlash2 drafter `Rad
 
 | Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
 |---:|---:|---:|---:|
-| 2,000 | 1 | 208 | 208 |
-| 2,000 | 4 | 104 | 400 |
-| 2,000 | 8 | 74 | 580 |
-| 32,000 | 1 | 149 | 149 |
-| 32,000 | 4 | 81 | 320 |
-| 32,000 | 8 | 69 | 544 |
+| 2,000 | 1 | 190 | 190 |
+| 2,000 | 4 | 97 | 372 |
+| 2,000 | 8 | 70 | 546 |
+| 32,000 | 1 | 156 | 156 |
+| 32,000 | 4 | 79 | 315 |
+| 32,000 | 8 | 68 | 532 |
 | 100,000 | 1 | 139 | 139 |
-| 100,000 | 4 | 85 | 327 |
-| 100,000 | 8 | 67 | 513 |
-| 256,000 | 1 | 126 | 126 |
-| 256,000 | 4 | 66 | 264 |
-| 256,000 | 8 | 55 | 437 |
+| 100,000 | 4 | 79 | 313 |
+| 100,000 | 8 | 62 | 492 |
+| 256,000 | 1 | 134 | 134 |
+| 256,000 | 4 | 69 | 274 |
+| 256,000 | 8 | 54 | 437 |
 
 | Prompt (tokens) | Prefill tokens/s | Time to the first token |
 |---:|---:|---:|
-| 2,000 | 8,774 | 0.2 s |
-| 32,000 | 13,436 | 2.4 s |
-| 100,000 | 12,542 | 8.0 s |
-| 256,000 | 9,098 | 28.1 s |
+| 2,000 | 8,754 | 0.2 s |
+| 32,000 | 13,448 | 2.4 s |
+| 100,000 | 12,559 | 8.0 s |
+| 256,000 | 9,111 | 28.1 s |
 
 </details>
 
@@ -233,24 +233,24 @@ tokens, so that cell is not measured.
 
 | Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
 |---:|---:|---:|---:|
-| 2,000 | 1 | 146 | 146 |
-| 2,000 | 4 | 79 | 309 |
-| 2,000 | 8 | 63 | 505 |
-| 32,000 | 1 | 151 | 152 |
-| 32,000 | 4 | 84 | 334 |
-| 32,000 | 8 | 64 | 505 |
-| 100,000 | 1 | 133 | 133 |
-| 100,000 | 4 | 78 | 307 |
-| 100,000 | 8 | 61 | 484 |
-| 256,000 | 1 | 105 | 105 |
-| 256,000 | 4 | 65 | 255 |
+| 2,000 | 1 | 134 | 134 |
+| 2,000 | 4 | 78 | 312 |
+| 2,000 | 8 | 63 | 498 |
+| 32,000 | 1 | 153 | 153 |
+| 32,000 | 4 | 88 | 350 |
+| 32,000 | 8 | 63 | 503 |
+| 100,000 | 1 | 136 | 136 |
+| 100,000 | 4 | 76 | 299 |
+| 100,000 | 8 | 60 | 478 |
+| 256,000 | 1 | 127 | 127 |
+| 256,000 | 4 | 80 | 312 |
 
 | Prompt (tokens) | Prefill tokens/s | Time to the first token |
 |---:|---:|---:|
-| 2,000 | 4,599 | 0.4 s |
-| 32,000 | 7,002 | 4.6 s |
-| 100,000 | 6,695 | 14.9 s |
-| 256,000 | 5,328 | 48.0 s |
+| 2,000 | 4,620 | 0.4 s |
+| 32,000 | 7,036 | 4.5 s |
+| 100,000 | 6,688 | 15.0 s |
+| 256,000 | 5,357 | 47.8 s |
 
 **25 % of the experts in host memory** (`--expert-offload 0.25`). The KV cache holds 2.93M tokens, so 8 streams at
 256,000 tokens of context fit. A step that needs an expert from host memory copies it over PCIe: with more streams, a
@@ -273,25 +273,25 @@ step needs more experts, so the cost grows with the number of streams.
 
 | Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
 |---:|---:|---:|---:|
-| 2,000 | 1 | 111 | 111 |
-| 2,000 | 4 | 60 | 238 |
-| 2,000 | 8 | 40 | 311 |
-| 32,000 | 1 | 126 | 127 |
-| 32,000 | 4 | 60 | 236 |
-| 32,000 | 8 | 43 | 339 |
-| 100,000 | 1 | 113 | 113 |
-| 100,000 | 4 | 63 | 248 |
-| 100,000 | 8 | 42 | 333 |
-| 256,000 | 1 | 98 | 98 |
-| 256,000 | 4 | 60 | 235 |
-| 256,000 | 8 | 39 | 311 |
+| 2,000 | 1 | 130 | 130 |
+| 2,000 | 4 | 60 | 234 |
+| 2,000 | 8 | 39 | 307 |
+| 32,000 | 1 | 132 | 132 |
+| 32,000 | 4 | 62 | 248 |
+| 32,000 | 8 | 42 | 338 |
+| 100,000 | 1 | 119 | 119 |
+| 100,000 | 4 | 62 | 245 |
+| 100,000 | 8 | 43 | 347 |
+| 256,000 | 1 | 99 | 99 |
+| 256,000 | 4 | 57 | 227 |
+| 256,000 | 8 | 38 | 306 |
 
 | Prompt (tokens) | Prefill tokens/s | Time to the first token |
 |---:|---:|---:|
-| 2,000 | 2,395 | 0.8 s |
-| 32,000 | 6,430 | 5.0 s |
-| 100,000 | 6,044 | 16.5 s |
-| 256,000 | 4,978 | 51.4 s |
+| 2,000 | 2,364 | 0.8 s |
+| 32,000 | 6,602 | 4.8 s |
+| 100,000 | 6,165 | 16.2 s |
+| 256,000 | 5,060 | 50.6 s |
 
 </details>
 

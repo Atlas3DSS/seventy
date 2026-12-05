@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "method": 2,
+  "release": "1.9.2",
+  "key": "27b",
+  "name": "1.9.2",
+  "note": "Qwen3.8-27B NVFP4, DFlash2 drafter",
+  "commit": "d5037e1",
+  "date": "2026-12-05T00:17Z",
+  "setup": {
+    "gpus": "4 x Tesla V100-SXM2-32GB",
+    "power_limit": "250 W",
+    "tensor_parallel": 4,
+    "model": "QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4",
+    "drafter": "incoai/Qwen3.8-27B-DFlash2",
+    "kv_cache": "int8",
+    "thinking": true,
+    "output_tokens": 512,
+    "temperature": 0.6,
+    "top_p": 0.95,
+    "prompt": "Python standard library source code"
+  },
+  "decode": [
+    {"context": 2000, "streams": 1, "per_stream": [278.2, 234.2], "total": [278.4, 234.4], "ttft_cached": [0.046, 0.038]},
+    {"context": 2000, "streams": 4, "per_stream": [211.9, 208.8], "total": [829.5, 831.6], "ttft_cached": [0.078, 0.078]},
+    {"context": 2000, "streams": 8, "per_stream": [149.4, 143.2], "total": [1183.3, 1087.8], "ttft_cached": [0.092, 0.09]},
+    {"context": 32000, "streams": 1, "per_stream": [181.3, 220.7], "total": [181.5, 221.0], "ttft_cached": [0.05, 0.043]},
+    {"context": 32000, "streams": 4, "per_stream": [146.7, 140.3], "total": [584.7, 572.9], "ttft_cached": [0.142, 0.109]},
+    {"context": 32000, "streams": 8, "per_stream": [105.7, 106.1], "total": [841.8, 843.9], "ttft_cached": [0.159, 0.146]},
+    {"context": 100000, "streams": 1, "per_stream": [187.4, 175.1], "total": [187.6, 175.3], "ttft_cached": [0.09, 0.09]},
+    {"context": 100000, "streams": 4, "per_stream": [100.5, 101.2], "total": [400.5, 402.8], "ttft_cached": [0.187, 0.225]},
+    {"context": 100000, "streams": 8, "per_stream": [70.7, 70.7], "total": [560.5, 555.4], "ttft_cached": [0.269, 0.297]},
+    {"context": 256000, "streams": 1, "per_stream": [141.7, 170.1], "total": [141.8, 170.2], "ttft_cached": [0.136, 0.12]},
+    {"context": 256000, "streams": 4, "per_stream": [66.9, 62.3], "total": [264.1, 249.1], "ttft_cached": [0.276, 0.401]},
+    {"context": 256000, "streams": 8, "per_stream": [41.7, 42.6], "total": [329.4, 339.3], "ttft_cached": [0.465, 0.595]}
+  ],
+  "prefill": [
+    {"context": 2000, "tokens_per_s": [3846, 4002, 4024, 4011, 3996, 4006, 4014, 4020]},
+    {"context": 32000, "tokens_per_s": [4208, 4208, 4202, 4194, 4177, 4163, 4162, 4162]},
+    {"context": 100000, "tokens_per_s": [3303, 3264, 3284, 3295, 3295, 3289, 3284, 3293]},
+    {"context": 256000, "tokens_per_s": [2236, 2232, 2231, 2231, 2227, 2226, 2227, 2216]}
+  ]
+}
