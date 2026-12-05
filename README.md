@@ -1,8 +1,8 @@
 # seventy
 
 seventy is an inference engine for Qwen models on NVIDIA V100 (sm_70) GPUs: the dense Qwen3.8-27B, the
-Qwen3.6-35B-A3B and Qwen4-35B-A3B mixtures of experts, and Qwen3.8 Flash-Next. It serves an OpenAI-compatible API and
-has a control panel in the browser.
+Qwen4-35B-A3B mixture of experts, and Qwen3.8 Flash-Next. It serves an OpenAI-compatible API and has a control panel in
+the browser.
 
 **Status:** version 1.9.3. The tests ran on 4 Tesla V100-SXM2-32GB GPUs with NVLink. The release notes give the other
 systems that the release was tested on.
@@ -126,50 +126,6 @@ Dense model `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4`, with the DFlash2 drafter.
 | 32,000 | 4,184 | 7.6 s |
 | 100,000 | 3,288 | 30.4 s |
 | 256,000 | 2,228 | 114.9 s |
-
-</details>
-
-<details>
-<summary><b>Qwen3.6-35B-A3B</b><br>Select to show the charts and tables.</summary>
-
-Mixture of experts `nvidia/Qwen3.6-35B-A3B-NVFP4`, with its MTP layer as the drafter.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-35b-a3b-total-dark.svg">
-  <img alt="Qwen3.6-35B-A3B: Total decode speed in tokens per second for 1, 4 and 8 streams from 2K to 256K tokens of context" src="docs/images/speed-35b-a3b-total-light.svg">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-35b-a3b-stream-dark.svg">
-  <img alt="Qwen3.6-35B-A3B: Decode speed per stream in tokens per second for 1, 4 and 8 streams from 2K to 256K tokens of context" src="docs/images/speed-35b-a3b-stream-light.svg">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-35b-a3b-prefill-dark.svg">
-  <img alt="Qwen3.6-35B-A3B: Prefill speed in tokens per second for prompts from 2K to 256K tokens" src="docs/images/speed-35b-a3b-prefill-light.svg">
-</picture>
-
-| Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
-|---:|---:|---:|---:|
-| 2,000 | 1 | 380 | 380 |
-| 2,000 | 4 | 227 | 899 |
-| 2,000 | 8 | 173 | 1,411 |
-| 32,000 | 1 | 328 | 328 |
-| 32,000 | 4 | 215 | 860 |
-| 32,000 | 8 | 160 | 1,301 |
-| 100,000 | 1 | 302 | 302 |
-| 100,000 | 4 | 166 | 664 |
-| 100,000 | 8 | 119 | 960 |
-| 256,000 | 1 | 247 | 247 |
-| 256,000 | 4 | 117 | 472 |
-| 256,000 | 8 | 76 | 619 |
-
-| Prompt (tokens) | Prefill tokens/s | Time to the first token |
-|---:|---:|---:|
-| 2,000 | 10,351 | 0.2 s |
-| 32,000 | 16,046 | 2.0 s |
-| 100,000 | 10,797 | 9.3 s |
-| 256,000 | 6,289 | 40.7 s |
 
 </details>
 
