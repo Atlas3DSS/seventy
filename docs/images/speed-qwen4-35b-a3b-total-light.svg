@@ -2,15 +2,17 @@
 <rect x="0.5" y="0.5" width="879" height="379" rx="10" fill="#ffffff" stroke="#e1e0d9"/>
 <text x="24.0" y="34.0" font-size="19" font-weight="600" fill="#0b0b0b" text-anchor="start">Total decode speed</text>
 <text x="24.0" y="56.0" font-size="14" font-weight="400" fill="#52514e" text-anchor="start">Output tokens per second of all streams together</text>
-<text x="24.0" y="78.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="start">seventy 1.9.2 (Qwen4-35B-A3B NVFP4 (RadixArk), DFlash2 drafter (RadixArk), 250 W)</text>
+<text x="24.0" y="78.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="start">seventy 1.9.3 (Qwen4-35B-A3B NVFP4 (RadixArk), DFlash2 drafter (RadixArk), 250 W)</text>
 <line x1="58" x2="773.6" y1="332.0" y2="332.0" stroke="#c3c2b7" stroke-width="1"/>
 <text x="50.0" y="336.5" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">0</text>
-<line x1="58" x2="773.6" y1="263.3" y2="263.3" stroke="#e6e6e3" stroke-width="1"/>
-<text x="50.0" y="267.8" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">200</text>
-<line x1="58" x2="773.6" y1="194.7" y2="194.7" stroke="#e6e6e3" stroke-width="1"/>
-<text x="50.0" y="199.2" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">400</text>
+<line x1="58" x2="773.6" y1="280.5" y2="280.5" stroke="#e6e6e3" stroke-width="1"/>
+<text x="50.0" y="285.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">200</text>
+<line x1="58" x2="773.6" y1="229.0" y2="229.0" stroke="#e6e6e3" stroke-width="1"/>
+<text x="50.0" y="233.5" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">400</text>
+<line x1="58" x2="773.6" y1="177.5" y2="177.5" stroke="#e6e6e3" stroke-width="1"/>
+<text x="50.0" y="182.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">600</text>
 <line x1="58" x2="773.6" y1="126.0" y2="126.0" stroke="#e6e6e3" stroke-width="1"/>
-<text x="50.0" y="130.5" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">600</text>
+<text x="50.0" y="130.5" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">800</text>
 <text x="58.0" y="352.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="start">0</text>
 <text x="147.4" y="352.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">32K</text>
 <text x="236.9" y="352.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">64K</text>
@@ -21,34 +23,36 @@
 <text x="684.1" y="352.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">224K</text>
 <text x="773.6" y="352.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="end">256K</text>
 <text x="415.8" y="372.0" font-size="13" font-weight="400" fill="#6f6e69" text-anchor="middle">Context length (tokens)</text>
-<polyline points="63.5,266.8 145.4,278.5 331.0,284.3 756.8,286.0" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<line x1="63.5" x2="63.5" y1="276.0" y2="257.5" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
-<circle cx="63.5" cy="266.8" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
-<line x1="145.4" x2="145.4" y1="280.5" y2="276.6" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
-<circle cx="145.4" cy="278.5" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
-<circle cx="331.0" cy="284.3" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
-<line x1="756.8" x2="756.8" y1="286.6" y2="285.5" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
-<circle cx="756.8" cy="286.0" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
-<polyline points="63.5,204.3 145.4,223.9 331.0,224.7 756.8,238.1" fill="none" stroke="#eb6834" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<line x1="63.5" x2="63.5" y1="209.8" y2="198.8" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
-<circle cx="63.5" cy="204.3" r="4.5" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
-<circle cx="145.4" cy="223.9" r="4.5" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
-<line x1="331.0" x2="331.0" y1="225.3" y2="224.1" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
-<circle cx="331.0" cy="224.7" r="4.5" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
-<line x1="756.8" x2="756.8" y1="238.9" y2="237.2" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
-<circle cx="756.8" cy="238.1" r="4.5" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
-<polyline points="63.5,144.4 145.4,149.3 331.0,162.9 756.8,182.1" fill="none" stroke="#1baf7a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<line x1="63.5" x2="63.5" y1="145.1" y2="143.6" stroke="#1baf7a" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
-<circle cx="63.5" cy="144.4" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="2"/>
-<line x1="145.4" x2="145.4" y1="156.7" y2="141.9" stroke="#1baf7a" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
-<circle cx="145.4" cy="149.3" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="2"/>
-<line x1="331.0" x2="331.0" y1="164.0" y2="161.9" stroke="#1baf7a" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
-<circle cx="331.0" cy="162.9" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="2"/>
-<line x1="756.8" x2="756.8" y1="183.3" y2="180.9" stroke="#1baf7a" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
-<circle cx="756.8" cy="182.1" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="2"/>
-<text x="772.8" y="186.6" font-size="13" font-weight="600" fill="#0b0b0b" text-anchor="start" paint-order="stroke" stroke="#ffffff" stroke-width="4" stroke-linejoin="round">8 streams</text>
-<text x="772.8" y="242.6" font-size="13" font-weight="600" fill="#0b0b0b" text-anchor="start" paint-order="stroke" stroke="#ffffff" stroke-width="4" stroke-linejoin="round">4 streams</text>
-<text x="772.8" y="290.5" font-size="13" font-weight="600" fill="#0b0b0b" text-anchor="start" paint-order="stroke" stroke="#ffffff" stroke-width="4" stroke-linejoin="round">1 stream</text>
+<polyline points="63.5,290.4 145.4,296.3 331.0,296.3 756.8,296.9" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<line x1="63.5" x2="63.5" y1="298.1" y2="287.1" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="63.5" cy="290.4" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<line x1="145.4" x2="145.4" y1="298.2" y2="294.1" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="145.4" cy="296.3" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<line x1="331.0" x2="331.0" y1="301.5" y2="291.0" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="331.0" cy="296.3" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<line x1="756.8" x2="756.8" y1="301.1" y2="287.1" stroke="#2a78d6" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="756.8" cy="296.9" r="4.5" fill="#2a78d6" stroke="#ffffff" stroke-width="2"/>
+<polyline points="63.5,241.7 145.4,246.2 331.0,252.6 756.8,264.3" fill="none" stroke="#eb6834" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<line x1="63.5" x2="63.5" y1="259.8" y2="231.7" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="63.5" cy="241.7" r="4.5" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
+<line x1="145.4" x2="145.4" y1="265.6" y2="218.1" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="145.4" cy="246.2" r="4.5" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
+<line x1="331.0" x2="331.0" y1="265.7" y2="245.6" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="331.0" cy="252.6" r="4.5" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
+<line x1="756.8" x2="756.8" y1="273.7" y2="256.8" stroke="#eb6834" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="756.8" cy="264.3" r="4.5" fill="#eb6834" stroke="#ffffff" stroke-width="2"/>
+<polyline points="63.5,191.1 145.4,197.2 331.0,204.6 756.8,222.1" fill="none" stroke="#1baf7a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<line x1="63.5" x2="63.5" y1="213.5" y2="176.1" stroke="#1baf7a" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="63.5" cy="191.1" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="2"/>
+<line x1="145.4" x2="145.4" y1="214.5" y2="179.6" stroke="#1baf7a" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="145.4" cy="197.2" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="2"/>
+<line x1="331.0" x2="331.0" y1="220.3" y2="184.8" stroke="#1baf7a" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="331.0" cy="204.6" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="2"/>
+<line x1="756.8" x2="756.8" y1="233.2" y2="213.3" stroke="#1baf7a" stroke-opacity="0.45" stroke-width="2" stroke-linecap="round"/>
+<circle cx="756.8" cy="222.1" r="4.5" fill="#1baf7a" stroke="#ffffff" stroke-width="2"/>
+<text x="772.8" y="226.6" font-size="13" font-weight="600" fill="#0b0b0b" text-anchor="start" paint-order="stroke" stroke="#ffffff" stroke-width="4" stroke-linejoin="round">8 streams</text>
+<text x="772.8" y="268.8" font-size="13" font-weight="600" fill="#0b0b0b" text-anchor="start" paint-order="stroke" stroke="#ffffff" stroke-width="4" stroke-linejoin="round">4 streams</text>
+<text x="772.8" y="301.4" font-size="13" font-weight="600" fill="#0b0b0b" text-anchor="start" paint-order="stroke" stroke="#ffffff" stroke-width="4" stroke-linejoin="round">1 stream</text>
 <line x1="58" x2="76" y1="104" y2="104" stroke="#2a78d6" stroke-width="2"/><circle cx="67" cy="104" r="4" fill="#2a78d6"/>
 <text x="82.0" y="108.5" font-size="13" font-weight="400" fill="#52514e" text-anchor="start">1 stream</text>
 <line x1="159.2" x2="177.2" y1="104" y2="104" stroke="#eb6834" stroke-width="2"/><circle cx="168.2" cy="104" r="4" fill="#eb6834"/>
