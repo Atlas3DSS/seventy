@@ -85,7 +85,51 @@ The goal of these charts is to show the speed that you will get, not the best ca
 
 The charts of 1.9.2 and earlier used a lower temperature (0.6), shorter requests (512 tokens), one task and two runs without fixed seeds. They are not compared with these.
 
-**The speed charts of 1.9.3 are being measured with the method above and will appear here shortly.** The charts of earlier releases are in [bench/results](bench/results).
+<details>
+<summary><b>Qwen3.8-27B</b><br>Select to show the charts and tables.</summary>
+
+Dense model `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4`, with the DFlash2 drafter.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-27b-total-dark.svg">
+  <img alt="Qwen3.8-27B: Total decode speed in tokens per second for 1, 4 and 8 streams from 2K to 256K tokens of context" src="docs/images/speed-27b-total-light.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-27b-stream-dark.svg">
+  <img alt="Qwen3.8-27B: Decode speed per stream in tokens per second for 1, 4 and 8 streams from 2K to 256K tokens of context" src="docs/images/speed-27b-stream-light.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-27b-prefill-dark.svg">
+  <img alt="Qwen3.8-27B: Prefill speed in tokens per second for prompts from 2K to 256K tokens" src="docs/images/speed-27b-prefill-light.svg">
+</picture>
+
+| Context (tokens) | Streams | Tokens/s per stream | Tokens/s in total |
+|---:|---:|---:|---:|
+| 2,000 | 1 | 282 | 282 |
+| 2,000 | 4 | 186 | 740 |
+| 2,000 | 8 | 136 | 1,075 |
+| 32,000 | 1 | 210 | 210 |
+| 32,000 | 4 | 147 | 589 |
+| 32,000 | 8 | 106 | 836 |
+| 100,000 | 1 | 195 | 195 |
+| 100,000 | 4 | 110 | 438 |
+| 100,000 | 8 | 75 | 590 |
+| 256,000 | 1 | 157 | 157 |
+| 256,000 | 4 | 75 | 297 |
+| 256,000 | 8 | 43 | 342 |
+
+| Prompt (tokens) | Prefill tokens/s | Time to the first token |
+|---:|---:|---:|
+| 2,000 | 3,980 | 0.5 s |
+| 32,000 | 4,160 | 7.7 s |
+| 100,000 | 3,274 | 30.5 s |
+| 256,000 | 2,222 | 115.2 s |
+
+</details>
+
+**Still being measured for 1.9.3, and added here when done: Qwen4-35B-A3B, Qwen3.8 Flash-Next, Qwen3.8 Flash-Next with 25 % of the experts in host memory.**
 
 - A stream is one request. With 4 streams, 4 requests run at the same time.
 - In the decode tests, the prompt is in the prefix cache. Thus the decode tests measure only the generation of tokens.
