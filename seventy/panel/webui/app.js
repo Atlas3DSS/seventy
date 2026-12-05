@@ -695,8 +695,12 @@ function renderDrafters(want) {
     el("option", { value: "mtp", disabled: !mtp }, mtp ? "MTP layer of the model (no download)" : "MTP layer of the model (this model has none)"),
     ...drafters.map((d) => el("option", { value: d.path, disabled: !fitsTarget(d) },
       `DFlash2: ${d.name} (${fmt.gib(d.size)})` + (d.ok && !fitsTarget(d) ? " — for another model" : ""))));
+  const name = (m && m.name) || "";
+  const pairs = (d) => !d.details || !d.details.default_with || d.details.default_with.some((r) =>
+    r === name || (!name.includes("/") && r.split("/").pop() === name));
   const valid = want === "" || (want === "mtp" && mtp) || drafters.some((d) => fitsTarget(d) && d.path === want);
-  $("f-draft").value = valid ? want : (drafters.find(fitsTarget) || { path: mtp ? "mtp" : "" }).path;
+  const first = drafters.find((d) => fitsTarget(d) && pairs(d)) || (mtp ? { path: "mtp" } : drafters.find(fitsTarget));
+  $("f-draft").value = valid ? want : (first || { path: "" }).path;
   draftNote();
 }
 
@@ -706,9 +710,11 @@ function draftNote() {
   $("f-mtpx-box").hidden = v !== "mtp" || !ggufMoe();
   const m = modelList.find((x) => x.path === $("f-model").value);
   const both = !(m && m.details && (m.details.streams || 1) > 1) ? " On 4 GPUs, MTP and DFlash2 are about equally fast." : "";
+  const d = modelList.find((x) => x.kind === "drafter" && x.path === v);
+  const note = d && d.details && d.details.note ? " " + d.details.note : "";
   $("draft-note").textContent = v === "mtp"
     ? "The MTP layer of the model drafts the tokens. You do not download a drafter." + both
-    : v ? "The DFlash2 drafter drafts the tokens." + both
+    : v ? "The DFlash2 drafter drafts the tokens." + note + both
       : "Without a drafter, each step makes one token for each stream.";
 }
 

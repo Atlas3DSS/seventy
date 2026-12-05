@@ -19,7 +19,7 @@ YaRN).
 | Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B` | BF16; the n-gram table (41 GB) in host memory; on 3 or 4 GPUs of 32 GB |
 | Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B-FP8` | routed experts in block-scaled FP8 (128 x 128 blocks), the n-gram table FP8 in host memory (20.5 GB), the rest BF16; the GPUs keep the experts in FP16, so it needs the GPU memory of the BF16 checkpoint |
 | Qwen4-35B-A3B | `RadixArk/Qwen4-35B-A3B-NVFP4` | ModelOpt mixed precision: routed experts NVFP4, the n-gram table FP8 in host memory (20.5 GB), the rest BF16; 26.4 GB on the GPUs: one 32 GB GPU (327,000 KV tokens, 539,000 with `--dense-q8`), or 2 or more |
-| Qwen4-35B-A3B | `RadixArk/Qwen4-35B-A3B-Dflash2` | DFlash2 drafter (BF16, 0.8 GB) for any Qwen4-35B-A3B checkpoint above |
+| Qwen4-35B-A3B | `RadixArk/Qwen4-35B-A3B-Dflash2` | DFlash2 drafter (BF16, 0.8 GB) for any Qwen4-35B-A3B checkpoint above: faster than the MTP layer for code and math, slower for chat, tool calls and other languages |
 | Qwen4-35B-A3B | `unsloth/Qwen4-35B-A3B-GGUF` (UD-Q4_K_XL) | GGUF with the MTP layer in a separate file; 39.2 GB with the MTP and vision projector files, of which the n-gram table (11.5 GB) is in host memory; on 1 GPU |
 | Qwen3.6-35B-A3B | `nvidia/Qwen3.6-35B-A3B-NVFP4` | ModelOpt mixed precision: routed and shared experts and the output head NVFP4, attention and Gated DeltaNet FP8, the MTP layer BF16; 23.5 GB |
 | Qwen3.6-35B-A3B | `unsloth/Qwen3.6-35B-A3B-MTP-GGUF` (UD-Q4_K_M, UD-Q4_K_XL, MXFP4_MOE) | GGUF with the MTP layer in the file |
@@ -203,8 +203,23 @@ You can run each download again: `hf download` skips the files that it has.
 
 The DFlash2 drafter `RadixArk/Qwen4-35B-A3B-Dflash2` drafts a block of 7 tokens. It reads the target layers 19,
 23, 27, 31 and 35 as the mixed input that the attention of the next layer reads (one hidden-size vector per token,
-not the four streams). Start it with `--draft-model RadixArk/Qwen4-35B-A3B-Dflash2`; the control panel selects it
-for Qwen4 models when it is on the machine.
+not the four streams). Start it with `--draft-model RadixArk/Qwen4-35B-A3B-Dflash2`. When it is on the machine, the
+control panel selects it by default only for `RadixArk/Qwen4-35B-A3B-NVFP4`, the target that its model card names; for
+the other Qwen4 checkpoints it selects the MTP layer.
+
+The drafter is faster than the MTP layer for code and math, and slower for chat, tool calls and other languages. Its
+own card gives 4.5 to 5.5 tokens per verify step on HumanEval, MBPP, GSM8K and MATH-500, and 2.8 on MT-Bench. Tokens
+per second of 4 streams on the test machine with seventy 1.9.2 (DFlash2 / MTP), with the model's own sampling settings
+(temperature 1.0, top_k 20, top_p 0.95), 32 prompts of each kind, thinking off unless noted:
+
+| Prompts | NVFP4, 4 GPUs (250 W) | NVFP4, 1 GPU (300 W) | UD-Q4_K_XL GGUF, 1 GPU (300 W) |
+|---|---|---|---|
+| Code (HumanEval) | 539 / 409 | 361 / 304 | 381 / 348 |
+| Code (HumanEval), thinking on | 524 / 397 | 333 / 304 | 353 / 351 |
+| Tool calls (BFCL) | 257 / 290 | 152 / 198 | 173 / 237 |
+| Stories (WritingPrompts) | 256 / 310 | 154 / 250 | 160 / 283 |
+| Turkish, Portuguese, Yoruba (Aya) | 263 / 311 | 154 / 256 | 165 / 288 |
+| Arabic, Chinese, Telugu (Aya) | 290 / 331 | 184 / 270 | 188 / 310 |
 
 Speed on the test machine, 2,000 tokens of context, 256 tokens per request (original code and prose), thinking off,
 greedy decoding; tokens per second of all streams, the mean of two runs:

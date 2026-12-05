@@ -331,6 +331,19 @@ def test_classify_targets_and_drafters():
     drafter = models.classify({"architectures": ["DFlash2DraftModel"], "dflash_config": {"block_size": 8}}, "d", "d", 5,
                               False)
     assert drafter.ok and drafter.kind == "drafter"
+    assert drafter.details["default_with"] is None and drafter.details["note"] is None
+
+
+def test_a_drafter_named_in_the_recommended_list_carries_its_default_models_and_note():
+    """The RadixArk DFlash2 drafter is the default only with RadixArk/Qwen4-35B-A3B-NVFP4, in the Hugging Face cache
+    (org/name) and in a folder of its own name; the incoai drafters fit every model of their kind."""
+    from seventy.panel import models
+
+    raw = {"architectures": ["DFlash2DraftModel"], "dflash_config": {"block_size": 8}}
+    for name in ("RadixArk/Qwen4-35B-A3B-Dflash2", "Qwen4-35B-A3B-Dflash2"):
+        d = models.classify(raw, "d", name, 5, False).details
+        assert d["default_with"] == ("RadixArk/Qwen4-35B-A3B-NVFP4",) and "code and math" in d["note"]
+    assert models.classify(raw, "d", "incoai/Qwen3.8-27B-DFlash2", 5, False).details["default_with"] is None
 
 
 class FakeHub:

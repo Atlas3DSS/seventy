@@ -76,10 +76,12 @@ def classify(raw: dict, where: str, name: str, size: int, tokenizer: bool, mtp: 
     tells whether the drafter is for a Qwen4-Exp model (None: not known)."""
     if "DFlash2DraftModel" in (raw.get("architectures") or []):
         d = raw.get("dflash_config") or {}
+        rec = next((r for r in RECOMMENDED_DRAFTERS if r["repo"].split("/")[-1] == name.split("/")[-1]), {})
         return ModelInfo(where, name, "drafter", size > 0, size, [] if size else ["no safetensors files"],
                          {"block_size": d.get("block_size"), "target_layers": d.get("target_layer_ids"),
                           "layers": raw.get("num_hidden_layers"), "hidden": raw.get("hidden_size"), "base": base,
-                          "exp": drafter_for_exp(base)})
+                          "exp": drafter_for_exp(base), "default_with": rec.get("default_with"),
+                          "note": rec.get("note")})
     try:
         cfg = parse_config(raw, generation=generation)
     except UnsupportedModel as e:
@@ -428,8 +430,15 @@ RECOMMENDED_DRAFTERS = (
     {"key": "dflash2-qwen4-35b-a3b", "flavor": "DFlash2 drafter", "kind": "for Qwen4-35B-A3B",
      "repo": "RadixArk/Qwen4-35B-A3B-Dflash2", "variant": None, "size": 0.79e9,
      "needs": "its 0.8 GB of weights are split over the GPUs",
-     "about": "drafts a block of 8 tokens at a time; faster than the MTP layer of the model"},
+     "about": "drafts a block of 8 tokens at a time for RadixArk/Qwen4-35B-A3B-NVFP4 (the target its card names): "
+              "faster than the MTP layer for code and math, slower for chat, tool calls and other languages",
+     "default_with": ("RadixArk/Qwen4-35B-A3B-NVFP4",),
+     "note": "This drafter is faster than the MTP layer for code and math, and slower for chat, tool calls and other "
+             "languages."},
 )
+"""DFlash2 drafters of the Models page. default_with: the models with which the Settings page picks the drafter
+by default (the MTP layer of other models comes first); without it, the drafter comes first for every model it fits.
+note: a line that Settings shows when the drafter is chosen."""
 
 
 RECOMMENDED_ADAPTERS = (

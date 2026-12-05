@@ -55,7 +55,7 @@ any Hugging Face repository before you download it.
 | `Qwen/Qwen4-35B-A3B` | mixture of experts (text, images, videos), BF16, 3 or 4 GPUs, with its MTP layer as the drafter |
 | `Qwen/Qwen4-35B-A3B-FP8` | the same model with block-scaled FP8 experts, 3 or 4 GPUs (the GPUs keep the experts in FP16), with its MTP layer as the drafter |
 | `RadixArk/Qwen4-35B-A3B-NVFP4` | the same model with NVFP4 experts (ModelOpt), 1 to 4 GPUs (on 1 GPU, `--dense-q8` gives more KV cache) |
-| `RadixArk/Qwen4-35B-A3B-Dflash2` | DFlash2 drafter for the Qwen4-35B-A3B checkpoints |
+| `RadixArk/Qwen4-35B-A3B-Dflash2` | DFlash2 drafter for the Qwen4-35B-A3B checkpoints: faster than the MTP layer for code and math, slower for chat, tool calls and other languages |
 | `unsloth/Qwen4-35B-A3B-GGUF` (UD-Q4_K_XL) | GGUF files of Qwen4-35B-A3B, 1 to 4 GPUs, with the MTP file of the repository as the drafter, and its vision projector |
 | `nvidia/Qwen3.8-Flash-Next-FP4-Local` | mixture of experts (text, images, videos), 4 GPUs, or 3 GPUs with `--expert-offload 0.25`, with its MTP layer as the drafter |
 | `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` (IQ3_XXS) | GGUF files of Flash-Next, 3 or 4 GPUs, with the MTP layer of `ggml-org/Qwen3.8-Flash-Next-GGUF` as the drafter |
