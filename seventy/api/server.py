@@ -461,7 +461,7 @@ def create_app(config: ServerConfig) -> FastAPI:
     async def info(request: Request):
         check_key(request)
         return {"served_model_name": config.served_model_name, "model": str(model_path), "version": __version__,
-                **client.info}
+                "sampling": defaults, **client.info}
 
     return app
 
