@@ -202,7 +202,9 @@ class Engine:
             distributed.bind_numa(self.device, tp)
         from .worker import load_shard
 
-        _stage("weights", f"loading {display_name(path)} on {tp} GPU(s)")
+        with_loop = (f" with the loop adapter {display_name(config.loop_adapter)}, {config.loop_passes} passes"
+                     if loop else "")
+        _stage("weights", f"loading {display_name(path)} on {tp} GPU(s){with_loop}")
         _, self.model = load_shard(str(path), 0, tp, self.device, torch.float16, yarn_factor=config.yarn_factor,
                                    expert_offload=config.expert_offload, expert_profile=config.expert_profile,
                                    vision=config.vision, loop=loop)
