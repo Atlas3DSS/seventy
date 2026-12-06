@@ -4,7 +4,7 @@ seventy is an inference engine for Qwen models on NVIDIA V100 (sm_70) GPUs: the 
 Qwen4-35B-A3B mixture of experts, and Qwen3.8 Flash-Next. It serves an OpenAI-compatible API and has a control panel in
 the browser.
 
-**Status:** version 1.9.3. The tests ran on 4 Tesla V100-SXM2-32GB GPUs with NVLink. The release notes give the other
+**Status:** version 1.9.4. The tests ran on 4 Tesla V100-SXM2-32GB GPUs with NVLink. The release notes give the other
 systems that the release was tested on.
 
 - The design is in [docs/DESIGN.md](docs/DESIGN.md).
@@ -75,7 +75,7 @@ seventy check-model /path/to/checkpoint
 
 ## Speed
 
-These charts show the speed of seventy 1.9.3 on the 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of the test machine, with NVLink between every pair of GPUs, at a power limit of 250 W per GPU, with the INT8 KV cache. At 300 W, the speed is higher. Select a model to see its charts and tables.
+These charts show the speed of seventy 1.9.4 on the 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of the test machine, with NVLink between every pair of GPUs, at a power limit of 250 W per GPU, with the INT8 KV cache. At 300 W, the speed is higher. Select a model to see its charts and tables.
 
 The goal of these charts is to show the speed that you will get, not the best case. Since 1.9.3 they are measured in a stricter way:
 
@@ -296,7 +296,7 @@ Run as your normal user:
 ```bash
 uv venv --python 3.12 ~/seventy-env &&
 uv pip install --python ~/seventy-env --torch-backend=cu129 \
-  "seventy @ https://github.com/Ruleryak/seventy/releases/download/v1.9.3/seventy-1.9.3-py3-none-manylinux_2_28_x86_64.whl" &&
+  "seventy @ https://github.com/Ruleryak/seventy/releases/download/v1.9.4/seventy-1.9.4-py3-none-manylinux_2_28_x86_64.whl" &&
 ~/seventy-env/bin/seventy info
 ```
 
