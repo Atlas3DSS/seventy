@@ -66,8 +66,7 @@
 
 ## Test an installed wheel
 
-Use these steps to test a release wheel on a machine, for example on a new machine before or after a release.
-The wheel and the tests must come from the same release.
+These steps test a release wheel on a machine. The wheel and the tests must come from the same release.
 
 1. Install the wheel with the test tools and the reference libraries (Hugging Face Transformers and others).
    The tests compare seventy with these libraries. From the release:

@@ -4,8 +4,8 @@ seventy is an inference engine for Qwen models on NVIDIA V100 (sm_70) GPUs: the 
 Qwen4-35B-A3B mixture of experts, and Qwen3.8 Flash-Next. It serves an OpenAI-compatible API and has a control panel in
 the browser.
 
-**Status:** version 1.9.4. The tests ran on 4 Tesla V100-SXM2-32GB GPUs with NVLink. The release notes give the other
-systems that the release was tested on.
+**Status:** version 1.9.4, tested on 4 Tesla V100-SXM2-32GB GPUs with NVLink. The release notes list the other
+tested systems.
 
 - The design is in [docs/DESIGN.md](docs/DESIGN.md).
 - To build and test the code, see [docs/DEVELOPING.md](docs/DEVELOPING.md).
@@ -20,16 +20,14 @@ seventy serves four Qwen architectures:
 - `Qwen4ExpForConditionalGeneration`: Qwen3.8 Flash-Next, a mixture of experts with 512 experts per layer (text,
   images and videos).
 - `Qwen4MoeForConditionalGeneration`: Qwen4-35B-A3B, the same architecture as Flash-Next with 256 experts per layer
-  and 3B active parameters (text, images and videos). Its chat encoding is Qwen's own (`encoding_qwen4.py` in the
-  model folder), not a Jinja template: text in a message never becomes a control token.
+  and 3B active parameters (text, images and videos).
 
 It reads NVFP4 weights (compressed-tensors and ModelOpt), FP8 weights (ModelOpt, and the block-scaled FP8 of
-Hugging Face checkpoints, kept in FP16 on the GPUs), BF16 and FP16 weights, and the GGUF
-files of llama.cpp in 21 block formats ([GGUF checkpoints](docs/ADVANCED.md#gguf-checkpoints)). A DFlash2 drafter, or
-the MTP layer of the model, makes decoding faster (speculative decoding). [docs/MOE.md](docs/MOE.md) describes the
-mixture-of-experts models, with expert offload to host memory. A loop adapter runs the middle layers of Qwen3.8-27B,
-Qwen3.6-35B-A3B, Qwen4-35B-A3B or Qwen3.8 Flash-Next several times for each token
-([recurrent depth](docs/ADVANCED.md#recurrent-depth-loop-adapters)).
+Hugging Face checkpoints, kept in FP16 on the GPUs), BF16 and FP16 weights, and llama.cpp GGUF files in 21 block
+formats ([GGUF checkpoints](docs/ADVANCED.md#gguf-checkpoints)). A DFlash2 drafter or the model's MTP layer makes
+decoding faster (speculative decoding). [docs/MOE.md](docs/MOE.md) covers the mixture-of-experts models and expert
+offload to host memory. A loop adapter runs the middle layers of Qwen3.8-27B, Qwen3.6-35B-A3B or Qwen3.8 Flash-Next
+several times for each token ([recurrent depth](docs/ADVANCED.md#recurrent-depth-loop-adapters)).
 
 The **Models** page of the control panel has a recommended model of each kind with a one-click download, and checks
 any Hugging Face repository before you download it.
@@ -43,16 +41,14 @@ any Hugging Face repository before you download it.
 | `incoai/Qwen3.8-27B-DFlash2` | drafter for the model above |
 | `sliderforthewin/Looped-Qwen3.8-27B` (v3.1) | loop adapter for Qwen3.8-27B (NVFP4, BF16 and GGUF checkpoints), 1 to 4 GPUs |
 | `sliderforthewin/Looped-Qwen3.8-Flash-Next` (ckpt_final) | loop adapter for Qwen3.8 Flash-Next, 4 GPUs |
-| `sliderforthewin/Looped-Qwen4-35B-A3B` | loop adapter for Qwen4-35B-A3B (NVFP4 checkpoint tested), 1 GPU |
-| `yhfgyyf/loop-Qwen4-35B-A3B-FP8` | loop adapter (LoopUS) for Qwen4-35B-A3B (GGUF checkpoint tested), 1 GPU |
 | `SV212/Qwen3.6-35B-A3B-Looped` | loop adapter (PEFT) for Qwen3.6-35B-A3B (NVFP4 and GGUF checkpoints), 1 to 4 GPUs |
 | `unsloth/Qwen3.8-27B-GGUF` (UD-Q4_K_M) | GGUF files of the 27B model, with their MTP layer as the drafter |
-| `empero-ai/Qwen3.8-4B-Distill`, `empero-ai/Qwen3.8-9B-Distill`, `empero-ai/Qwen3.8-2B-Distill` | Qwen3.5-4B, 9B and 2B distilled from Qwen3.8 (the repository names say 3.8 for that reason): smaller dense models (BF16), tested on 16 GB GPUs (the 9B also with its MTP layer as the drafter) |
+| `empero-ai/Qwen3.8-4B-Distill`, `empero-ai/Qwen3.8-9B-Distill`, `empero-ai/Qwen3.8-2B-Distill` | Qwen3.5-4B, 9B and 2B distilled from Qwen3.8: smaller dense models (BF16), tested on 16 GB GPUs (the 9B also with its MTP layer as the drafter) |
 | `empero-ai/Qwen3.8-2B-Distill-GGUF` (Q8_0) | GGUF files of the 2B model above, with their MTP layer as the drafter |
 | `nvidia/Qwen3.6-35B-A3B-NVFP4` | mixture of experts (text, images, videos), 1 to 4 GPUs, with its MTP layer as the drafter |
 | `incoai/Qwen3.6-35B-A3B-DFlash2` | drafter for the model above |
 | `unsloth/Qwen3.6-35B-A3B-MTP-GGUF` (UD-Q4_K_M, UD-Q4_K_XL, MXFP4_MOE) | GGUF files of Qwen3.6-35B-A3B with their MTP layer as the drafter, and its vision projector |
-| `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M) | Qwen3.6-35B-A3B distilled from Qwen3.8 (the repository name says 3.8 for that reason): mixture of experts, 1 to 4 GPUs, with its MTP layer as the drafter |
+| `empero-ai/Qwen3.8-35B-A3B-Distill-GGUF` (Q4_K_M) | Qwen3.6-35B-A3B distilled from Qwen3.8: mixture of experts, 1 to 4 GPUs, with its MTP layer as the drafter |
 | `Qwen/Qwen4-35B-A3B` | mixture of experts (text, images, videos), BF16, 3 or 4 GPUs, with its MTP layer as the drafter |
 | `Qwen/Qwen4-35B-A3B-FP8` | the same model with block-scaled FP8 experts, 3 or 4 GPUs (the GPUs keep the experts in FP16), with its MTP layer as the drafter |
 | `RadixArk/Qwen4-35B-A3B-NVFP4` | the same model with NVFP4 experts (ModelOpt), 1 to 4 GPUs (on 1 GPU, `--dense-q8` gives more KV cache) |
@@ -75,15 +71,16 @@ seventy check-model /path/to/checkpoint
 
 ## Speed
 
-These charts show the speed of seventy 1.9.4 on the 4 Tesla V100-SXM2-32GB GPUs (tensor parallel 4) of the test machine, with NVLink between every pair of GPUs, at a power limit of 250 W per GPU, with the INT8 KV cache. At 300 W, the speed is higher. Select a model to see its charts and tables.
+These charts show the speed of seventy 1.9.4 on the 4 Tesla V100-SXM2-32GB GPUs of the test machine: tensor
+parallel 4, NVLink between all GPUs, 250 W per GPU (300 W is faster), INT8 KV cache. Select a model to see its charts
+and tables.
 
-The goal of these charts is to show the speed that you will get, not the best case. Since 1.9.3 they are measured in a stricter way:
-
-- Each request makes 1,024 tokens with thinking on, with the model's own recommended sampling settings (from its `generation_config.json`: temperature 1.0, top_p 0.95 and top_k 20 for these models).
-- Each cell is four runs with four different tasks on the same code: an explanation with improvements, a design note in prose only, a function written again in full as code, and a step-by-step calculation of a cost. A drafter accepts more of its drafts on some kinds of text than on others (code and math more than prose), so a single kind of task would show a speed that other work does not get. The four tasks average them, as the sets of several domains that measure speculative decoding do.
-- Each run has a fixed sampling seed, so the same code measured again gives the same numbers, and a change from one release to the next is a real change.
-
-The charts of 1.9.2 and earlier used a lower temperature (0.6), shorter requests (512 tokens), one task and two runs without fixed seeds. They are not compared with these.
+- Each request makes 1,024 tokens with thinking on and the model's recommended sampling settings (temperature 1.0,
+  top_p 0.95, top_k 20).
+- Each cell is four runs with four tasks: an explanation, a design note in prose, a function in code, and a
+  step-by-step calculation. A drafter accepts more drafts on code and math than on prose, so the mix gives a typical
+  speed.
+- Each run has a fixed sampling seed, so the same code gives the same numbers.
 
 <details>
 <summary><b>Qwen4-35B-A3B</b><br>Select to show the charts and tables.</summary>
@@ -181,8 +178,8 @@ tokens, so that cell is not measured.
 Mixture of experts `nvidia/Qwen3.8-Flash-Next-FP4-Local`, with its MTP layer as the drafter.
 
 **25 % of the experts in host memory** (`--expert-offload 0.25`). The KV cache holds 2.93M tokens, so 8 streams at
-256,000 tokens of context fit. A step that needs an expert from host memory copies it over PCIe: with more streams, a
-step needs more experts, so the cost grows with the number of streams.
+256,000 tokens of context fit. Each step copies the experts that it needs from host memory over PCIe, so the cost
+grows with the number of streams.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-flash-next-offload-total-dark.svg">
@@ -270,15 +267,16 @@ Dense model `QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4`, with the DFlash2 drafter.
 - A stream is one request. With 4 streams, 4 requests run at the same time.
 - In the decode tests, the prompt is in the prefix cache. Thus the decode tests measure only the generation of tokens.
 - In the prefill test, the prompt is not in the cache.
-- The point is the mean of the four runs of a cell, and the bar at a point shows their range: the four tasks give
-  different text, and the drafter accepts a different share of its drafts on each.
+- Each point is the mean of the four runs of a cell. The bar shows their range.
 - To measure your own GPUs, see "Speed charts" in [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
 ## Quickstart
 
 Start with the control panel to download a model, choose your GPUs, and run the engine.
 
-You need Linux x86_64 (glibc 2.28 or later) and NVIDIA V100 GPUs with a working NVIDIA driver; see [Requirements](docs/ADVANCED.md#requirements). The wheel includes the compiled kernels; no CUDA toolkit or compiler is required. Python 3.12 is installed automatically by uv if needed.
+You need Linux x86_64 (glibc 2.28 or later) and NVIDIA V100 GPUs with a working driver
+([Requirements](docs/ADVANCED.md#requirements)). You do not need a CUDA toolkit or a compiler. uv installs Python 3.12
+if necessary.
 
 ### 1. Install uv
 
@@ -322,41 +320,41 @@ Open the URL printed in the terminal, with the address of the computer that runs
 
 In the panel:
 
-1. Open **Models**. Under **Recommended models**, select **Download** next to a model. The list gives what each one
-   needs: Qwen3.8-27B runs on one 32 GB GPU (or two 16 GB GPUs), Qwen3.6-35B-A3B on one 32 GB GPU (or two 16 GB GPUs
-   without the vision tower, or with 2 streams), Qwen4-35B-A3B on one 32 GB GPU with 12 GB of free host memory,
-   Qwen3.8 Flash-Next on four 32 GB GPUs (its Coder release on one). The download gets every file that the model
-   needs, and the list shows **installed, ready to use** when it is done. To use the DFlash2 drafter with the 27B
-   model, also select **Download** next to it.
+1. Open **Models**. Under **Recommended models**, select **Download** next to a model. What each model needs:
+   - Qwen3.8-27B: one 32 GB GPU, or two 16 GB GPUs.
+   - Qwen3.6-35B-A3B: one 32 GB GPU, or two 16 GB GPUs without the vision tower or with 2 streams.
+   - Qwen4-35B-A3B: one 32 GB GPU and 12 GB of free host memory.
+   - Qwen3.8 Flash-Next: four 32 GB GPUs (its Coder release: one).
+
+   When the download is done, the list shows **installed, ready to use**. To use a DFlash2 drafter, also select
+   **Download** next to it.
 2. Open **Start**, select the model and the GPUs, review the memory plan, and select **Start engine**.
 
-The drafter is optional. With the 27B model, the Start page selects the DFlash2 drafter when it is on the machine.
-Or select **MTP layer of the model** as the drafter: it uses the MTP layer of the model, so you do not download a
-drafter. On 4 GPUs, the two drafters are about equally fast; see
-[Draft with the MTP layer of the model](docs/ADVANCED.md#draft-with-the-mtp-layer-of-the-model). The
-mixture-of-experts models start with their MTP layer as the drafter.
+The Start page selects a downloaded DFlash2 drafter that fits the model, else the MTP layer of the model (no
+download). You can change it or select **None**. See
+[Draft with the MTP layer of the model](docs/ADVANCED.md#draft-with-the-mtp-layer-of-the-model).
 
 To download another model, enter its Hugging Face repository under **Download from Hugging Face** and select
-**Check**. Before a download, the panel reads the configuration and the file list of the repository. It tells you if
-seventy can serve the model and on how many of your GPUs its weights fit; for a GGUF repository, it lists the
-variants.
+**Check**. The panel tells you if seventy can serve the model and on how many of your GPUs it fits. For a GGUF
+repository, it lists the variants.
 
-**Options** on the Start page has every option of the engine, with a **?** next to each one that tells what it
-changes.
+**Options** on the Start page has every engine option. The **?** next to each one tells what it changes.
 
-The **Start** page shows the GPUs and their NVLink links, the model and the drafter, and the memory plan of one GPU before the engine starts:
+The **Start** page shows the GPUs and their NVLink links, the model, the drafter and the memory plan:
 
 ![The Start page of the control panel: the GPUs and their NVLink links, the model and the drafter, and the memory plan of one GPU](docs/images/panel-start-dark.png)
 
-The **Dashboard** shows the speed, the requests, the KV cache and the GPUs while the engine runs (here with 6 streams at 32K tokens of context):
+The **Dashboard** shows the speed, the requests, the KV cache and the GPUs (here 6 streams at 32K tokens of
+context):
 
 ![The Dashboard of the control panel: tokens per second, requests, time to first token, KV cache in use, tokens per verify step, GPU utilization and GPU power](docs/images/panel-dashboard-dark.png)
 
-Keep the panel running. To run it in the background and start it at boot, see [Run the panel as a service](docs/ADVANCED.md#run-the-panel-as-a-service).
+Keep the panel running. To run it in the background and at boot, see
+[Run the panel as a service](docs/ADVANCED.md#run-the-panel-as-a-service).
 
 ### 4. Send a request
 
-Once the engine is ready, open another terminal on the GPU machine:
+When the engine is ready, run this in another terminal on the GPU machine:
 
 ```bash
 curl --fail-with-body -sS http://127.0.0.1:8000/v1/chat/completions \
@@ -370,27 +368,18 @@ curl --fail-with-body -sS http://127.0.0.1:8000/v1/chat/completions \
 
 ## Advanced installation, startup and tuning
 
-[docs/ADVANCED.md](docs/ADVANCED.md) gives the requirements, installation with pip, startup without the panel,
-16 GB GPUs, three GPUs, the engine options, model downloads, network access, and the panel as a service.
+[docs/ADVANCED.md](docs/ADVANCED.md): requirements, installation with pip, the engine without the panel, 16 GB GPUs,
+three GPUs, engine options, model downloads, network access, and the panel as a service.
 
 ## Use the API
 
-For a client on the GPU machine, the API base URL is `http://127.0.0.1:8000/v1`. For a remote client, use the GPU machine's address after you [allow API access from another computer](docs/ADVANCED.md#allow-api-access-from-another-computer).
+The API base URL on the GPU machine is `http://127.0.0.1:8000/v1`. For a client on another computer, see
+[Allow API access from another computer](docs/ADVANCED.md#allow-api-access-from-another-computer).
+`/v1/models` gives the model name of the running engine.
 
-The example model name is `Qwen3.8-27B-QUASAR-NVFP4`. Query `/v1/models` to see the model name advertised by your running engine.
-
-Send a chat request to the local engine started by the quickstart:
-
-```bash
-curl --fail-with-body -sS http://127.0.0.1:8000/v1/chat/completions \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "model": "Qwen3.8-27B-QUASAR-NVFP4",
-    "messages": [{"role": "user", "content": "Hello"}]
-  }'
-```
-
-To disable thinking for one request, include `"chat_template_kwargs": {"enable_thinking": false}` in the JSON body, as shown in the quickstart. For streaming, include `"stream": true` and use curl's `--no-buffer` option.
+- To turn thinking off for one request, add `"chat_template_kwargs": {"enable_thinking": false}` to the JSON body
+  (as in the quickstart).
+- For streaming, add `"stream": true` and use curl's `--no-buffer` option.
 
 | Endpoint | Purpose |
 | --- | --- |
