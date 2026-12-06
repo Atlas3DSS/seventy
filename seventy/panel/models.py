@@ -462,20 +462,6 @@ RECOMMENDED_ADAPTERS = (
               "layer and trained routers): slower tokens, fewer of them for hard tasks",
      "fits": {"layers": 40, "hidden": 2048, "experts": 256}, "passes": 3, "max_passes": 3,
      "base": "Qwen3.6-35B-A3B"},
-    {"key": "loop-qwen4-35b-a3b-v1", "flavor": "Loop adapter", "kind": "for Qwen4-35B-A3B",
-     "repo": "sliderforthewin/Looped-Qwen4-35B-A3B", "variant": None, "size": 0.105e9,
-     "needs": "about 0.2 GB on each GPU; each extra pass adds KV cache and state",
-     "about": "recurrent depth: the layers 12 to 27 run 2 or 3 times for each token (Looped-Qwen4-35B-A3B v1.0: an "
-              "entry gate and four mixers between the passes): slower tokens, fewer of them for hard tasks",
-     "fits": {"layers": 40, "hidden": 2048, "experts": 256, "streams": 4}, "passes": 3, "max_passes": 3,
-     "base": "Qwen4-35B-A3B"},
-    {"key": "loop-qwen4-35b-a3b", "flavor": "Loop adapter", "kind": "for Qwen4-35B-A3B",
-     "repo": "yhfgyyf/loop-Qwen4-35B-A3B-FP8", "variant": None, "size": 0.13e9,
-     "needs": "about 0.2 GB on each GPU; each extra pass adds KV cache and state",
-     "about": "recurrent depth: the layers 12 to 27 run up to 4 times for each token (LoopUS: gates between the "
-              "passes and low-rank terms in every pass, the first too): slower tokens",
-     "fits": {"layers": 40, "hidden": 2048, "experts": 256, "streams": 4}, "passes": 3, "max_passes": 4,
-     "base": "Qwen4-35B-A3B"},
 )
 """Loop adapters (seventy/model/loop.py) of the Models page, and the models they fit (details of check: their
 shapes); base: the model the adapter was trained for, as the names of its checkpoints say (the panel notes other
