@@ -181,6 +181,24 @@ def test_gguf_folder_ignores_the_quantization_config(tmp_path):
     assert load_config(tmp_path).quant.method == "nvfp4"
 
 
+def test_load_config_without_config_json_raises_unsupported_model(tmp_path, capsys):
+    from seventy.__main__ import main
+    from seventy.config import UnsupportedModel
+
+    with pytest.raises(UnsupportedModel) as e:
+        load_config(tmp_path)
+    assert any("no config.json" in r for r in e.value.reasons)
+
+    (tmp_path / "model.gguf").write_bytes(b"GGUF")
+    with pytest.raises(UnsupportedModel) as e:
+        load_config(tmp_path)
+    assert any("GGUF folder" in r and "config.json" in r for r in e.value.reasons)
+
+    assert main(["check-model", str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "seventy cannot serve this model:" in out and "no config.json" in out
+
+
 def test_mtp_tokens_default_per_architecture():
     """Qwen4 MoE models draft 3 tokens per step with their MTP layer by default; the others 4."""
     from seventy.config import mtp_tokens_default

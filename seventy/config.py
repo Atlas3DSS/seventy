@@ -380,7 +380,11 @@ def load_config(path: str | Path, yarn_factor: float | None = None,
     vision tower comes from the folder's vision projector file (mmproj-*.gguf; without one, the model has none).
     loop: (loop adapter file or folder, passes) for recurrent depth (loop_spec)."""
     path = Path(path)
-    raw = json.loads((path / "config.json").read_text())
+    config_file = path / "config.json"
+    if not config_file.is_file():
+        hint = " (a GGUF folder also needs the base model's config.json and tokenizer.json)" if is_gguf_folder(path) else ""
+        raise UnsupportedModel([f"no config.json in {path}{hint}"])
+    raw = json.loads(config_file.read_text())
     if is_gguf_folder(path):
         from .gguf import config_overrides, vision_file
 

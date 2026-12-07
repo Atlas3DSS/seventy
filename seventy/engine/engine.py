@@ -112,15 +112,6 @@ def make_drafter(spec: str, model_path: str, model, device, dtype, par):
     return Drafter(spec, model, device, dtype, par=par)
 
 
-def _available_host_memory() -> int:
-    """MemAvailable of /proc/meminfo in bytes (0 when unknown)."""
-    try:
-        fields = dict(row.split(":", 1) for row in Path("/proc/meminfo").read_text().splitlines() if ":" in row)
-        return int(fields["MemAvailable"].split()[0]) * 1024
-    except (OSError, KeyError, ValueError):
-        return 0
-
-
 def _check_weights_fit(config: EngineConfig, devices: list[int], cfg) -> None:
     """Stop before loading when the checkpoint files divided over the GPUs are larger than the smallest GPU: the
     load would end in a CUDA out-of-memory error. The weights take about the size of the checkpoint files, less the
@@ -135,8 +126,8 @@ def _check_weights_fit(config: EngineConfig, devices: list[int], cfg) -> None:
         need -= memory.vision_bytes(config.model)
     if offload > 0:
         table = memory.host_table_bytes(config.model)
-        free = _available_host_memory()
-        if free and host + table > free:
+        free = memory.available_host_memory()
+        if free is not None and host + table > free:
             raise RuntimeError(f"--expert-offload {offload} keeps about {host / 2**30:.1f} GiB of "
                                f"experts in host memory (and the model's n-gram tables take {table / 2**30:.1f} GiB), "
                                f"but {free / 2**30:.1f} GiB is available; use a smaller share")

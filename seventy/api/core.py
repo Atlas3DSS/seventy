@@ -148,6 +148,41 @@ class Histogram:
         return out
 
 
+IPC_PATH_LIMIT = 104
+"""Maximum byte length of a Unix domain socket path we bind (below Linux's 108-byte sun_path including NUL)."""
+
+
+def _ipc_endpoints(token: str) -> tuple[str, str, str | None]:
+    """Return (req_addr, out_addr, owned_dir) for ZeroMQ IPC sockets.
+
+    When SEVENTY_IPC_DIR is set explicitly, its permissions and location are respected: if the resulting socket path
+    would exceed IPC_PATH_LIMIT, raise ValueError rather than moving sockets to a shared directory. Otherwise use a
+    private per-client 0700 directory under tempfile.gettempdir(), falling back to a private 0700 directory under /tmp
+    when TMPDIR would exceed IPC_PATH_LIMIT.
+    """
+    explicit = os.environ.get("SEVENTY_IPC_DIR")
+    if explicit:
+        base = explicit.rstrip("/") or "/"
+        req_path = f"{base}/seventy-{token}-req"
+        out_path = f"{base}/seventy-{token}-out"
+        if max(len(req_path.encode("utf-8")), len(out_path.encode("utf-8"))) > IPC_PATH_LIMIT:
+            raise ValueError(f"SEVENTY_IPC_DIR {explicit!r} makes the ZeroMQ IPC socket path exceed "
+                             f"{IPC_PATH_LIMIT} bytes; set SEVENTY_IPC_DIR to a shorter directory")
+        return f"ipc://{req_path}", f"ipc://{out_path}", None
+
+    parent = tempfile.gettempdir()
+    # Reserve space for "s70-" + 8 mkdtemp chars + "/out" (17 bytes).
+    if len(f"{parent.rstrip('/')}/s70-01234567/out".encode("utf-8")) > IPC_PATH_LIMIT:
+        if os.path.isdir("/tmp") and len("/tmp/s70-01234567/out".encode("utf-8")) <= IPC_PATH_LIMIT:
+            parent = "/tmp"
+        else:
+            raise ValueError(f"temporary directory {parent!r} makes the ZeroMQ IPC socket path exceed "
+                             f"{IPC_PATH_LIMIT} bytes; set SEVENTY_IPC_DIR to a shorter directory")
+    owned = tempfile.mkdtemp(prefix="s70-", dir=parent)
+    os.chmod(owned, 0o700)
+    return f"ipc://{owned}/req", f"ipc://{owned}/out", owned
+
+
 class EngineClient:
     """Starts the engine process and streams outputs of requests to the API process's coroutines."""
 
@@ -158,6 +193,15 @@ class EngineClient:
         self.info: dict = {}
         self.process = None
         self.dead: str | None = None
+        self.req_addr: str | None = None
+        self.out_addr: str | None = None
+        self._bound_ipc_paths: list[str] = []
+        self._owned_ipc_dir: str | None = None
+        self.ctx = None
+        self.push = None
+        self.pull = None
+        self.reader: asyncio.Task | None = None
+        self.watch: asyncio.Task | None = None
         self.ttft = Histogram((0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0))
         self.latency = Histogram((1.0, 2.5, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 640.0, 1280.0))
 
@@ -165,27 +209,43 @@ class EngineClient:
         import torch.multiprocessing as mp
 
         token = uuid.uuid4().hex[:12]
-        base = os.environ.get("SEVENTY_IPC_DIR") or tempfile.gettempdir()
-        self.req_addr = f"ipc://{base}/seventy-{token}-req"
-        self.out_addr = f"ipc://{base}/seventy-{token}-out"
-        self.ctx = zmq.asyncio.Context()
-        self.push = self.ctx.socket(zmq.PUSH)
-        self.push.bind(self.req_addr)
-        self.pull = self.ctx.socket(zmq.PULL)
-        self.pull.bind(self.out_addr)
-        mpctx = mp.get_context("spawn")
-        parent, child = mpctx.Pipe()
-        self.process = mpctx.Process(target=engine_process_main, name="seventy-engine",
-                                     args=(asdict(self.config), self.req_addr, self.out_addr, child))
-        self.process.start()
-        child.close()
-        loop = asyncio.get_running_loop()
-        kind, payload = await loop.run_in_executor(None, parent.recv)
-        if kind != "ready":
-            raise RuntimeError(f"the engine failed to start:\n{payload}")
-        self.info = payload
-        self.reader = asyncio.create_task(self._read())
-        self.watch = asyncio.create_task(self._watch())
+        req_addr, out_addr, self._owned_ipc_dir = _ipc_endpoints(token)
+        parent = child = None
+        try:
+            self.ctx = zmq.asyncio.Context()
+            self.push = self.ctx.socket(zmq.PUSH)
+            self.push.bind(req_addr)
+            self.req_addr = req_addr
+            if req_addr.startswith("ipc://"):
+                self._bound_ipc_paths.append(req_addr[len("ipc://"):])
+            self.pull = self.ctx.socket(zmq.PULL)
+            self.pull.bind(out_addr)
+            self.out_addr = out_addr
+            if out_addr.startswith("ipc://"):
+                self._bound_ipc_paths.append(out_addr[len("ipc://"):])
+            mpctx = mp.get_context("spawn")
+            parent, child = mpctx.Pipe()
+            proc = mpctx.Process(target=engine_process_main, name="seventy-engine",
+                                 args=(asdict(self.config), self.req_addr, self.out_addr, child))
+            proc.start()
+            self.process = proc
+            child.close()
+            child = None
+            loop = asyncio.get_running_loop()
+            kind, payload = await loop.run_in_executor(None, parent.recv)
+            if kind != "ready":
+                raise RuntimeError(f"the engine failed to start:\n{payload}")
+            self.info = payload
+            self.reader = asyncio.create_task(self._read())
+            self.watch = asyncio.create_task(self._watch())
+        except BaseException:
+            if child is not None:
+                child.close()
+            await self._cleanup(send_shutdown=False)
+            raise
+        finally:
+            if parent is not None:
+                parent.close()
 
     async def _read(self) -> None:
         while True:
@@ -244,11 +304,56 @@ class EngineClient:
     async def abort(self, request_id: str) -> None:
         await self.push.send(pickle.dumps(("abort", request_id)))
 
+    async def _cleanup(self, send_shutdown: bool) -> None:
+        tasks = [t for t in (self.watch, self.reader) if t is not None]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.watch = self.reader = None
+        proc = self.process
+        try:
+            if proc is not None and proc.pid is not None:
+                loop = asyncio.get_running_loop()
+                if send_shutdown and self.push is not None and proc.is_alive():
+                    try:
+                        await asyncio.wait_for(self.push.send(pickle.dumps(("shutdown",))), timeout=5.0)
+                    except (asyncio.TimeoutError, zmq.ZMQError):
+                        pass
+                await loop.run_in_executor(None, proc.join, 120 if send_shutdown else 10)
+                if proc.is_alive():
+                    proc.terminate()
+                    await loop.run_in_executor(None, proc.join, 10)
+                if proc.is_alive():
+                    proc.kill()
+                    await loop.run_in_executor(None, proc.join, 5)
+                if not proc.is_alive():
+                    self.process = None
+            elif proc is not None:
+                self.process = None
+        finally:
+            for sock in (self.push, self.pull):
+                if sock is not None:
+                    sock.close(linger=0)
+            self.push = self.pull = None
+            if self.ctx is not None:
+                self.ctx.term()
+                self.ctx = None
+            bound = list(self._bound_ipc_paths)
+            self._bound_ipc_paths.clear()
+            for path in bound:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            self.req_addr = self.out_addr = None
+            if self._owned_ipc_dir is not None:
+                try:
+                    os.rmdir(self._owned_ipc_dir)
+                except OSError:
+                    pass
+                self._owned_ipc_dir = None
+
     async def shutdown(self) -> None:
-        if self.process is None:
-            return
-        await self.push.send(pickle.dumps(("shutdown",)))
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self.process.join, 120)
-        if self.process.is_alive():
-            self.process.terminate()
+        await self._cleanup(send_shutdown=True)

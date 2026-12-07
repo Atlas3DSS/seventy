@@ -101,6 +101,96 @@ def test_usable_cpus_follows_a_cgroup_quota(tmp_path):
     assert distributed.usable_cpus(str(tmp_path)) == cores
 
 
+def test_available_host_bytes_follows_cgroup_memory_limits(tmp_path):
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal:       524288000 kB\nMemAvailable:   419430400 kB\n")  # 400 GiB available
+    proc_cg = tmp_path / "proc_cgroup"
+    proc_cg.write_text("0::/user.slice/job.service\n")
+    cg = tmp_path / "cgroup"
+    leaf = cg / "user.slice" / "job.service"
+    leaf.mkdir(parents=True)
+
+    # Unlimited (no memory.max yet): returns MemAvailable.
+    assert memory.available_host_bytes(str(cg), str(proc_cg), str(meminfo)) == 400 << 30
+
+    # cgroup v2 leaf set to "max": still unlimited.
+    (leaf / "memory.max").write_text("max\n")
+    assert memory.available_host_bytes(str(cg), str(proc_cg), str(meminfo)) == 400 << 30
+
+    # cgroup v2 leaf limit (48 GiB max, 8 GiB used -> 40 GiB remaining).
+    (leaf / "memory.max").write_text(f"{48 << 30}\n")
+    (leaf / "memory.current").write_text(f"{8 << 30}\n")
+    assert memory.available_host_bytes(str(cg), str(proc_cg), str(meminfo)) == 40 << 30
+
+    # Tighter ancestor cap (32 GiB max, 12 GiB used -> 20 GiB remaining) wins.
+    (cg / "user.slice" / "memory.max").write_text(f"{32 << 30}\n")
+    (cg / "user.slice" / "memory.current").write_text(f"{12 << 30}\n")
+    assert memory.available_host_bytes(str(cg), str(proc_cg), str(meminfo)) == 20 << 30
+
+    # Measured MemAvailable=0 is respected even when cgroup has headroom.
+    zero_meminfo = tmp_path / "meminfo_zero"
+    zero_meminfo.write_text("MemTotal:       524288000 kB\nMemAvailable:   0 kB\n")
+    assert memory.available_host_memory(str(cg), str(proc_cg), str(zero_meminfo)) == 0
+    assert memory.available_host_bytes(str(cg), str(proc_cg), str(zero_meminfo)) == 0
+
+    # Exhausted cgroup returns measured 0, distinct from unreadable (None).
+    (leaf / "memory.current").write_text(f"{48 << 30}\n")
+    assert memory.available_host_memory(str(cg), str(proc_cg), str(meminfo)) == 0
+    assert memory.available_host_memory(str(tmp_path / "none"), str(tmp_path / "none"), str(tmp_path / "none")) is None
+
+    # Nested cgroup v1 membership with unlimited root, 1 GiB parent headroom, and 2 GiB leaf headroom -> 1 GiB.
+    (leaf / "memory.max").unlink()
+    (cg / "user.slice" / "memory.max").unlink()
+    proc_cg.write_text("3:memory:/group/leaf\n")
+    v1_root = cg / "memory"
+    v1_parent = v1_root / "group"
+    v1_leaf = v1_parent / "leaf"
+    v1_leaf.mkdir(parents=True)
+    (v1_root / "memory.limit_in_bytes").write_text(f"{1 << 62}\n")
+    (v1_parent / "memory.limit_in_bytes").write_text(f"{4 << 30}\n")
+    (v1_parent / "memory.usage_in_bytes").write_text(f"{3 << 30}\n")
+    (v1_leaf / "memory.limit_in_bytes").write_text(f"{4 << 30}\n")
+    (v1_leaf / "memory.usage_in_bytes").write_text(f"{2 << 30}\n")
+    assert memory.available_host_bytes(str(cg), str(proc_cg), str(meminfo)) == 1 << 30
+
+    # Finite zero cgroup v1 limit means 0 bytes headroom (not unlimited).
+    (v1_leaf / "memory.limit_in_bytes").write_text("0\n")
+    (v1_leaf / "memory.usage_in_bytes").write_text("0\n")
+    assert memory.available_host_memory(str(cg), str(proc_cg), str(meminfo)) == 0
+    assert memory.available_host_bytes(str(cg), str(proc_cg), str(meminfo)) == 0
+
+    # Subtree-mounted cgroup v2 resolved via mountinfo, even after an unrelated mount and with escaped spaces.
+    other_mp = tmp_path / "other_cg"
+    other_mp.mkdir()
+    sub_mp = tmp_path / "sub cg"
+    sub_job = sub_mp / "job"
+    sub_job.mkdir(parents=True)
+    (sub_mp / "memory.max").write_text("max\n")
+    (sub_job / "memory.max").write_text(f"{1 << 30}\n")
+    (sub_job / "memory.current").write_text(f"{512 << 20}\n")
+    sub_proc = tmp_path / "sub_proc_cgroup"
+    sub_proc.write_text("0::/tenant/job\n")
+    sub_mountinfo = tmp_path / "sub_mountinfo"
+    escaped_mp = str(sub_mp).replace(" ", r"\040")
+    sub_mountinfo.write_text(
+        f"41 20 0:29 /unrelated {other_mp} rw,nosuid - cgroup2 cgroup2 rw\n"
+        f"42 20 0:30 /tenant {escaped_mp} rw,nosuid - cgroup2 cgroup2 rw\n"
+    )
+    assert memory.available_host_bytes(str(sub_mp), str(sub_proc), str(meminfo), str(sub_mountinfo)) == 512 << 20
+
+
+def test_offload_check_rejects_measured_zero_host_memory(monkeypatch):
+    from seventy.engine import engine
+
+    monkeypatch.setattr(memory, "offload_split", lambda path, cfg, tp, offload: (10 << 30, 4 << 30))
+    monkeypatch.setattr(memory, "host_table_bytes", lambda path: 0)
+    monkeypatch.setattr(memory, "available_host_memory", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: SimpleNamespace(total_memory=32 << 30))
+    config = SimpleNamespace(model="m", draft_model=None, expert_offload=0.5, vision=True)
+    with pytest.raises(RuntimeError, match=r"0\.0 GiB is available"):
+        engine._check_weights_fit(config, [0], tiny_config(False))
+
+
 def test_share_cpus_splits_the_cpus_and_keeps_omp_num_threads(monkeypatch):
     from seventy.engine import distributed
 

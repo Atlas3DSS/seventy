@@ -12,6 +12,7 @@ import functools
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -69,13 +70,163 @@ ENTRY_SHARE = 0.1
 prefix-cache entries take (down to one entry per stream); the other entries wait in host memory."""
 
 
-def available_host_bytes() -> int:
-    """MemAvailable of /proc/meminfo (0 when it cannot be read)."""
+def _unescape_mountinfo(field: str) -> str:
+    """Decode Linux procfs mountinfo octal escapes (such as \\040 for space)."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def _strip_mount_root(rel: str, mount_root: str) -> str | None:
+    """Path of `rel` relative to `mount_root` (both stripped of leading/trailing '/'), or None if outside it."""
+    if not mount_root:
+        return rel
+    if rel == mount_root:
+        return ""
+    if rel.startswith(mount_root + "/"):
+        return rel[len(mount_root) + 1 :]
+    return None
+
+
+def _cgroup_mounts(mountinfo: str) -> tuple[list[tuple[Path, str]], list[tuple[Path, str]]]:
+    """Return ([(v2_mountpoint, v2_mount_root), ...], [(v1_mem_mountpoint, v1_mount_root), ...]) from mountinfo."""
+    v2: list[tuple[Path, str]] = []
+    v1: list[tuple[Path, str]] = []
     try:
-        fields = dict(row.split(":", 1) for row in Path("/proc/meminfo").read_text().splitlines() if ":" in row)
-        return int(fields["MemAvailable"].split()[0]) * 1024
+        for line in Path(mountinfo).read_text().splitlines():
+            head, sep, tail = line.partition(" - ")
+            if not sep:
+                continue
+            hfields = head.split()
+            tfields = tail.split()
+            if len(hfields) < 5 or len(tfields) < 3:
+                continue
+            mroot = _unescape_mountinfo(hfields[3]).strip("/")
+            mpoint = Path(_unescape_mountinfo(hfields[4]))
+            fstype = tfields[0]
+            opts = tfields[2].split(",")
+            if fstype == "cgroup2":
+                v2.append((mpoint, mroot))
+            elif fstype == "cgroup" and "memory" in opts:
+                v1.append((mpoint, mroot))
+    except OSError:
+        pass
+    return v2, v1
+
+
+def _walk_cgroup_v2_memory(root: Path, rel: str) -> int | None:
+    best: int | None = None
+    cur = root / rel if rel else root
+    while True:
+        try:
+            raw_max = (cur / "memory.max").read_text().strip()
+            if raw_max != "max":
+                limit = int(raw_max)
+                try:
+                    used = int((cur / "memory.current").read_text().strip())
+                except (OSError, ValueError):
+                    used = 0
+                avail = max(0, limit - used)
+                best = avail if best is None else min(best, avail)
+        except (OSError, ValueError):
+            pass
+        if cur == root or cur == cur.parent:
+            break
+        cur = cur.parent
+    return best
+
+
+def _walk_cgroup_v1_memory(mem_root: Path, rel: str) -> int | None:
+    best: int | None = None
+    cur = mem_root / rel if rel else mem_root
+    while True:
+        try:
+            limit = int((cur / "memory.limit_in_bytes").read_text().strip())
+            if 0 <= limit < (1 << 60):
+                try:
+                    used = int((cur / "memory.usage_in_bytes").read_text().strip())
+                except (OSError, ValueError):
+                    used = 0
+                avail = max(0, limit - used)
+                best = avail if best is None else min(best, avail)
+        except (OSError, ValueError):
+            pass
+        if cur == mem_root or cur == cur.parent:
+            break
+        cur = cur.parent
+    return best
+
+
+def _cgroup_memory_available(cgroup: str = "/sys/fs/cgroup", proc_cgroup: str = "/proc/self/cgroup",
+                             mountinfo: str | None = None) -> int | None:
+    """Remaining host memory (bytes) allowed by this process's cgroup v2 or v1 memory limit, or None when unlimited.
+    Resolves subtree mounts via mountinfo when present; if a finite limit is readable but current usage cannot be read,
+    usage defaults to 0 so the finite limit itself still acts as an upper bound."""
+    root = Path(cgroup)
+    v2_rel = ""
+    v1_rel = ""
+    try:
+        for line in Path(proc_cgroup).read_text().splitlines():
+            parts = line.split(":", 2)
+            if len(parts) != 3:
+                continue
+            hid, ctrls, path = parts
+            clean = path.strip().strip("/")
+            if hid == "0" and ctrls == "":
+                v2_rel = clean
+            elif "memory" in ctrls.split(","):
+                v1_rel = clean
+    except OSError:
+        pass
+    mi = mountinfo if mountinfo is not None else ("/proc/self/mountinfo" if cgroup == "/sys/fs/cgroup" else None)
+    v2_mounts, v1_mounts = _cgroup_mounts(mi) if mi is not None else ([], [])
+    best: int | None = None
+    if v2_mounts:
+        for mpoint, mroot in v2_mounts:
+            vis = _strip_mount_root(v2_rel, mroot)
+            if vis is not None:
+                cand = _walk_cgroup_v2_memory(mpoint, vis)
+                if cand is not None:
+                    best = cand if best is None else min(best, cand)
+    else:
+        best = _walk_cgroup_v2_memory(root, v2_rel)
+    if best is not None:
+        return best
+    if v1_mounts:
+        for mpoint, mroot in v1_mounts:
+            vis = _strip_mount_root(v1_rel, mroot)
+            if vis is not None:
+                cand = _walk_cgroup_v1_memory(mpoint, vis)
+                if cand is not None:
+                    best = cand if best is None else min(best, cand)
+        return best
+    return _walk_cgroup_v1_memory(root / "memory", v1_rel)
+
+
+def available_host_memory(cgroup: str = "/sys/fs/cgroup", proc_cgroup: str = "/proc/self/cgroup",
+                          meminfo: str = "/proc/meminfo",
+                          mountinfo: str | None = None) -> int | None:
+    """Host memory available to this process in bytes: MemAvailable of /proc/meminfo, capped by any cgroup v2 or v1
+    memory limit (as distributed.usable_cpus caps CPU threads to a cgroup quota). Returns None only when neither
+    /proc/meminfo nor a cgroup limit can be read; a measured zero returns 0."""
+    host: int | None = None
+    try:
+        fields = dict(row.split(":", 1) for row in Path(meminfo).read_text().splitlines() if ":" in row)
+        host = max(0, int(fields["MemAvailable"].split()[0]) * 1024)
     except (OSError, KeyError, ValueError):
-        return 0
+        pass
+    cg = _cgroup_memory_available(cgroup, proc_cgroup, mountinfo)
+    if host is None:
+        return cg
+    if cg is None:
+        return host
+    return min(host, cg)
+
+
+def available_host_bytes(cgroup: str = "/sys/fs/cgroup", proc_cgroup: str = "/proc/self/cgroup",
+                         meminfo: str = "/proc/meminfo",
+                         mountinfo: str | None = None) -> int:
+    """Host memory available to this process in bytes (0 when unknown or exhausted)."""
+    avail = available_host_memory(cgroup, proc_cgroup, meminfo, mountinfo)
+    return 0 if avail is None else avail
 
 
 def host_tier(host_cache_gib: float | None, prefix_cache: bool, tp: int, per_block: int, per_slot: int,
