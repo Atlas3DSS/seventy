@@ -382,7 +382,8 @@ def load_config(path: str | Path, yarn_factor: float | None = None,
     path = Path(path)
     config_file = path / "config.json"
     if not config_file.is_file():
-        hint = " (a GGUF folder also needs the base model's config.json and tokenizer.json)" if is_gguf_folder(path) else ""
+        hint = (" (a GGUF folder also needs the base model's config.json and tokenizer.json)"
+                if is_gguf_folder(path) else "")
         raise UnsupportedModel([f"no config.json in {path}{hint}"])
     raw = json.loads(config_file.read_text())
     if is_gguf_folder(path):

@@ -157,8 +157,8 @@ def _ipc_endpoints(token: str) -> tuple[str, str, str | None]:
 
     When SEVENTY_IPC_DIR is set explicitly, its permissions and location are respected: if the resulting socket path
     would exceed IPC_PATH_LIMIT, raise ValueError rather than moving sockets to a shared directory. Otherwise use a
-    private per-client 0700 directory under tempfile.gettempdir(), falling back to a private 0700 directory under /tmp
-    when TMPDIR would exceed IPC_PATH_LIMIT.
+    private per-client 0700 directory under tempfile.gettempdir() (reserving 17 bytes for "s70-" + 8 mkdtemp chars +
+    "/out"), falling back to a private 0700 directory under /tmp when TMPDIR would exceed IPC_PATH_LIMIT.
     """
     explicit = os.environ.get("SEVENTY_IPC_DIR")
     if explicit:
@@ -171,7 +171,6 @@ def _ipc_endpoints(token: str) -> tuple[str, str, str | None]:
         return f"ipc://{req_path}", f"ipc://{out_path}", None
 
     parent = tempfile.gettempdir()
-    # Reserve space for "s70-" + 8 mkdtemp chars + "/out" (17 bytes).
     if len(f"{parent.rstrip('/')}/s70-01234567/out".encode("utf-8")) > IPC_PATH_LIMIT:
         if os.path.isdir("/tmp") and len("/tmp/s70-01234567/out".encode("utf-8")) <= IPC_PATH_LIMIT:
             parent = "/tmp"

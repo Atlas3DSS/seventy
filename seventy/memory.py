@@ -70,9 +70,10 @@ ENTRY_SHARE = 0.1
 prefix-cache entries take (down to one entry per stream); the other entries wait in host memory."""
 
 
-def _unescape_mountinfo(field: str) -> str:
-    """Decode Linux procfs mountinfo octal escapes (such as \\040 for space)."""
-    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+def _unescape_mountinfo(field: bytes) -> str:
+    """Decode Linux procfs mountinfo octal escapes as filesystem paths preserving raw bytes."""
+    raw = re.sub(br"\\([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]), field)
+    return os.fsdecode(raw)
 
 
 def _strip_mount_root(rel: str, mount_root: str) -> str | None:
@@ -91,28 +92,45 @@ def _cgroup_mounts(mountinfo: str) -> tuple[list[tuple[Path, str]], list[tuple[P
     v2: list[tuple[Path, str]] = []
     v1: list[tuple[Path, str]] = []
     try:
-        for line in Path(mountinfo).read_text().splitlines():
-            head, sep, tail = line.partition(" - ")
+        for line in Path(mountinfo).read_bytes().split(b"\n"):
+            head, sep, tail = line.partition(b" - ")
             if not sep:
                 continue
-            hfields = head.split()
-            tfields = tail.split()
+            hfields = [f for f in head.split(b" ") if f]
+            tfields = [f for f in tail.split(b" ") if f]
             if len(hfields) < 5 or len(tfields) < 3:
                 continue
             mroot = _unescape_mountinfo(hfields[3]).strip("/")
             mpoint = Path(_unescape_mountinfo(hfields[4]))
             fstype = tfields[0]
-            opts = tfields[2].split(",")
-            if fstype == "cgroup2":
+            opts = tfields[2].split(b",")
+            if fstype == b"cgroup2":
                 v2.append((mpoint, mroot))
-            elif fstype == "cgroup" and "memory" in opts:
+            elif fstype == b"cgroup" and b"memory" in opts:
                 v1.append((mpoint, mroot))
     except OSError:
         pass
     return v2, v1
 
 
+def _read_cgroup_stat(stat_path: Path, key: str) -> int:
+    """Return the named integer counter from a cgroup memory.stat file (0 when missing or unreadable)."""
+    try:
+        for line in stat_path.read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == key:
+                return max(0, int(parts[1]))
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
 def _walk_cgroup_v2_memory(root: Path, rel: str) -> int | None:
+    """Return the tightest remaining cgroup v2 memory headroom along rel..root, or None when unlimited.
+
+    Subtracts memory.stat inactive_file from memory.current via limit - max(0, current - inactive_file) because
+    the kernel counts reclaimable file pages in memory.current and reclaims them before an OOM kill.
+    """
     best: int | None = None
     cur = root / rel if rel else root
     while True:
@@ -124,7 +142,8 @@ def _walk_cgroup_v2_memory(root: Path, rel: str) -> int | None:
                     used = int((cur / "memory.current").read_text().strip())
                 except (OSError, ValueError):
                     used = 0
-                avail = max(0, limit - used)
+                reclaimable = _read_cgroup_stat(cur / "memory.stat", "inactive_file")
+                avail = max(0, limit - max(0, used - reclaimable))
                 best = avail if best is None else min(best, avail)
         except (OSError, ValueError):
             pass
@@ -135,6 +154,11 @@ def _walk_cgroup_v2_memory(root: Path, rel: str) -> int | None:
 
 
 def _walk_cgroup_v1_memory(mem_root: Path, rel: str) -> int | None:
+    """Return the tightest remaining cgroup v1 memory headroom along rel..mem_root, or None when unlimited.
+
+    Subtracts memory.stat total_inactive_file from memory.usage_in_bytes via
+    limit - max(0, current - total_inactive_file) to match kernel working-set / reclaimable page-cache semantics.
+    """
     best: int | None = None
     cur = mem_root / rel if rel else mem_root
     while True:
@@ -145,7 +169,8 @@ def _walk_cgroup_v1_memory(mem_root: Path, rel: str) -> int | None:
                     used = int((cur / "memory.usage_in_bytes").read_text().strip())
                 except (OSError, ValueError):
                     used = 0
-                avail = max(0, limit - used)
+                reclaimable = _read_cgroup_stat(cur / "memory.stat", "total_inactive_file")
+                avail = max(0, limit - max(0, used - reclaimable))
                 best = avail if best is None else min(best, avail)
         except (OSError, ValueError):
             pass
@@ -164,15 +189,15 @@ def _cgroup_memory_available(cgroup: str = "/sys/fs/cgroup", proc_cgroup: str = 
     v2_rel = ""
     v1_rel = ""
     try:
-        for line in Path(proc_cgroup).read_text().splitlines():
-            parts = line.split(":", 2)
+        for line in Path(proc_cgroup).read_bytes().split(b"\n"):
+            parts = line.split(b":", 2)
             if len(parts) != 3:
                 continue
             hid, ctrls, path = parts
-            clean = path.strip().strip("/")
-            if hid == "0" and ctrls == "":
+            clean = os.fsdecode(path).strip("/")
+            if hid == b"0" and ctrls == b"":
                 v2_rel = clean
-            elif "memory" in ctrls.split(","):
+            elif b"memory" in ctrls.split(b","):
                 v1_rel = clean
     except OSError:
         pass
@@ -209,7 +234,8 @@ def available_host_memory(cgroup: str = "/sys/fs/cgroup", proc_cgroup: str = "/p
     /proc/meminfo nor a cgroup limit can be read; a measured zero returns 0."""
     host: int | None = None
     try:
-        fields = dict(row.split(":", 1) for row in Path(meminfo).read_text().splitlines() if ":" in row)
+        raw_meminfo = Path(meminfo).read_text(encoding="utf-8", errors="surrogateescape")
+        fields = dict(row.split(":", 1) for row in raw_meminfo.splitlines() if ":" in row)
         host = max(0, int(fields["MemAvailable"].split()[0]) * 1024)
     except (OSError, KeyError, ValueError):
         pass

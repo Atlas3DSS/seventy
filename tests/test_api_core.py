@@ -30,43 +30,48 @@ def _dummy_engine(req_addr: str) -> None:
         ctx.term()
 
 
-def test_ipc_endpoints_respect_explicit_dir_and_isolate_fallback(monkeypatch):
-    short_dir = Path(tempfile.mkdtemp(prefix="s70t-", dir="/tmp"))
+def _short_ipc_dir(tmp_path_factory, prefix: str, sample_suffix: str) -> Path:
+    """Create a private 0700 temporary directory short enough for Unix domain socket paths."""
+    path = tmp_path_factory.mktemp(prefix)
+    os.chmod(path, 0o700)
+    if len(f"{path}/{sample_suffix}".encode("utf-8")) > core.IPC_PATH_LIMIT:
+        pytest.skip(f"pytest tmp_path {str(path)!r} exceeds Unix IPC socket path limit")
+    return path
+
+
+def test_ipc_endpoints_respect_explicit_dir_and_isolate_fallback(monkeypatch, tmp_path_factory):
+    """Explicit SEVENTY_IPC_DIR must fail rather than downgrading to /tmp; overly long TMPDIR isolates to /tmp."""
+    short_dir = _short_ipc_dir(tmp_path_factory, "s70t", "seventy-0123456789ab-out")
     long_tmp = short_dir / ("b" * 95)
     long_tmp.mkdir()
+    monkeypatch.setenv("SEVENTY_IPC_DIR", str(short_dir))
+    req, out, owned = core._ipc_endpoints("0123456789ab")
+    assert owned is None
+    assert req == f"ipc://{short_dir}/seventy-0123456789ab-req"
+    assert out == f"ipc://{short_dir}/seventy-0123456789ab-out"
+
+    monkeypatch.setenv("SEVENTY_IPC_DIR", str(long_tmp))
+    with pytest.raises(ValueError, match="SEVENTY_IPC_DIR"):
+        core._ipc_endpoints("0123456789ab")
+
+    monkeypatch.delenv("SEVENTY_IPC_DIR", raising=False)
+    monkeypatch.setenv("TMPDIR", str(long_tmp))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    assert tempfile.gettempdir() == str(long_tmp)
+    req2, out2, owned2 = core._ipc_endpoints("0123456789ab")
+    assert owned2 is not None
     try:
-        monkeypatch.setenv("SEVENTY_IPC_DIR", str(short_dir))
-        req, out, owned = core._ipc_endpoints("0123456789ab")
-        assert owned is None
-        assert req == f"ipc://{short_dir}/seventy-0123456789ab-req"
-        assert out == f"ipc://{short_dir}/seventy-0123456789ab-out"
-
-        # Explicit too-long SEVENTY_IPC_DIR must raise rather than silently downgrading to shared /tmp.
-        monkeypatch.setenv("SEVENTY_IPC_DIR", str(long_tmp))
-        with pytest.raises(ValueError, match="SEVENTY_IPC_DIR"):
-            core._ipc_endpoints("0123456789ab")
-
-        # Unset SEVENTY_IPC_DIR with an existing long TMPDIR falls back to a private 0700 dir under /tmp.
-        monkeypatch.delenv("SEVENTY_IPC_DIR", raising=False)
-        monkeypatch.setenv("TMPDIR", str(long_tmp))
-        monkeypatch.setattr(tempfile, "tempdir", None)
-        assert tempfile.gettempdir() == str(long_tmp)
-        req2, out2, owned2 = core._ipc_endpoints("0123456789ab")
-        assert owned2 is not None
-        try:
-            assert owned2.startswith("/tmp/s70-")
-            assert stat.S_IMODE(os.stat(owned2).st_mode) == 0o700
-            assert len(req2[len("ipc://"):].encode("utf-8")) <= core.IPC_PATH_LIMIT
-            assert len(out2[len("ipc://"):].encode("utf-8")) <= core.IPC_PATH_LIMIT
-        finally:
-            shutil.rmtree(owned2, ignore_errors=True)
+        assert owned2.startswith("/tmp/s70-")
+        assert stat.S_IMODE(os.stat(owned2).st_mode) == 0o700
+        assert len(req2[len("ipc://"):].encode("utf-8")) <= core.IPC_PATH_LIMIT
+        assert len(out2[len("ipc://"):].encode("utf-8")) <= core.IPC_PATH_LIMIT
     finally:
-        shutil.rmtree(short_dir, ignore_errors=True)
+        shutil.rmtree(owned2, ignore_errors=True)
 
 
-def test_engine_client_shutdown_cleans_up_sockets_dir_and_tasks():
-    owned = Path(tempfile.mkdtemp(prefix="s70-", dir="/tmp"))
-    os.chmod(owned, 0o700)
+def test_engine_client_shutdown_cleans_up_sockets_dir_and_tasks(tmp_path_factory):
+    """Verify shutdown removes bound socket files, owned 0700 directory, and background tasks cleanly."""
+    owned = _short_ipc_dir(tmp_path_factory, "s70s", "out")
 
     async def run():
         client = core.EngineClient(EngineConfig(model="unused"))
@@ -98,15 +103,12 @@ def test_engine_client_shutdown_cleans_up_sockets_dir_and_tasks():
         assert not req_file.exists() and not out_file.exists()
         assert not owned.exists()
 
-    try:
-        asyncio.run(run())
-    finally:
-        shutil.rmtree(owned, ignore_errors=True)
+    asyncio.run(run())
 
 
-def test_engine_client_start_failure_cleans_up_sockets(monkeypatch):
-    short_dir = Path(tempfile.mkdtemp(prefix="s70f-", dir="/tmp"))
-    os.chmod(short_dir, 0o700)
+def test_engine_client_start_failure_cleans_up_sockets(monkeypatch, tmp_path_factory):
+    """Startup failure after bind must unlink bound sockets without leaving stale files behind."""
+    short_dir = _short_ipc_dir(tmp_path_factory, "s70f", "seventy-0123456789ab-out")
     monkeypatch.setenv("SEVENTY_IPC_DIR", str(short_dir))
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
 
@@ -118,17 +120,14 @@ def test_engine_client_start_failure_cleans_up_sockets(monkeypatch):
         assert client.push is None and client.pull is None
         assert list(short_dir.iterdir()) == []
 
-    try:
-        asyncio.run(run())
-    finally:
-        shutil.rmtree(short_dir, ignore_errors=True)
+    asyncio.run(run())
 
 
-def test_engine_client_spawn_failure_preserves_error_and_allows_repeat_shutdown(monkeypatch):
+def test_engine_client_spawn_failure_preserves_error_and_allows_repeat_shutdown(monkeypatch, tmp_path_factory):
+    """Spawn failure must preserve original OSError, clean bound sockets, and leave repeat shutdown idempotent."""
     import torch.multiprocessing as tmp
 
-    short_dir = Path(tempfile.mkdtemp(prefix="s70e-", dir="/tmp"))
-    os.chmod(short_dir, 0o700)
+    short_dir = _short_ipc_dir(tmp_path_factory, "s70e", "seventy-0123456789ab-out")
     monkeypatch.setenv("SEVENTY_IPC_DIR", str(short_dir))
 
     orig_get_context = tmp.get_context
@@ -160,20 +159,15 @@ def test_engine_client_spawn_failure_preserves_error_and_allows_repeat_shutdown(
         assert exc.value.errno == errno.EAGAIN
         assert client.process is None and client.ctx is None
         assert list(short_dir.iterdir()) == []
-        # Repeat shutdown after failed spawn must be a clean no-op.
         await client.shutdown()
 
-    try:
-        asyncio.run(run())
-    finally:
-        shutil.rmtree(short_dir, ignore_errors=True)
+    asyncio.run(run())
 
 
-def test_engine_client_partial_bind_only_unlinks_owned_bound_socket(monkeypatch):
-    short_dir = Path(tempfile.mkdtemp(prefix="s70p-", dir="/tmp"))
-    os.chmod(short_dir, 0o700)
+def test_engine_client_partial_bind_only_unlinks_owned_bound_socket(monkeypatch, tmp_path_factory):
+    """When the second socket bind fails against an existing directory, cleanup unlinks only the socket we bound."""
+    short_dir = _short_ipc_dir(tmp_path_factory, "s70p", "preexisting-out")
     req_path = short_dir / "owned-req"
-    # Pre-existing directory at the second path causes the second bind() to fail.
     out_dir = short_dir / "preexisting-out"
     out_dir.mkdir()
     sentinel = out_dir / "keep"
@@ -198,7 +192,4 @@ def test_engine_client_partial_bind_only_unlinks_owned_bound_socket(monkeypatch)
         assert not req_path.exists()
         assert sentinel.is_file() and sentinel.read_text() == "keep"
 
-    try:
-        asyncio.run(run())
-    finally:
-        shutil.rmtree(short_dir, ignore_errors=True)
+    asyncio.run(run())
