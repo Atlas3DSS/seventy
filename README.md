@@ -1,5 +1,38 @@
 # seventy
 
+## What We Cannot Say
+
+- `certifies_zero_unknowns: false`.
+- **Fork provenance & unverified upstream claims:** `Atlas3DSS/seventy` is a fork of [`Ruleryak/seventy`](https://github.com/Ruleryak/seventy) (Apache-2.0); `seventy` is upstream work, not an Atlas3DSS original project. All non-README code/assets on `main` match upstream commit `8bd113de4f86fe47de17622863c5e8ce8c84b674` (`0` non-README code commits ahead of `8bd113de4f86fe47de17622863c5e8ce8c84b674`); the sole Atlas3DSS addition on `main` is this README-only epistemic header. Atlas3DSS has **not** independently audited the full codebase, reproduced the upstream v1.9.4 speed charts/tables below, or validated the 22 Hugging Face checkpoints listed in the "Tested models" table's `Model` column (20 rows; 23 distinct repositories across the table including `ggml-org/Qwen3.8-Flash-Next-GGUF` referenced in the `Use` column) on `main`.
+- **Fork staleness & branch separation:** `Atlas3DSS/seventy:main` is pinned at upstream v1.9.4 (`8bd113de4f86fe47de17622863c5e8ce8c84b674`, 2026-12-06) and does not track subsequent upstream releases (upstream `Ruleryak/seventy:main` had already reached v1.9.7 at `4db0af3c824d1987c79e8edf079a9d123c01b0b5` by 2026-12-08). Atlas3DSS's two-commit patch branch `fix/cgroup-memory-ipc-cleanup` (`62ce576627146a682f5291acaca876c95ca42433`, merged upstream via [`Ruleryak/seventy#1`](https://github.com/Ruleryak/seventy/pull/1) at `622a30d53a4c0b9ef115a25a1d4b3d0cbfc57da8`) is not merged into `Atlas3DSS/seventy:main`. `Atlas3DSS/seventy` publishes no release wheels; the Quickstart install downloads upstream's `Ruleryak/seventy` v1.9.4 wheel.
+- **Hardware, build, and platform boundaries:** `CMakeLists.txt` compiles exclusively for `sm_70` (`70-real`, NVIDIA V100) and rejects CUDA Toolkit `>= 13.0`; `pyproject.toml` pins `requires-python = ">=3.12,<3.13"` and `torch==2.10.0+cu129`, and configures a conditional `[[tool.scikit-build.overrides]]` `py3-none-manylinux_2_28_x86_64` wheel tag for Linux `x86_64`. Non-V100 GPUs, non-Linux hosts, CUDA 13 toolkits, and non-NVLink PCIe V100 throughput are unverified here.
+- **Benchmark reproducibility boundary:** Upstream speed tables reflect a single 4x Tesla V100-SXM2-32GB NVLink host at 250 W recorded in `bench/results/1.9.4-*.json` (whose metadata pins 2026-12-05 commits `b17ac36`, `536f95f`, `278a2a2`, and `027e9d5`, with `n=4` decode runs per cell and `n=8` prefill runs—`n=4` for Flash-Next 256K—including cold first-sample outliers). Despite the upstream `## Speed` note ("the same code gives the same numbers"), a fixed sampling seed does not establish identical wall-clock tokens/s across different hardware topologies, power limits, thermals, PCIe bandwidth (`--expert-offload`), or driver/CUDA builds, nor does it measure downstream accuracy or quantization quality.
+- **Security & API scope:** This repository does not certify multi-tenant isolation, authentication, network exposure safety under `--host 0.0.0.0`, or safety of third-party Hugging Face checkpoints fetched through the control panel.
+
+## What We Can Falsify
+
+| # | Falsifiable statement | Binary kill condition | Status |
+|---|---|---|---|
+| F1 | Every non-README file on `Atlas3DSS/seventy:main` matches upstream `Ruleryak/seventy` commit `8bd113de4f86fe47de17622863c5e8ce8c84b674` byte-for-byte. | `git diff --name-only 8bd113de4f86fe47de17622863c5e8ce8c84b674..HEAD` outputs any path other than `README.md`. | `not yet falsified` |
+| F2 | `pyproject.toml` pins `version = "1.9.4"` and `requires-python = ">=3.12,<3.13"`, and `CMakeLists.txt` sets `CMAKE_CUDA_ARCHITECTURES 70-real` while aborting on `CUDAToolkit_VERSION >= 13.0`. | Inspecting `pyproject.toml` or `CMakeLists.txt` on `main` shows a different version, Python bound, CUDA arch, or missing CUDA `>= 13.0` fatal error. | `not yet falsified` |
+| F3 | All 4 documented Qwen architecture names exist as string entries in `ARCHITECTURES` and `MULTIMODAL_ARCHITECTURES` in `seventy/config.py`, all 7 documented API routes exist in `seventy/api/server.py`, and all 3 documented Quickstart CLI subcommands (`info`, `check-model`, `panel`) exist in `seventy/__main__.py`. | Any documented architecture name string (`Qwen3_5ForConditionalGeneration`, `Qwen3_5MoeForConditionalGeneration`, `Qwen4ExpForConditionalGeneration`, `Qwen4MoeForConditionalGeneration`), FastAPI route (`/v1/chat/completions`, `/v1/completions`, `/v1/models`, `/tokenize`, `/detokenize`, `/health`, `/metrics`), or CLI subparser (`info`, `check-model`, `panel`) is missing from those files. | `not yet falsified` |
+| F4 | Every decode and prefill table cell in the README `## Speed` section equals the rounded arithmetic mean (`context / mean(tokens_per_s)` for TTFT) of the corresponding `bench/results/1.9.4-{qwen4-35b-a3b,flash-next,flash-next-offload,27b}.json` array, and all 26 referenced `docs/images/*` assets exist in the repository. | Recomputing rounded means from `bench/results/1.9.4-*.json` diverges from any README table cell, or any `docs/images/*` path referenced in `README.md` is absent from the tree. | `not yet falsified` |
+| F5 | The `tests/` suite passes on Linux `x86_64` with Python 3.12, and `gpu`/`model`-marked tests pass on a CUDA 12.x NVIDIA V100 (`sm_70`) host. | Running `pytest` in a clean environment matching `pyproject.toml` (plus V100 hardware for `@pytest.mark.gpu`/`model`) exits non-zero. | `untested` |
+| F6 | Upstream v1.9.4 speed numbers reproduce within run-to-run ranges on a 4x Tesla V100-SXM2-32GB NVLink 250 W machine running `bench/sweep.py` with the documented models and INT8 KV cache. | Running `bench/sweep.py` on matching 4x V100-SXM2-32GB NVLink 250 W hardware with the specified checkpoints fails to complete or falls outside replicated ranges. | `untested` |
+
+## What We Cannot Falsify
+
+The items below are chosen normative, scope, maintenance, and licensing commitments; they carry zero weight inside formal or empirical verdicts.
+
+- **Chosen architecture & hardware target:** Upstream's decision to specialize `seventy` for Qwen3.5/3.6/3.8/4 models on NVIDIA V100 (`sm_70`) GPUs rather than general multi-architecture or newer-GPU serving.
+- **Fork maintenance policy:** Atlas3DSS's choice to keep `Atlas3DSS/seventy:main` pinned at upstream v1.9.4 with a README-only epistemic header while contributing code fixes (`fix/cgroup-memory-ipc-cleanup`) upstream rather than publishing separate fork wheels.
+- **Licensing & attribution commitments:** Apache License 2.0 terms in [`LICENSE`](LICENSE), bundled third-party notices (`csrc/ggml/LICENSE`, `seventy/data/LICENSE.strata`), and verbatim preservation of upstream documentation and credits below.
+- **Benchmark display suite:** Upstream's selection of four prompt types (explanation, design prose, code function, step-by-step calculation), 1,024 output tokens, thinking enabled, and sampling settings (`temperature 1.0`, `top_p 0.95`, `top_k 20`) as the published benchmark mix.
+
+---
+
+> *Upstream [`Ruleryak/seventy`](https://github.com/Ruleryak/seventy) documentation (commit `8bd113de4f86fe47de17622863c5e8ce8c84b674`, v1.9.4) is preserved verbatim below.*
+
 seventy is an inference engine for Qwen models on NVIDIA V100 (sm_70) GPUs: the dense Qwen3.8-27B, the
 Qwen4-35B-A3B mixture of experts, and Qwen3.8 Flash-Next. It serves an OpenAI-compatible API and has a control panel in
 the browser.
